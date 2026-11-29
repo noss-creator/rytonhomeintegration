@@ -93,6 +93,15 @@ const STYLE = `
   .drop[aria-expanded="true"] { border-color: var(--primary-color, #2d5be3); }
   .drop-list { display: grid; gap: 8px; padding: 4px 12px 8px; }
   .drop-list label { display: flex; align-items: center; gap: 8px; font-size: 0.95rem; }
+  .section-head { margin: 8px 4px -4px; display: grid; gap: 4px; }
+  .section-head h2 { font-size: 1.2rem; }
+  .auto.editable { grid-template-columns: 64px 1fr auto; }
+  .auto.editable .lines { grid-column: 2; }
+  .auto .edit { grid-column: 3; grid-row: 1 / span 2; align-self: center; }
+  .left-out { color: var(--secondary-text-color, #4a5563); font-style: italic; }
+  .ent { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--divider-color, #d3d8df); }
+  .ent .muted { grid-column: 1 / -1; }
+  .ent select { max-width: 220px; }
   .floor-name { font-size: 0.8rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--secondary-text-color, #4a5563); }
 `
 
@@ -275,7 +284,12 @@ class RytonClientView extends HTMLElement {
       const set = Object.entries(change.entities || {})
         .map(([id, action]) => `${this._entityName(id)} ${this._action(action)}`)
         .join(', ')
-      what = `${this._automationName(change.automation)}: ${set}`
+      const name = this._automationName(change.automation)
+      if (change.suspend) what = `${name}: ${this._roomName(change.room)} left out, stays as before`
+      else {
+        what = `${name}: ${set || this._roomName(change.room)}`
+        if (change.at) what += `, ${this._roomName(change.room)} at ${change.at.slice(0, 5)}`
+      }
     } else if (change.kind === 'room_switch') {
       what = `${this._roomName(change.room)}: scheduling ${change.scheduling}`
     } else if (change.kind === 'shabbos') {
@@ -305,7 +319,7 @@ class RytonClientView extends HTMLElement {
       body = '<div class="card"><p>This house has no schedule yet.</p></div>'
     } else if (this._data) {
       body = { upcoming: () => this._upcoming(), changes: () => this._changes(), quick: () => this._quickTab(), rooms: () => this._rooms() }[this._tab]()
-      if (this._tab === 'quick') body += this._popupHtml()
+      if (this._tab === 'quick' || this._tab === 'rooms') body += this._popupHtml()
     }
     const message = this._message
       ? `<p class="${this._message.error ? 'error' : 'notice'}" role="status">${esc(this._message.error || this._message.notice)}</p>`
@@ -346,19 +360,29 @@ class RytonClientView extends HTMLElement {
   }
 
   /** The coming days, each with its automations: all of them, or only what one room does. */
-  _dayCards(only, links = true) {
+  _dayCards(only, links = true, editable = false) {
     return (this._data.days || [])
       .map((day) => {
         const automations = day.automations
           .map((a) => {
             const lines = a.rooms.filter((r) => !only || r.room === only)
-            if (only && lines.length === 0) return ''
+            // A room left out of an automation still shows, so it can be brought back.
+            const leftOut =
+              editable && lines.length === 0 && !a.part_of && this._roomChange(day.date, a.id, only, (c) => c.suspend)
+            if (only && lines.length === 0 && !leftOut) return ''
+            const base = a.part_of || a.id
+            const button =
+              editable && !a.past
+                ? `<button class="btn ghost edit" data-do="room-edit-open" data-id="${esc(day.date)}" data-automation="${esc(base)}" data-room="${esc(only)}" ${this._busy ? 'disabled' : ''}>Edit / suspend</button>`
+                : ''
             return `
-              <div class="auto${a.past ? ' past' : ''}">
+              <div class="auto${a.past ? ' past' : ''}${button ? ' editable' : ''}">
                 <span class="time">${esc(a.time.slice(11, 16))}</span>
-                <span class="auto-name">${esc(a.name)}</span>
+                <span class="auto-name">${esc(a.name)}${a.part_of ? ' <span class="tag">this room only</span>' : ''}</span>
+                ${button}
                 <div class="lines">
-                  ${lines.length === 0 ? '<span class="muted">Changes nothing</span>' : ''}
+                  ${leftOut ? '<span class="left-out">Left out this time: the room stays as the one before left it</span>' : ''}
+                  ${lines.length === 0 && !leftOut ? '<span class="muted">Changes nothing</span>' : ''}
                   ${lines.map((r) => (links ? `<span><button class="room-link" data-do="room" data-id="${esc(r.room)}">${esc(r.name)}</button>: ${esc(r.text)}</span>` : `<span>${esc(r.text)}</span>`)).join('')}
                 </div>
               </div>`
@@ -753,9 +777,182 @@ class RytonClientView extends HTMLElement {
       </section>`
   }
 
+  /** The client's change for one room of one automation on one date, made from its line. */
+  _roomChange(date, automation, room, test = () => true) {
+    return (this._data.changes || []).find(
+      (c) => c.kind === 'room' && c.automation === automation && c.room === room && c.from === date && c.until === date && test(c),
+    )
+  }
+
+  /** The automation of a date, and the entry of this room's own time where it has one. */
+  _lineOf(date, automation, room) {
+    const day = (this._data.days || []).find((d) => d.date === date)
+    if (!day) return {}
+    const base = day.automations.find((a) => a.id === automation && !a.part_of)
+    const moved = day.automations.find((a) => a.part_of === automation && a.id.endsWith(`#room:${room}`))
+    return { day, base, moved }
+  }
+
+  /** What each entity of a room was last set to before a moment, by the automations of the coming week. */
+  _endsUpAs(room, before) {
+    const found = {}
+    for (const day of this._data.days || []) {
+      for (const a of day.automations) {
+        if (a.time >= before) continue
+        for (const set of a.sets || []) {
+          if (set.room === room) found[set.entity] = { text: set.text, when: `${a.name}, ${this._date(day.date)}` }
+        }
+      }
+    }
+    return found
+  }
+
+  _openRoomEdit(date, automation, room) {
+    const { base, moved } = this._lineOf(date, automation, room)
+    const usual = base ? base.time.slice(11, 16) : ''
+    const was = this._roomChange(date, automation, room)
+    const scheduled = { ...(((base || {}).actions || {})[room] || {}), ...(((moved || {}).actions || {})[room] || {}) }
+    const ent = {}
+    for (const e of this._roomEntities(room)) {
+      const own = was && was.entities ? was.entities[e.entity_id] : undefined
+      let mode = 'as'
+      let bri = 100
+      if (own === null) mode = 'leave'
+      else if (own) {
+        if (own.option !== undefined) mode = `option:${own.option}`
+        else if (own.position !== undefined) mode = own.position > 0 ? 'open' : 'closed'
+        else mode = own.state || 'as'
+        if (own.brightness_pct !== undefined) bri = own.brightness_pct
+      }
+      ent[e.entity_id] = { mode, bri }
+    }
+    this._edit = {
+      date,
+      automation,
+      room,
+      usual,
+      had: Boolean(was),
+      changed: was && was.entities ? Object.keys(was.entities) : [],
+      scheduled,
+      suspend: Boolean(was && was.suspend),
+      own: Boolean(was && was.at),
+      at: was && was.at ? was.at.slice(0, 5) : usual,
+      ent,
+    }
+    this._popup = { kind: 'room-edit' }
+  }
+
+  /** The entities of a room that can be set: not scenes. */
+  _roomEntities(roomId) {
+    const room = (this._data.rooms || []).find((r) => r.id === roomId)
+    return room ? room.entities.filter((e) => !e.entity_id.startsWith('scene.')) : []
+  }
+
+  /** The choices for one entity, as options of a select. */
+  _entityChoices(e) {
+    const domain = e.entity_id.split('.')[0]
+    if (e.options) return e.options.map((o) => [`option:${o}`, o])
+    if (domain === 'cover') return [['open', 'Open'], ['closed', 'Closed']]
+    if (['light', 'switch', 'fan', 'input_boolean'].includes(domain)) return [['on', 'On'], ['off', 'Off']]
+    return []
+  }
+
+  _roomEditPopup() {
+    const d = this._edit
+    const { base, moved } = this._lineOf(d.date, d.automation, d.room)
+    const name = base ? base.name : this._automationName(d.automation)
+    const fixed = new Set(
+      [...((base || {}).sets || []), ...((moved || {}).sets || [])].filter((s) => s.room === d.room && s.fixed).map((s) => s.entity),
+    )
+    const words = (action) => (action ? this._action(action) : 'not set by this automation')
+    const off = this._busy ? 'disabled' : ''
+    let body
+    if (d.suspend) {
+      const before = (moved || base || {}).time || `${d.date}T${d.usual}`
+      const was = this._endsUpAs(d.room, before)
+      body = `
+        <p class="muted">This room is left out of ${esc(name)} this time. Each entity stays as the automation before left it:</p>
+        ${this._roomEntities(d.room)
+          .map((e) => {
+            const w = was[e.entity_id]
+            return `<div class="ent"><strong>${esc(e.name)}</strong><span>${w ? esc(w.text) : 'as it is now'}</span>${w ? `<span class="muted">Set by ${esc(w.when)}</span>` : ''}</div>`
+          })
+          .join('')}`
+    } else {
+      const rows = this._roomEntities(d.room)
+        .map((e) => {
+          const id = e.entity_id
+          const x = d.ent[id] || { mode: 'as', bri: 100 }
+          if (fixed.has(id)) {
+            return `<div class="ent"><strong>${esc(e.name)}</strong><span class="muted">Set by a scene</span><span class="muted">A scene made in Home Assistant sets it, so it cannot be changed here.</span></div>`
+          }
+          // The scheduled words are only sure where the client's earlier change did not touch the entity.
+          const asWords = d.changed.includes(id) ? 'As scheduled' : `As scheduled: ${words(d.scheduled[id])}`
+          const choices = this._entityChoices(e)
+            .map(([value, label]) => `<option value="${esc(value)}" ${x.mode === value ? 'selected' : ''}>${esc(label)}</option>`)
+            .join('')
+          const dim =
+            x.mode === 'on' && e.dimmable
+              ? `<label class="row muted">Brightness<input type="number" min="1" max="100" data-edit-bri="${esc(id)}" value="${esc(x.bri)}"> %</label>`
+              : ''
+          return `
+            <div class="ent">
+              <strong>${esc(e.name)}</strong>
+              <select data-edit-ent="${esc(id)}" aria-label="${esc(e.name)}">
+                <option value="as" ${x.mode === 'as' ? 'selected' : ''}>${esc(asWords)}</option>
+                <option value="leave" ${x.mode === 'leave' ? 'selected' : ''}>Leave as is</option>
+                ${choices}
+              </select>
+              ${dim}
+            </div>`
+        })
+        .join('')
+      body = `
+        <fieldset>
+          <label class="check"><input type="radio" name="edit-time" data-edit="own" value="no" ${d.own ? '' : 'checked'}> At the usual time, ${esc(d.usual)}</label>
+          <label class="check"><input type="radio" name="edit-time" data-edit="own" value="yes" ${d.own ? 'checked' : ''}> At a time of its own, for this room only</label>
+          ${d.own ? `<div class="indent"><input type="time" data-edit="at" value="${esc(d.at)}" aria-label="This room's time"></div>` : ''}
+        </fieldset>
+        <div class="row">
+          <button class="btn ghost" data-do="room-edit-lights" data-to="on" ${off}>All lights on</button>
+          <button class="btn ghost" data-do="room-edit-lights" data-to="off" ${off}>All lights off</button>
+        </div>
+        <div>${rows || '<p class="muted">This room has nothing that can be set.</p>'}</div>`
+    }
+    return `
+      <h2>${esc(name)} in ${esc(this._roomName(d.room))}</h2>
+      <p class="muted">${esc(this._date(d.date, true))}. For this date only.</p>
+      <label class="check"><input type="checkbox" data-edit="suspend" ${d.suspend ? 'checked' : ''}> Suspend: leave this room out of ${esc(name)} this time</label>
+      ${body}
+      <div class="row">
+        <button class="btn" data-do="room-edit-save" ${off}>Save</button>
+        ${d.had ? `<button class="btn danger" data-do="room-edit-undo" ${off}>Back to as scheduled</button>` : ''}
+        <button class="btn ghost" data-do="popup-close">Cancel</button>
+      </div>`
+  }
+
+  /** The room change the window holds, or null where it changes nothing. */
+  _roomEditChange() {
+    const d = this._edit
+    if (d.suspend) return { kind: 'room', automation: d.automation, room: d.room, suspend: true }
+    const entities = {}
+    for (const e of this._roomEntities(d.room)) {
+      const x = d.ent[e.entity_id]
+      if (!x || x.mode === 'as') continue
+      if (x.mode === 'leave') entities[e.entity_id] = null
+      else if (x.mode.startsWith('option:')) entities[e.entity_id] = { option: x.mode.slice(7) }
+      else if (x.mode === 'on' && e.dimmable) entities[e.entity_id] = { state: 'on', brightness_pct: Number(x.bri) || 100 }
+      else entities[e.entity_id] = { state: x.mode }
+    }
+    const change = { kind: 'room', automation: d.automation, room: d.room, entities }
+    if (d.own && d.at && d.at !== d.usual) change.at = d.at
+    return Object.keys(entities).length || change.at ? change : null
+  }
+
   _popupHtml() {
     if (!this._popup) return ''
-    const inner = this._popup.kind === 'early' ? this._earlyPopup() : this._awayPopup()
+    const inner =
+      this._popup.kind === 'early' ? this._earlyPopup() : this._popup.kind === 'room-edit' ? this._roomEditPopup() : this._awayPopup()
     return `<div class="overlay" data-overlay="1"><div class="popup" role="dialog" aria-modal="true">${inner}</div></div>`
   }
 
@@ -1073,11 +1270,11 @@ class RytonClientView extends HTMLElement {
         <p class="muted">Tap one to see when it is changed in the coming week.</p>
         <div class="list">${lines || '<p class="muted">This room has nothing that is scheduled.</p>'}</div>
       </section>
-      <section class="card">
+      <div class="section-head">
         <h2>This room's schedule</h2>
-        <p class="muted">What the automations do in this room in the coming week. Temporary changes are already included.</p>
-      </section>
-      ${this._dayCards(room.id, false).trim() || '<div class="card"><p class="muted">Nothing is set in this room in the coming week.</p></div>'}`
+        <p class="muted">What the automations do in this room in the coming week, with temporary changes included. Edit a line to change it for that date only.</p>
+      </div>
+      ${this._dayCards(room.id, false, true).trim() || '<div class="card"><p class="muted">Nothing is set in this room in the coming week.</p></div>'}`
   }
 
   /** One entity: each time it is changed in the coming week, to suspend or bring back. */
@@ -1208,6 +1405,30 @@ class RytonClientView extends HTMLElement {
           if (w.sh && w.sh.early) await this._add({ kind: 'shabbos', week: 'late' }, w.friday, w.friday)
         }, 'Late Shabbos is set for this week.')
       }
+      case 'room-edit-open':
+        this._openRoomEdit(id, target.dataset.automation, target.dataset.room)
+        return this._render()
+      case 'room-edit-lights':
+        for (const e of this._roomEntities(this._edit.room)) {
+          if (e.entity_id.startsWith('light.')) {
+            this._edit.ent[e.entity_id] = { mode: target.dataset.to, bri: 100 }
+          }
+        }
+        return this._render()
+      case 'room-edit-save':
+      case 'room-edit-undo': {
+        const d = this._edit
+        const was = (this._data.changes || []).filter(
+          (c) => c.kind === 'room' && c.automation === d.automation && c.room === d.room && c.from === d.date && c.until === d.date,
+        )
+        const change = target.dataset.do === 'room-edit-save' ? this._roomEditChange() : null
+        return this._do(async () => {
+          // One change for the line: a new one takes the place of the old.
+          for (const c of was) await this._service('remove_change', { id: c.id })
+          if (change) await this._add(change, d.date, d.date)
+          this._popup = null
+        }, change ? 'Saved for that date.' : 'Back to as scheduled.')
+      }
       case 'away-floor': {
         const open = new Set(this._away.open || [])
         if (open.has(id)) open.delete(id)
@@ -1330,6 +1551,23 @@ class RytonClientView extends HTMLElement {
     }
     if (el.dataset.away) {
       this._away[el.dataset.away] = el.value
+      return this._render()
+    }
+    if (el.dataset.editEnt && this._edit) {
+      const x = this._edit.ent[el.dataset.editEnt] || { bri: 100 }
+      this._edit.ent[el.dataset.editEnt] = { ...x, mode: el.value }
+      return this._render()
+    }
+    if (el.dataset.editBri && this._edit) {
+      const x = this._edit.ent[el.dataset.editBri]
+      x.bri = Math.min(100, Math.max(1, Math.round(Number(el.value) || 100)))
+      return this._render()
+    }
+    if (el.dataset.edit && this._edit) {
+      const key = el.dataset.edit
+      if (key === 'suspend') this._edit.suspend = el.checked
+      else if (key === 'own') this._edit.own = el.value === 'yes'
+      else this._edit[key] = el.value
       return this._render()
     }
     if (el.dataset.popup && this._popup) {

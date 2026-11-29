@@ -281,6 +281,12 @@ class Scheduler:
             "made_at": dt_util.now().isoformat(timespec="seconds"),
         }
         check_change(made)
+        if made["kind"] == "room" and "at" in made:
+            for day in (made["from"], made["until"]):
+                if f"{day}|{made['automation']}" in self._ran:
+                    raise ChangeError(
+                        "That automation has already run on that date, so it cannot be moved"
+                    )
         self.changes.append(made)
         await self._async_save_changes()
         await self._async_changes_made()

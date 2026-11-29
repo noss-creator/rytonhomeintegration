@@ -39,7 +39,13 @@ from .engine.away import (
 from .engine.changes import AWAY, MEAL_OUT
 from .engine.day_list import build_day_list
 from .engine.preview import LOOK_AHEAD_DAYS, LOOK_BACK_DAYS
-from .engine.describe import automation_title, day_name, describe_by_entity, describe_by_room
+from .engine.describe import (
+    automation_title,
+    day_name,
+    describe_by_entity,
+    describe_by_room,
+    own_actions,
+)
 from .engine.scenes import schedule_scenes
 from .engine.time_resolver import ScheduleError
 
@@ -246,6 +252,10 @@ async def async_view_data(hass: HomeAssistant, days: int) -> dict[str, Any]:
                 "time": automation.time.astimezone(tz).isoformat(timespec="minutes"),
                 "past": automation.time <= now,
                 "alongside": automation.alongside,
+                # The automation a room's own time belongs to, as "sunset".
+                "part_of": automation.part_of,
+                # What it sets each entity to, by room, for changing one room.
+                "actions": own_actions(automation.rooms, scenes),
                 "rooms": [
                     {"room": room, "name": room_name(room), "text": words}
                     for room, words in describe_by_room(

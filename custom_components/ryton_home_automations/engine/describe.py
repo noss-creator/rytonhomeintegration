@@ -51,6 +51,26 @@ def describe_by_room(
     return found
 
 
+def own_actions(
+    rooms: Mapping[str, Any], scenes: Mapping[str, Mapping[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """What an automation sets each entity to, by room, as the schedule has it.
+
+    A scene made in the form is opened up into its entities. A scene made in
+    Home Assistant is left out: its entities are not the automation's own.
+    """
+    found: dict[str, dict[str, Any]] = {}
+    for room, body in expand_scenes(rooms, scenes).items():
+        if not isinstance(body, Mapping):
+            continue
+        found[room] = {
+            entity_id: dict(action)
+            for entity_id, action in (body.get("entities") or {}).items()
+            if isinstance(action, Mapping)
+        }
+    return found
+
+
 def describe_by_entity(
     rooms: Mapping[str, Any],
     scenes: Mapping[str, Mapping[str, Any]],

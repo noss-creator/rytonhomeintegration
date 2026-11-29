@@ -101,8 +101,22 @@ def check_change(change: Any) -> None:
         _text(change, "room")
         if "scene" in change:
             raise ChangeError("A temporary change cannot set a scene")
-        entities = change.get("entities")
-        if not isinstance(entities, Mapping) or not entities:
+        entities = change.get("entities", {})
+        suspend = change.get("suspend", False)
+        if not isinstance(suspend, bool):
+            raise ChangeError('A room change says "suspend": true or false')
+        if "at" in change:
+            # The room runs this automation at a time of its own, that once.
+            at = change["at"]
+            try:
+                if not isinstance(at, str) or len(at) not in (5, 8):
+                    raise ValueError(at)
+                datetime.strptime(at[:5], "%H:%M")
+            except ValueError:
+                raise ChangeError("The room's own time is not a clock time") from None
+            if suspend:
+                raise ChangeError("A room left out of an automation has no time of its own")
+        if not isinstance(entities, Mapping) or not (entities or suspend or "at" in change):
             raise ChangeError("A room change sets at least one entity")
         for entity_id, action in entities.items():
             if not isinstance(entity_id, str) or "." not in entity_id:

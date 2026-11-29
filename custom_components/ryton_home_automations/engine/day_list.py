@@ -176,10 +176,16 @@ def _with_room_change(
     """
     room = change["room"]
     changed = dict(rooms)
+    if change.get("suspend"):
+        # Left out of this automation: the room stays as the one before left it.
+        changed.pop(room, None)
+        return changed
+    if not change.get("entities"):
+        return changed  # only a time of its own: what the room does stays as it is
     body = expand_scenes({room: rooms[room]}, scenes)[room] if room in rooms else {}
     body = dict(body) if isinstance(body, Mapping) else {}
     entities = dict(body.get("entities") or {})
-    for entity_id, action in change["entities"].items():
+    for entity_id, action in (change.get("entities") or {}).items():
         entities.pop(entity_id, None)
         if action is not None:
             entities[entity_id] = action
@@ -641,6 +647,34 @@ def _base_list(
             )
         )
 
+    # A room the client gave a time of its own runs this automation then.
+    # It is fixed in the day's list like any other moment.
+    for change in room_changes:
+        if "at" not in change or change.get("suspend"):
+            continue
+        found = next(
+            (a for a in automations if a.id == change["automation"] and a.part_of is None), None
+        )
+        room = change["room"]
+        if found is None or room not in found.rooms:
+            continue
+        try:
+            moved = _clock_on(day, change["at"], day_start, tz)
+            check_rollover(moved, day, tz, rollover, day_allows)
+        except _CHANGE_FAILS as error:
+            skipped.append((change["id"], str(error)))
+            continue
+        automations = [
+            replace(a, rooms={r: b for r, b in a.rooms.items() if r != room}) if a is found else a
+            for a in automations
+        ]
+        automations.append(
+            ScheduledAutomation(
+                f"{found.id}{ROOM_TIME}{room}", found.name, moved, found.fade_seconds,
+                {room: found.rooms[room]}, part_of=found.id, alongside=found.alongside,
+            )
+        )
+
     # A change that names an automation this date does not have is skipped.
     for change in (*time_changes, *room_changes, *simcha_changes):
         if change["id"] not in used:
@@ -691,6 +725,7 @@ def _base_list(
     )
 
 
+ROOM_TIME = "#room:"
 AFTER_DAY_SEUDA = "after_day_seuda"
 PARTY_AFTER = "after_day_seuda#party"
 
