@@ -160,6 +160,9 @@ const STYLE = `
     .ylines, .ytag { display: none; }
     .ycount { display: block; position: absolute; right: 5px; bottom: 4px; font-size: 0.72rem; font-weight: 700; color: var(--secondary-text-color, #4a5563); }
   }
+  .card-group { display: grid; gap: 6px; }
+  .card-head { margin: 0 4px; }
+  h2.card-head, .card-head h2 { font-size: 1.15rem; }
   .floor-name { font-size: 0.8rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--secondary-text-color, #4a5563); }
 `
 
@@ -387,6 +390,34 @@ class RytonClientView extends HTMLElement {
 
   // --- drawing -------------------------------------------------------------
 
+  /**
+   * Every section's heading sits above its box, not inside it. A box that
+   * starts with its heading (or a heading row) gets it moved out above it;
+   * the heading and the box are kept together, under the box's own id.
+   */
+  _headingsOutside() {
+    for (const card of this.shadowRoot.querySelectorAll('main section.card')) {
+      if (card.closest('.popup')) continue
+      const first = card.firstElementChild
+      if (!first) continue
+      const isHeading =
+        first.tagName === 'H2' ||
+        (first.matches('.row.between, .day-title') && first.firstElementChild && first.firstElementChild.tagName === 'H2')
+      if (!isHeading) continue
+      const group = document.createElement('div')
+      group.className = 'card-group'
+      card.before(group)
+      first.classList.add('card-head')
+      group.append(first, card)
+      if (card.id) {
+        group.id = card.id
+        card.removeAttribute('id')
+      }
+      // A box left with nothing in it is not drawn.
+      if (!card.firstElementChild) card.remove()
+    }
+  }
+
   _render() {
     const tabs = [
       ['quick', 'Settings'],
@@ -419,6 +450,7 @@ class RytonClientView extends HTMLElement {
         </div>
         <main>${message}${body}</main>
       </div>`
+    this._headingsOutside()
     const after = this.shadowRoot.querySelector('.scroll')
     if (after && keep) after.scrollTop = keep
     const button = this.shadowRoot.querySelector('ha-menu-button')
