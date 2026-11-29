@@ -123,6 +123,7 @@ class RytonClientView extends HTMLElement {
     this._popup = null // a pop-up that is open: { kind: 'early', at } or { kind: 'away' }
     this._at = { room: '', entity: '' } // where the Rooms tab is: the house, a room, or an entity
     this._child = {} // what is being filled in for a room's own Night (child or adult), by room
+    this._cal = {} // each calendar on the page: what it fills in, the month it shows, and whether a range is half chosen
     this._timer = null
     // A tap closes a pop-up only when it both starts and ends outside it.
     this._pressedOutside = false
@@ -479,10 +480,14 @@ class RytonClientView extends HTMLElement {
         <h2>Change a time</h2>
         <p class="muted">Change the time of an automation for the dates you choose. Then the house goes back to its schedule by itself.</p>
         <p class="muted">To stop one light or switch from being changed, open it under Rooms.</p>
-        <div class="row">
-          <label class="field">From<input type="date" data-form="from" min="${esc(today)}" value="${esc(f.from)}"></label>
-          <label class="field">Until<input type="date" data-form="until" min="${esc(f.from || today)}" value="${esc(f.until)}"></label>
-        </div>
+        ${this._calendar('change', {
+          range: true,
+          from: f.from,
+          until: f.until,
+          from_field: ['form', 'from'],
+          until_field: ['form', 'until'],
+          hint: 'Tap the first date, then the last. Tap one date twice for that date alone.',
+        })}
         ${dayChecks}
         ${detail}
         <div class="row">
@@ -594,9 +599,16 @@ class RytonClientView extends HTMLElement {
         ${
           can
             ? `<h3>Other dates</h3>
+        ${this._calendar('night-party', {
+          range: true,
+          from: q.simchaFrom,
+          until: q.simchaUntil,
+          from_field: ['quick', 'simchaFrom'],
+          until_field: ['quick', 'simchaUntil'],
+          hint: 'Tap the first night, then the last. Tap one date twice for that night alone.',
+          label: 'Nights',
+        })}
         <div class="row bottom">
-          <label class="field">From<input type="date" data-quick="simchaFrom" min="${esc(this._data.today)}" value="${esc(q.simchaFrom)}"></label>
-          <label class="field">Until<input type="date" data-quick="simchaUntil" min="${esc(q.simchaFrom || this._data.today)}" value="${esc(q.simchaUntil)}"></label>
           <label class="field">Night at<input type="time" data-quick="simchaAt" value="${esc(this._simchaAt())}" aria-label="The time Night runs in the night party rooms"></label>
           <button class="btn" data-do="simcha" ${q.simchaFrom && this._simchaAt() && !this._busy ? '' : 'disabled'}>Turn on</button>
         </div>
@@ -719,11 +731,21 @@ class RytonClientView extends HTMLElement {
       </div>`
   }
 
-  /** A month to tap the last date away on. Dates before today cannot be chosen. */
-  _monthPicker() {
-    const a = this._away
+  /**
+   * A month to tap a date on, or the first and last date of a range. Dates
+   * before ``min`` (today, unless given) cannot be chosen. ``value`` and
+   * ``from``/``until`` name the field each date goes into, as
+   * [dataset key, dataset value] of the field it takes the place of.
+   */
+  _calendar(id, opts) {
     const today = this._data.today
-    const shown = a.month || (a.date || today).slice(0, 7)
+    const min = opts.min || today
+    const was = this._cal[id] || {}
+    this._cal[id] = { ...was, ...opts }
+    const c = this._cal[id]
+    const from = opts.range ? opts.from || '' : opts.value || ''
+    const until = opts.range ? opts.until || from : from
+    const shown = c.month || (from || today).slice(0, 7)
     const [year, month] = shown.split('-').map(Number)
     const first = `${shown}-01`
     const days = new Date(year, month, 0).getDate()
@@ -733,27 +755,64 @@ class RytonClientView extends HTMLElement {
       const d = new Date(year, month - 1 + by, 1)
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
     }
+    // A single date shades the days from today up to it; a range, the days within it.
+    const shadeFrom = opts.range ? from : today
     const cells = []
     for (let i = 0; i < lead; i += 1) cells.push('<span></span>')
     for (let n = 1; n <= days; n += 1) {
       const iso = `${shown}-${String(n).padStart(2, '0')}`
-      const cls = [iso === today ? 'today' : '', iso === a.date ? 'chosen' : '', a.date && today <= iso && iso < a.date ? 'within' : '']
-        .filter(Boolean)
-        .join(' ')
-      cells.push(`<button type="button" class="${cls}" data-do="away-day" data-id="${iso}" ${iso < today ? 'disabled' : ''} aria-label="${esc(this._date(iso, true))}">${n}</button>`)
+      const chosen = from && (iso === from || iso === until)
+      const within = from && shadeFrom <= iso && iso < until && !chosen
+      const cls = [iso === today ? 'today' : '', chosen ? 'chosen' : '', within ? 'within' : ''].filter(Boolean).join(' ')
+      cells.push(`<button type="button" class="${cls}" data-do="cal-day" data-cal="${esc(id)}" data-id="${iso}" ${iso < min ? 'disabled' : ''} aria-label="${esc(this._date(iso, true))}">${n}</button>`)
     }
     const dows = ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d) => `<span class="dow">${d}</span>`).join('')
+    let chosenWords = '<span class="muted">No date chosen yet.</span>'
+    if (from && opts.range) {
+      chosenWords =
+        from === until
+          ? `${esc(opts.label || 'Dates')}: <strong>${esc(this._date(from, true))}</strong>${c.picking ? ' <span class="muted">(tap the last date, or this one again)</span>' : ''}`
+          : `${esc(opts.label || 'Dates')}: <strong>${esc(this._date(from, true))}</strong> to <strong>${esc(this._date(until, true))}</strong>`
+    } else if (from) {
+      chosenWords = `${esc(opts.label || 'Date')}: <strong>${esc(this._date(from, true))}</strong>`
+    }
     return `
       <div class="month">
-        <span class="muted">Tap the last date away. Away mode ends at the end of that date.</span>
+        ${opts.hint ? `<span class="muted">${esc(opts.hint)}</span>` : ''}
         <div class="month-head">
-          <button type="button" class="btn ghost" data-do="away-month" data-id="${step(-1)}" ${shown <= today.slice(0, 7) ? 'disabled' : ''} aria-label="Month before">‹</button>
+          <button type="button" class="btn ghost" data-do="cal-month" data-cal="${esc(id)}" data-id="${step(-1)}" ${shown <= min.slice(0, 7) ? 'disabled' : ''} aria-label="Month before">‹</button>
           <span>${esc(name)}</span>
-          <button type="button" class="btn ghost" data-do="away-month" data-id="${step(1)}" aria-label="Month after">›</button>
+          <button type="button" class="btn ghost" data-do="cal-month" data-cal="${esc(id)}" data-id="${step(1)}" aria-label="Month after">›</button>
         </div>
         <div class="month-grid">${dows}${cells.join('')}</div>
-        <p>${a.date ? `Last date away: <strong>${esc(this._date(a.date, true))}</strong>` : '<span class="muted">No date chosen yet.</span>'}</p>
+        <p>${chosenWords}</p>
       </div>`
+  }
+
+  /** A date tapped on a calendar goes into the field the calendar stands for. */
+  async _calPick(id, iso) {
+    const c = this._cal[id]
+    if (!c) return
+    const put = (field, value) => this._change({ target: { dataset: { [field[0]]: field[1] }, value, checked: false } })
+    if (!c.range) return put(c.value_field, iso)
+    // The first tap is the first date; the next, the last. A date before the first starts again.
+    if (!c.picking || !c.from || iso < c.from) {
+      c.picking = true
+      await put(c.from_field, iso)
+      return put(c.until_field, iso)
+    }
+    c.picking = false
+    return put(c.until_field, iso)
+  }
+
+  /** A month to tap the last date away on. Dates before today cannot be chosen. */
+  _monthPicker() {
+    return this._calendar('away', {
+      value: this._away.date,
+      value_field: ['away', 'date'],
+      label: 'Last date away',
+      hint: 'Tap the last date away. Away mode ends at the end of that date.',
+    })
   }
 
   _mealCard() {
@@ -1264,9 +1323,14 @@ class RytonClientView extends HTMLElement {
         ${timed.map((c) => `<div class="muted">${esc(c.scheduling === 'off' ? 'Off' : 'On')} ${esc(this._describe(c).when)} <button class="room-link" data-do="remove" data-id="${esc(c.id)}">Remove</button></div>`).join('')}
         <div class="row">
           <button class="btn" data-do="switch" data-id="${esc(room.id)}" data-to="${off ? 'on' : 'off'}" ${this._busy ? 'disabled' : ''}>Turn scheduling ${off ? 'on' : 'off'}</button>
-          <input type="date" data-until="${esc(room.id)}" min="${esc(this._data.today)}" value="${esc(until)}" aria-label="Until which date">
           <button class="btn ghost" data-do="until" data-id="${esc(room.id)}" data-to="${off ? 'on' : 'off'}" ${until && !this._busy ? '' : 'disabled'}>${off ? 'On' : 'Off'} until then</button>
         </div>
+        ${this._calendar(`room-until-${room.id}`, {
+          value: until,
+          value_field: ['until', room.id],
+          label: off ? 'On until' : 'Off until',
+          hint: `Tap the last date, then press ${off ? 'On' : 'Off'} until then.`,
+        })}
       </section>
       ${this._childCard(room)}
       <section class="card">
@@ -1440,11 +1504,10 @@ class RytonClientView extends HTMLElement {
         this._away.open = [...open]
         return this._render()
       }
-      case 'away-day':
-        this._away.date = id
-        return this._render()
-      case 'away-month':
-        this._away.month = id
+      case 'cal-day':
+        return this._calPick(target.dataset.cal, id)
+      case 'cal-month':
+        this._cal[target.dataset.cal] = { ...(this._cal[target.dataset.cal] || {}), month: id }
         return this._render()
       case 'away-open':
         this._away = { run: 'off', rooms: [], end: target.dataset.to, date: '' }
