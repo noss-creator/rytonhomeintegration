@@ -242,6 +242,16 @@ def _is_yom_tov(schedule: Mapping[str, Any], day: date, source: CalendarSource) 
     return _occasion(schedule, day, source) in table.yom_tov
 
 
+def motzei_name(schedule: Mapping[str, Any], last: date, source: CalendarSource) -> str:
+    """What the end of a run of Shabbos and Yom Tov is called, from its last day."""
+    shabbos = last.weekday() == SAT
+    if _occasion(schedule, last, source) == YOM_KIPPUR:
+        return "Motzei Shabbos and Yom Kippur" if shabbos else "Motzei Yom Kippur"
+    if _is_yom_tov(schedule, last, source):
+        return "Motzei Shabbos and Yom Tov" if shabbos else "Motzei Yom Tov"
+    return "Motzei Shabbos"
+
+
 def is_holy(schedule: Mapping[str, Any], day: date, source: CalendarSource) -> bool:
     """Whether ``day`` is Shabbos, Yom Tov or Yom Kippur."""
     return day.weekday() == SAT or _is_yom_tov(schedule, day, source)

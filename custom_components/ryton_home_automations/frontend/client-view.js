@@ -74,6 +74,12 @@ const STYLE = `
   fieldset:disabled { opacity: 0.45; }
   .check { display: flex; align-items: center; gap: 8px; font-weight: 600; }
   .indent { margin-left: 26px; display: grid; gap: 6px; justify-items: start; }
+  .row.bottom { align-items: flex-end; }
+  .overlay { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 16px; background: rgb(0 0 0 / 0.45); }
+  .popup { width: min(520px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; background: var(--card-background-color, #fff); border-radius: 14px; padding: 18px; display: grid; gap: 14px; box-shadow: 0 10px 40px rgb(0 0 0 / 0.3); }
+  .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 0.95rem; }
+  .facts strong { font-variant-numeric: tabular-nums; }
+  .floor-name { font-size: 0.8rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--secondary-text-color, #4a5563); }
 `
 
 class RytonClientView extends HTMLElement {
@@ -90,12 +96,21 @@ class RytonClientView extends HTMLElement {
     this._party = {} // the day party time being entered, by date
     this._night = {} // a night party's new time being entered, by the change's id
     this._until = {}
-    this._away = { run: 'off', rooms: null, end: 'motzei', date: '' }
+    this._away = { run: 'off', rooms: [], end: 'motzei', date: '' }
+    this._popup = null // a pop-up that is open: { kind: 'early', at } or { kind: 'away' }
     this._at = { room: '', entity: '' } // where the Rooms tab is: the house, a room, or an entity
     this._child = {} // what is being filled in for a room's own Night (child or adult), by room
     this._timer = null
     this.shadowRoot.addEventListener('click', (event) => this._click(event))
     this.shadowRoot.addEventListener('change', (event) => this._change(event))
+    // Enter in a time, date or number field is the same as leaving the field.
+    this.shadowRoot.addEventListener('keydown', (event) => {
+      const field = event.target
+      if (event.key === 'Enter' && field.tagName === 'INPUT' && ['time', 'date', 'number'].includes(field.type)) {
+        event.preventDefault()
+        field.blur()
+      }
+    })
   }
 
   _emptyForm() {
@@ -263,15 +278,15 @@ class RytonClientView extends HTMLElement {
     const tabs = [
       ['upcoming', 'Upcoming'],
       ['changes', 'Time changes'],
-      ['quick', 'Quick switches'],
-      ['away', 'Away'],
+      ['quick', 'Quick settings'],
       ['rooms', 'Rooms'],
     ]
     let body = '<div class="card"><p class="muted">Loading…</p></div>'
     if (this._data && !this._data.ready) {
       body = '<div class="card"><p>This house has no schedule yet.</p></div>'
     } else if (this._data) {
-      body = { upcoming: () => this._upcoming(), changes: () => this._changes(), quick: () => this._quickTab(), away: () => this._awayTab(), rooms: () => this._rooms() }[this._tab]()
+      body = { upcoming: () => this._upcoming(), changes: () => this._changes(), quick: () => this._quickTab(), rooms: () => this._rooms() }[this._tab]()
+      if (this._tab === 'quick') body += this._popupHtml()
     }
     const message = this._message
       ? `<p class="${this._message.error ? 'error' : 'notice'}" role="status">${esc(this._message.error || this._message.notice)}</p>`
@@ -440,59 +455,120 @@ class RytonClientView extends HTMLElement {
     return f.mode === 'clock' ? Boolean(f.clock) : Number(f.minutes) > 0
   }
 
-  _quickTab() {
-    const q = this._quick
+  /** This Shabbos: whether it is early or late this week, as the house has it with the client's change. */
+  _week() {
     const friday = this._friday()
     const sh = this._data.shabbos && this._data.shabbos.date === friday ? this._data.shabbos : null
-    const clock = (iso) => (iso ? iso.slice(11, 16) : '?')
-    const mine = (this._data.changes || []).some((c) => c.kind === 'shabbos' && c.from <= friday && friday <= c.until)
-    const early = Boolean(sh && sh.early)
-    const facts = sh
-      ? `<p>Shkia this Friday is at <strong>${esc(clock(sh.shkia))}</strong>. Candle lighting is at ${esc(clock(sh.candle_lighting))}.</p>
-         <p>${early ? `By this house's settings, Shabbos is <strong>early</strong> this week, starting at ${esc(clock(sh.start))}.` : `By this house's settings, Shabbos starts at <strong>candle lighting</strong> this week.`}</p>`
-      : ''
-    let choice
-    if (mine) {
-      choice = '<p class="muted">You have changed this week. Remove the change above to go back to the settings of the house.</p>'
-    } else if (early) {
-      choice = `
-        <div class="row between">
-          <span><strong>Late Shabbos</strong><br><span class="muted">Shabbos starts at candle lighting this week.</span></span>
-          <button class="btn" data-do="late" ${this._busy ? 'disabled' : ''}>Late this week</button>
-        </div>`
-    } else {
-      choice = `
-        <div class="row between">
-          <span><strong>Early Shabbos</strong><br><span class="muted">Shabbos starts at the time you enter. It is never later than candle lighting.</span></span>
-          <span class="row">
-            <input type="time" data-quick="early" value="${esc(q.early)}" aria-label="Early Shabbos start time">
-            <button class="btn" data-do="early" ${q.early && !this._busy ? '' : 'disabled'}>Early this week</button>
-          </span>
-        </div>`
+    const mine = (this._data.changes || []).filter((c) => c.kind === 'shabbos' && c.from <= friday && friday <= c.until)
+    const last = mine[mine.length - 1]
+    const clock = (iso) => (iso ? iso.slice(11, 16) : '')
+    let early = Boolean(sh && sh.early)
+    let start = sh && sh.early ? clock(sh.start) : ''
+    if (last && last.week === 'late') {
+      early = false
+      start = ''
+    } else if (last && last.week === 'early') {
+      early = true
+      start = (last.start && last.start.at ? last.start.at : '').slice(0, 5)
     }
+    return { friday, sh, mine, early, start, clock }
+  }
+
+  _shabbosCard() {
+    const w = this._week()
+    const { sh, clock } = w
+    const facts = sh
+      ? `<p>Shkia this Friday is at <strong>${esc(clock(sh.shkia))}</strong>${sh.plag ? `, plag at <strong>${esc(clock(sh.plag))}</strong>` : ''}. Candle lighting is at ${esc(clock(sh.candle_lighting))}.</p>`
+      : ''
+    const by = w.mine.length > 0 ? 'You have set' : "By this house's settings,"
+    const state = w.early
+      ? `<p>${by === 'You have set' ? 'You have set an <strong>early</strong> Shabbos this week' : "By this house's settings, Shabbos is <strong>early</strong> this week"}, starting at <strong>${esc(w.start || '?')}</strong>.</p>`
+      : `<p>${by === 'You have set' ? 'You have set a <strong>late</strong> Shabbos this week' : "By this house's settings, Shabbos starts at <strong>candle lighting</strong> this week"}.</p>`
+    const off = this._busy ? 'disabled' : ''
+    const buttons = w.early
+      ? `<button class="btn" data-do="late" ${off}>Late this week</button>
+         <button class="btn ghost" data-do="early-open" ${off}>Change the time</button>`
+      : `<button class="btn" data-do="early-open" ${off}>Early this week</button>`
+    return `
+      <section class="card">
+        <h2>This Shabbos, ${esc(this._date(w.friday))}</h2>
+        ${facts}
+        ${state}
+        <div class="row">${buttons}</div>
+        <p class="muted">The change is for this week only.</p>
+      </section>`
+  }
+
+  _earlyPopup() {
+    const { sh, clock, start } = this._week()
+    const at = this._popup.at !== undefined ? this._popup.at : start
+    return `
+      <h2>Early Shabbos this week</h2>
+      <p>Enter the time Shabbos comes in this week. Whatever runs at candle lighting on a regular week runs at the time you enter instead.</p>
+      ${
+        sh
+          ? `<div class="facts">
+               <span>Plag this Friday</span><strong>${esc(clock(sh.plag) || '?')}</strong>
+               <span>Shkia this Friday</span><strong>${esc(clock(sh.shkia) || '?')}</strong>
+               <span>Candle lighting</span><strong>${esc(clock(sh.candle_lighting) || '?')}</strong>
+             </div>`
+          : ''
+      }
+      <label class="field">Shabbos comes in at<input type="time" data-popup="at" value="${esc(at)}"></label>
+      <p class="muted">It is never later than candle lighting.</p>
+      <div class="row">
+        <button class="btn" data-do="early-confirm" ${at && !this._busy ? '' : 'disabled'}>Confirm</button>
+        <button class="btn ghost" data-do="popup-close">Cancel</button>
+      </div>`
+  }
+
+  _nightPartyCard() {
+    const q = this._quick
+    const can = this._simchaCan()
+    const suggested = String(this._data.simcha_time || '').slice(0, 5)
+    const on = new Set(
+      (this._data.changes || []).filter((c) => c.kind === 'simcha' && c.from === c.until).map((c) => c.from),
+    )
+    // One tap for each night meal of the coming week, at the suggested time.
+    const taps = can
+      ? (this._data.meals || [])
+          .filter((m) => m.meal === 'night' && !on.has(m.date))
+          .map(
+            (m) => `<button class="btn ghost" data-do="night-tap" data-id="${esc(m.date)}" ${suggested && !this._busy ? '' : 'disabled'}>Night party ${esc(m.name)}${suggested ? `, until ${esc(suggested)}` : ''}</button>`,
+          )
+          .join('')
+      : ''
+    return `
+      <section class="card">
+        <h2>Night party</h2>
+        ${this._simchaWords()}
+        ${taps ? `<div class="row">${taps}</div>` : ''}
+        ${this._nightParties()}
+        ${
+          can
+            ? `<h3>Other dates</h3>
+        <div class="row bottom">
+          <label class="field">From<input type="date" data-quick="simchaFrom" min="${esc(this._data.today)}" value="${esc(q.simchaFrom)}"></label>
+          <label class="field">Until<input type="date" data-quick="simchaUntil" min="${esc(q.simchaFrom || this._data.today)}" value="${esc(q.simchaUntil)}"></label>
+          <label class="field">Night at<input type="time" data-quick="simchaAt" value="${esc(this._simchaAt())}" aria-label="The time Night runs in the night party rooms"></label>
+          <button class="btn" data-do="simcha" ${q.simchaFrom && this._simchaAt() && !this._busy ? '' : 'disabled'}>Turn on</button>
+        </div>
+        <p class="muted">The time has to be later than the house's Night and before the house's day starts over at ${esc(String(this._data.rollover || '04:00').slice(0, 5))}. On a night when it is not, Night runs as usual.</p>`
+            : ''
+        }
+      </section>`
+  }
+
+  _quickTab() {
     return `
       <section class="card">
         <h2>In place now</h2>
         ${this._changeList(['shabbos', 'simcha', 'day_party'])}
       </section>
-      <section class="card">
-        <h2>This Shabbos, ${esc(this._date(friday))}</h2>
-        ${facts}
-        ${choice}
-        <p class="muted">The change is for this week only.</p>
-      </section>
-      <section class="card">
-        <h2>Night party</h2>
-        ${this._simchaWords()}
-        ${this._nightParties()}
-        <div class="row">
-          <label class="field">From<input type="date" data-quick="simchaFrom" min="${esc(this._data.today)}" value="${esc(q.simchaFrom)}"></label>
-          <label class="field">Until<input type="date" data-quick="simchaUntil" min="${esc(q.simchaFrom || this._data.today)}" value="${esc(q.simchaUntil)}"></label>
-          <label class="field">Night at<input type="time" data-quick="simchaAt" value="${esc(this._simchaAt())}" aria-label="The time Night runs in the night party rooms"></label>
-          <button class="btn" data-do="simcha" ${q.simchaFrom && this._simchaAt() && this._simchaCan() && !this._busy ? '' : 'disabled'}>Turn on</button>
-        </div>
-        <p class="muted">The time has to be later than the house's Night and before the house's day starts over at ${esc(String(this._data.rollover || '04:00').slice(0, 5))}. On a night when it is not, Night runs as usual.</p>
-      </section>
+      ${this._shabbosCard()}
+      ${this._awayCard()}
+      ${this._mealCard()}
+      ${this._nightPartyCard()}
       ${this._partyCard()}`
   }
 
@@ -500,16 +576,10 @@ class RytonClientView extends HTMLElement {
     return `${this._date(iso.slice(0, 10), true)} at ${iso.slice(11, 16)}`
   }
 
-  _awayTab() {
+  /** Away mode: how it stands, and a tap to turn it on until Motzei or until a date. */
+  _awayCard() {
     const data = this._data
-    const a = this._away
-    const rooms = data.rooms || []
-    const presets = data.presets || []
     const now = data.away
-    if (a.run !== 'off' && a.run !== 'rooms' && !presets.some((p) => p.id === a.run)) a.run = 'off'
-    if (a.end === 'motzei' && !data.motzei) a.end = 'date'
-    const ticked = a.rooms || rooms.map((r) => r.id)
-
     let state = '<p class="muted">Away mode is off. The house runs its regular schedule.</p>'
     if (now) {
       const which =
@@ -526,15 +596,75 @@ class RytonClientView extends HTMLElement {
           : `<p><strong>Away mode is on.</strong> ${esc(which)}</p>
              <p class="muted">These dates are set up for this house every year. Choosing below takes over from them.</p>`
     }
+    const off = this._busy ? 'disabled' : ''
+    return `
+      <section class="card">
+        <h2>Away mode</h2>
+        ${state}
+        <div class="row">
+          ${data.motzei ? `<button class="btn" data-do="away-open" data-to="motzei" ${off}>Away until ${esc(data.motzei.name || 'Motzei Shabbos')}</button>` : ''}
+          <button class="btn ghost" data-do="away-open" data-to="date" ${off}>Away until a date</button>
+        </div>
+      </section>`
+  }
 
+  /** The rooms of the house by floor, as in the Rooms tab. */
+  _floorsOf(rooms) {
+    const floors = []
+    for (const room of rooms) {
+      const name = room.floor || 'Other rooms'
+      let floor = floors.find((f) => f.name === name)
+      if (!floor) floors.push((floor = { name, rooms: [] }))
+      floor.rooms.push(room)
+    }
+    return floors
+  }
+
+  _awayPopup() {
+    const data = this._data
+    const a = this._away
+    const rooms = data.rooms || []
+    const presets = data.presets || []
+    if (a.run !== 'off' && a.run !== 'rooms' && !presets.some((p) => p.id === a.run)) a.run = 'off'
+    if (a.end === 'motzei' && !data.motzei) a.end = 'date'
+    const ticked = a.rooms || []
     const roomChecks =
       a.run === 'rooms'
         ? `<div class="field"><span class="muted">Tick the rooms that keep running their regular schedule. The others are switched off.</span>
-             <div class="checks">${rooms.map((r) => `<label><input type="checkbox" data-away-room="${esc(r.id)}" ${ticked.includes(r.id) ? 'checked' : ''}> ${esc(r.name)}</label>`).join('')}</div></div>`
+             ${this._floorsOf(rooms)
+               .map(
+                 (floor) => `
+               <span class="floor-name">${esc(floor.name)}</span>
+               <div class="checks">${floor.rooms.map((r) => `<label><input type="checkbox" data-away-room="${esc(r.id)}" ${ticked.includes(r.id) ? 'checked' : ''}> ${esc(r.name)}</label>`).join('')}</div>`,
+               )
+               .join('')}</div>`
         : ''
-    const canStart = !this._busy && (a.end === 'motzei' ? Boolean(data.motzei) : Boolean(a.date))
+    const until =
+      a.end === 'motzei'
+        ? `<p>Until <strong>${esc(data.motzei.name || 'Motzei Shabbos')}</strong>, ${esc(this._moment(data.motzei.ends_at))}. It ends an hour after havdalah.</p>`
+        : `<label class="field">Last date away<input type="date" data-away="date" min="${esc(data.today)}" value="${esc(a.date)}"></label>`
+    const canStart =
+      !this._busy && (a.end === 'motzei' ? Boolean(data.motzei) : Boolean(a.date)) && (a.run !== 'rooms' || ticked.length > 0)
+    return `
+      <h2>Away mode</h2>
+      <label class="field">While away
+        <select data-away="run">
+          <option value="off" ${a.run === 'off' ? 'selected' : ''}>Everything off</option>
+          ${presets.map((p) => `<option value="${esc(p.id)}" ${a.run === p.id ? 'selected' : ''}>Run the "${esc(p.name)}" schedule</option>`).join('')}
+          <option value="rooms" ${a.run === 'rooms' ? 'selected' : ''}>Only some rooms run</option>
+        </select>
+      </label>
+      ${roomChecks}
+      ${until}
+      <p class="muted">Away mode starts as soon as you turn it on.</p>
+      <div class="row">
+        <button class="btn" data-do="start-away" ${canStart ? '' : 'disabled'}>Turn away mode on</button>
+        <button class="btn ghost" data-do="popup-close">Cancel</button>
+      </div>`
+  }
 
-    const meals = data.meals || []
+  _mealCard() {
+    const meals = this._data.meals || []
     const mealRows = meals
       .map((m) => {
         // A night meal belongs to the date it starts on: Friday night is listed under Friday.
@@ -550,37 +680,18 @@ class RytonClientView extends HTMLElement {
           </div>`
       })
       .join('')
-
     return `
-      <section class="card">
-        <h2>Away mode</h2>
-        ${state}
-      </section>
-      <section class="card">
-        <h2>${now ? 'Change away mode' : 'Turn away mode on'}</h2>
-        <label class="field">While away
-          <select data-away="run">
-            <option value="off" ${a.run === 'off' ? 'selected' : ''}>Everything off</option>
-            ${presets.map((p) => `<option value="${esc(p.id)}" ${a.run === p.id ? 'selected' : ''}>Run the "${esc(p.name)}" schedule</option>`).join('')}
-            <option value="rooms" ${a.run === 'rooms' ? 'selected' : ''}>Only some rooms run</option>
-          </select>
-        </label>
-        ${roomChecks}
-        <label class="field">Until
-          <select data-away="end">
-            ${data.motzei ? `<option value="motzei" ${a.end === 'motzei' ? 'selected' : ''}>Motzei Shabbos or Yom Tov (${esc(this._moment(data.motzei.ends_at))})</option>` : ''}
-            <option value="date" ${a.end === 'date' ? 'selected' : ''}>The end of a date</option>
-          </select>
-        </label>
-        ${a.end === 'date' ? `<label class="field">Last date away<input type="date" data-away="date" min="${esc(data.today)}" value="${esc(a.date)}"></label>` : ''}
-        <p class="muted">Away mode starts as soon as you turn it on.${a.end === 'motzei' ? ' It ends an hour after havdalah.' : ''}</p>
-        <div><button class="btn" data-do="start-away" ${canStart ? '' : 'disabled'}>Turn away mode on</button></div>
-      </section>
       <section class="card">
         <h2>Away for a meal</h2>
         <p class="muted">The rooms set up for it run differently for that meal. These are the meals of the coming week.</p>
         ${mealRows || '<p class="muted">No Shabbos or Yom Tov meals in the coming week.</p>'}
       </section>`
+  }
+
+  _popupHtml() {
+    if (!this._popup) return ''
+    const inner = this._popup.kind === 'early' ? this._earlyPopup() : this._awayPopup()
+    return `<div class="overlay" data-overlay="1"><div class="popup" role="dialog" aria-modal="true">${inner}</div></div>`
   }
 
   /** The Friday of this week: today if it is Friday, otherwise the next one. */
@@ -954,6 +1065,11 @@ class RytonClientView extends HTMLElement {
   // --- what the client does ------------------------------------------------
 
   _click(event) {
+    // A tap outside a pop-up closes it.
+    if (event.target.dataset && event.target.dataset.overlay) {
+      this._popup = null
+      return this._render()
+    }
     const target = event.target.closest('[data-do]')
     if (!target || target.disabled) return
     const id = target.dataset.id
@@ -1002,13 +1118,38 @@ class RytonClientView extends HTMLElement {
         return this._render()
       case 'save':
         return this._save()
-      case 'late':
-        return this._do(() => this._add({ kind: 'shabbos', week: 'late' }, this._friday(), this._friday()), 'Late Shabbos is set for this week.')
-      case 'early':
-        return this._do(
-          () => this._add({ kind: 'shabbos', week: 'early', start: { kind: 'clock', at: this._quick.early } }, this._friday(), this._friday()),
-          'Early Shabbos is set for this week.',
-        )
+      case 'popup-close':
+        this._popup = null
+        return this._render()
+      case 'early-open':
+        this._popup = { kind: 'early', at: undefined }
+        return this._render()
+      case 'early-confirm': {
+        const at = this._popup && this._popup.at !== undefined ? this._popup.at : this._week().start
+        const w = this._week()
+        return this._do(async () => {
+          // One change for the week: a new one takes the place of the old.
+          for (const change of w.mine) await this._service('remove_change', { id: change.id })
+          await this._add({ kind: 'shabbos', week: 'early', start: { kind: 'clock', at } }, w.friday, w.friday)
+          this._popup = null
+        }, `Early Shabbos is set for this week, at ${at}.`)
+      }
+      case 'late': {
+        const w = this._week()
+        return this._do(async () => {
+          for (const change of w.mine) await this._service('remove_change', { id: change.id })
+          // Where the house's own settings make the week early, late needs a change of its own.
+          if (w.sh && w.sh.early) await this._add({ kind: 'shabbos', week: 'late' }, w.friday, w.friday)
+        }, 'Late Shabbos is set for this week.')
+      }
+      case 'away-open':
+        this._away = { run: 'off', rooms: [], end: target.dataset.to, date: '' }
+        this._popup = { kind: 'away' }
+        return this._render()
+      case 'night-tap': {
+        const at = String(this._data.simcha_time || '').slice(0, 5)
+        return this._do(() => this._add({ kind: 'simcha', at }, id, id), `Night party is on, until ${at}.`)
+      }
       case 'simcha': {
         const from = this._quick.simchaFrom
         const until = this._quick.simchaUntil && this._quick.simchaUntil >= from ? this._quick.simchaUntil : from
@@ -1017,8 +1158,11 @@ class RytonClientView extends HTMLElement {
       case 'start-away': {
         const a = this._away
         const data = { run: a.run, until: a.end === 'motzei' ? 'motzei' : a.date }
-        if (a.run === 'rooms') data.rooms = a.rooms || (this._data.rooms || []).map((r) => r.id)
-        return this._do(() => this._service('start_away', data), 'Away mode is on.')
+        if (a.run === 'rooms') data.rooms = a.rooms || []
+        return this._do(async () => {
+          await this._service('start_away', data)
+          this._popup = null
+        }, 'Away mode is on.')
       }
       case 'end-away':
         return this._do(() => this._service('end_away', {}), 'Away mode has ended. The house is back on its schedule.')
@@ -1109,9 +1253,13 @@ class RytonClientView extends HTMLElement {
       this._away[el.dataset.away] = el.value
       return this._render()
     }
+    if (el.dataset.popup && this._popup) {
+      this._popup[el.dataset.popup] = el.value
+      return this._render()
+    }
     if (el.dataset.awayRoom) {
       const all = (this._data.rooms || []).map((r) => r.id)
-      const ticked = new Set(this._away.rooms || all)
+      const ticked = new Set(this._away.rooms || [])
       if (el.checked) ticked.add(el.dataset.awayRoom)
       else ticked.delete(el.dataset.awayRoom)
       this._away.rooms = all.filter((r) => ticked.has(r))

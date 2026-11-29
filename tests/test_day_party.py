@@ -134,3 +134,22 @@ def test_a_day_party_change_is_checked():
         check_change(change("day_party", first=SHABBOS))
     with pytest.raises(ChangeError):
         check_change(change("day_party", first=SHABBOS, last=SHABBOS + timedelta(days=1), at="16:00"))
+
+
+# --- what the end of a Shabbos or Yom Tov is called ----------------------------
+
+
+def test_motzei_is_named_for_what_it_actually_is():
+    from datetime import date
+
+    from engine.away import motzei_name
+
+    from .test_day_list import SOURCE
+
+    schedule = make_schedule()
+    assert motzei_name(schedule, date(2027, 6, 19), SOURCE) == "Motzei Shabbos"
+    # The second day of Shavuos 2027 is a Shabbos.
+    assert motzei_name(schedule, date(2027, 6, 12), SOURCE) == "Motzei Shabbos and Yom Tov"
+    # Simchas Torah 2027 is a Sunday.
+    assert motzei_name(schedule, date(2027, 10, 24), SOURCE) == "Motzei Yom Tov"
+    assert motzei_name(schedule, date(2027, 10, 11), SOURCE) == "Motzei Yom Kippur"
