@@ -382,6 +382,16 @@ async def async_setup_view(hass: HomeAssistant, scheduler: Any, syncer: Any, ver
         hass.data[f"{DATA_VIEW}_static"] = True
 
     module_url = f"{STATIC_URL}/client-view.js?v={version}"
+    # The one-colour Ryton icon, "ryton:logo", for the sidebar and the entities.
+    # It is a file of the integration's own; nothing is fetched from the internet.
+    if not hass.data.get(f"{DATA_VIEW}_icons"):
+        try:
+            from homeassistant.components.frontend import add_extra_js_url
+
+            add_extra_js_url(hass, f"{STATIC_URL}/ryton-icons.js?v={version}")
+            hass.data[f"{DATA_VIEW}_icons"] = True
+        except ImportError:
+            pass
     house_id = getattr(syncer, "house_id", None)
     try:
         await panel_custom.async_register_panel(
@@ -389,7 +399,7 @@ async def async_setup_view(hass: HomeAssistant, scheduler: Any, syncer: Any, ver
             webcomponent_name="ryton-client-view",
             frontend_url_path=VIEW_PATH,
             sidebar_title="Ryton Home Automations",
-            sidebar_icon="mdi:calendar-star",
+            sidebar_icon="ryton:logo",
             module_url=module_url,
             require_admin=False,
             config={},

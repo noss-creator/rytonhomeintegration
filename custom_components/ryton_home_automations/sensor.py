@@ -24,7 +24,7 @@ class NextAutomationSensor(SensorEntity):
     _attr_should_poll = False
     _attr_has_entity_name = False
     _attr_name = "Ryton next automation"
-    _attr_icon = "mdi:calendar-clock"
+    _attr_icon = "ryton:logo"
 
     def __init__(self, scheduler: Scheduler, entry: ConfigEntry) -> None:
         self._scheduler = scheduler
