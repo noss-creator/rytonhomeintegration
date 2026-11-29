@@ -431,6 +431,11 @@ def _base_list(
     table = table_for(settings.get("yom_tov_days"), settings.get("purim"))
     resolved = resolve_schedule_day(schedule, day, source, lenient)
     entry = _day_entry(schedule, resolved.day_id, lenient)
+    if entry.get("enabled") is False:
+        # A day that is switched off runs none of its own automations. A
+        # combination day that is off never gets here: the date is then
+        # its other day. Running-alongside automations still run.
+        entry = {**entry, "automations": []}
 
     active = active_changes(changes, day, resolved.day_id)
     # The meals the family is out for on this date.

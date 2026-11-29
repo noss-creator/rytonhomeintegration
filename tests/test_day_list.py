@@ -591,3 +591,38 @@ def test_a_running_alongside_automation_that_is_switched_off_does_not_run():
     for automation in schedule["alongside"]:
         automation["enabled"] = False
     assert not any(a.alongside for a in build(schedule, day).automations)
+
+
+# --- a day that is switched off -----------------------------------------------
+
+
+def test_a_day_that_is_switched_off_runs_none_of_its_automations():
+    schedule = make_schedule()
+    schedule["days"]["weekday"]["enabled"] = False
+    got = build(schedule, TUESDAY)
+    assert got.day.day_id == "weekday"
+    assert got.automations == ()
+    # Other days are as they were.
+    assert [a.id for a in build(schedule, FRIDAY).automations] == [
+        a.id for a in build(make_schedule(), FRIDAY).automations
+    ]
+
+
+def test_a_switched_off_day_still_has_its_running_alongside_automations():
+    schedule = make_schedule()
+    day = next(
+        date(2027, 4, 22) + timedelta(days=n)
+        for n in range(60)
+        if any(a.alongside for a in build(schedule, date(2027, 4, 22) + timedelta(days=n)).automations)
+    )
+    plain = build(schedule, day)
+    schedule["days"][plain.day.day_id]["enabled"] = False
+    got = build(schedule, day)
+    assert [a.id for a in got.automations] == [a.id for a in plain.automations if a.alongside]
+
+
+def test_a_switched_off_combination_still_runs_its_other_day():
+    schedule = make_schedule()
+    schedule["days"]["succos_1__shabbos"]["enabled"] = False
+    assert build(schedule, SUCCOS_ON_SHABBOS).day.day_id == "succos_1"
+    assert build(schedule, SUCCOS_ON_SHABBOS).automations != ()
