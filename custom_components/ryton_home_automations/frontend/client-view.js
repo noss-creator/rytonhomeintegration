@@ -89,6 +89,10 @@ const STYLE = `
   .month-grid button.today { font-weight: 800; }
   .month-grid button.chosen { background: var(--primary-color, #2d5be3); color: var(--text-primary-color, #fff); }
   .month-grid button.within { background: color-mix(in srgb, var(--primary-color, #2d5be3) 18%, transparent); }
+  .drop { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; font: inherit; font-weight: 600; color: inherit; text-align: left; padding: 10px 12px; border: 1px solid var(--divider-color, #d3d8df); border-radius: 10px; background: var(--secondary-background-color, #f3f4f6); cursor: pointer; }
+  .drop[aria-expanded="true"] { border-color: var(--primary-color, #2d5be3); }
+  .drop-list { display: grid; gap: 8px; padding: 4px 12px 8px; }
+  .drop-list label { display: flex; align-items: center; gap: 8px; font-size: 0.95rem; }
   .floor-name { font-size: 0.8rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--secondary-text-color, #4a5563); }
 `
 
@@ -493,7 +497,7 @@ class RytonClientView extends HTMLElement {
     const w = this._week()
     const { sh, clock } = w
     const facts = sh
-      ? `<p>Shkia this Friday is at <strong>${esc(clock(sh.shkia))}</strong>${sh.plag ? `, plag at <strong>${esc(clock(sh.plag))}</strong>` : ''}. Candle lighting is at ${esc(clock(sh.candle_lighting))}.</p>`
+      ? `<p>This Friday: ${sh.plag ? `plag at <strong>${esc(clock(sh.plag))}</strong>, ` : ''}candle lighting at <strong>${esc(clock(sh.candle_lighting))}</strong>, shkia at <strong>${esc(clock(sh.shkia))}</strong>.</p>`
       : ''
     const by = w.mine.length > 0 ? 'You have set' : "By this house's settings,"
     const state = w.early
@@ -524,8 +528,8 @@ class RytonClientView extends HTMLElement {
         sh
           ? `<div class="facts">
                <span>Plag this Friday</span><strong>${esc(clock(sh.plag) || '?')}</strong>
-               <span>Shkia this Friday</span><strong>${esc(clock(sh.shkia) || '?')}</strong>
                <span>Candle lighting</span><strong>${esc(clock(sh.candle_lighting) || '?')}</strong>
+               <span>Shkia this Friday</span><strong>${esc(clock(sh.shkia) || '?')}</strong>
              </div>`
           : ''
       }
@@ -614,7 +618,8 @@ class RytonClientView extends HTMLElement {
     const off = this._busy ? 'disabled' : ''
     return `
       <section class="card">
-        <h2>Away mode</h2>
+        <h2>Away/Vacation Mode</h2>
+        <p class="muted">Set the house into this mode when you are away for any length of time so that the house won't run while you are not home.</p>
         ${state}
         <div class="row">
           ${data.motzei ? `<button class="btn" data-do="away-open" data-to="motzei" ${off}>Away until ${esc(data.motzei.name || 'Motzei Shabbos')}</button>` : ''}
@@ -649,8 +654,16 @@ class RytonClientView extends HTMLElement {
              ${this._floorsOf(rooms)
                .map(
                  (floor) => `
-               <span class="floor-name">${esc(floor.name)}</span>
-               <div class="checks">${floor.rooms.map((r) => `<label><input type="checkbox" data-away-room="${esc(r.id)}" ${ticked.includes(r.id) ? 'checked' : ''}> ${esc(r.name)}</label>`).join('')}</div>`,
+               ${(() => {
+                 const open = (a.open || []).includes(floor.name)
+                 const count = floor.rooms.filter((r) => ticked.includes(r.id)).length
+                 return `
+               <button type="button" class="drop" data-do="away-floor" data-id="${esc(floor.name)}" aria-expanded="${open}">
+                 <span>${esc(floor.name)}</span>
+                 <span class="muted">${count} of ${floor.rooms.length} ticked <span aria-hidden="true">${open ? '▴' : '▾'}</span></span>
+               </button>
+               ${open ? `<div class="drop-list">${floor.rooms.map((r) => `<label><input type="checkbox" data-away-room="${esc(r.id)}" ${ticked.includes(r.id) ? 'checked' : ''}> ${esc(r.name)}</label>`).join('')}</div>` : ''}`
+               })()}`,
                )
                .join('')}</div>`
         : ''
@@ -661,7 +674,7 @@ class RytonClientView extends HTMLElement {
     const canStart =
       !this._busy && (a.end === 'motzei' ? Boolean(data.motzei) : Boolean(a.date)) && (a.run !== 'rooms' || ticked.length > 0)
     return `
-      <h2>Away mode</h2>
+      <h2>Away/Vacation Mode</h2>
       <label class="field">While away
         <select data-away="run">
           <option value="off" ${a.run === 'off' ? 'selected' : ''}>Everything off</option>
@@ -1194,6 +1207,13 @@ class RytonClientView extends HTMLElement {
           // Where the house's own settings make the week early, late needs a change of its own.
           if (w.sh && w.sh.early) await this._add({ kind: 'shabbos', week: 'late' }, w.friday, w.friday)
         }, 'Late Shabbos is set for this week.')
+      }
+      case 'away-floor': {
+        const open = new Set(this._away.open || [])
+        if (open.has(id)) open.delete(id)
+        else open.add(id)
+        this._away.open = [...open]
+        return this._render()
       }
       case 'away-day':
         this._away.date = id
