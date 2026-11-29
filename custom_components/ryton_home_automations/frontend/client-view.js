@@ -129,6 +129,16 @@ const STYLE = `
   .up-what { padding: 6px 12px 2px; font-size: 0.92rem; }
   @media (max-width: 520px) { .up-rooms { padding-left: 0; } }
   #up-results { max-height: 380px; overflow-y: auto; }
+  .homeaway { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; }
+  .homeaway span { color: var(--secondary-text-color, #4a5563); }
+  .homeaway span.on { color: var(--primary-text-color, #1b2130); }
+  .homeaway input { appearance: none; -webkit-appearance: none; position: relative; width: 44px; height: 24px; margin: 0; border-radius: 999px; background: var(--success-color, #0f7a48); cursor: pointer; min-height: 0; padding: 0; border: 0; }
+  .homeaway input::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform 0.15s; }
+  .homeaway input:checked { background: var(--error-color, #b3261e); }
+  .homeaway input:checked::after { transform: translateX(20px); }
+  .up-change { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 0 10px 76px; }
+  .confirm-box { padding: 10px 12px; border-radius: 10px; background: var(--secondary-background-color, #f3f4f6); display: grid; gap: 4px; }
+  @media (max-width: 520px) { .up-change { padding-left: 0; } }
   .ygrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
   .ydow { font-size: 0.78rem; font-weight: 700; text-align: center; color: var(--secondary-text-color, #4a5563); padding: 4px 0; }
   .ycell { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-height: 92px; padding: 4px 5px; border: 1px solid var(--divider-color, #d3d8df); border-radius: 8px; background: var(--card-background-color, #fff); color: inherit; font: inherit; text-align: left; cursor: pointer; overflow: hidden; }
@@ -378,7 +388,6 @@ class RytonClientView extends HTMLElement {
     const tabs = [
       ['quick', 'Settings'],
       ['rooms', 'Room Settings'],
-      ['changes', 'Time changes'],
       ['upcoming', 'Upcoming'],
       ['history', 'History'],
     ]
@@ -387,7 +396,7 @@ class RytonClientView extends HTMLElement {
       body = '<div class="card"><p>This house has no schedule yet.</p></div>'
     } else if (this._data) {
       body = { upcoming: () => this._upcoming(), changes: () => this._changes(), quick: () => this._quickTab(), rooms: () => this._rooms(), history: () => this._history() }[this._tab]()
-      if (this._tab === 'quick' || this._tab === 'rooms') body += this._popupHtml()
+      if (this._tab === 'quick' || this._tab === 'rooms' || this._tab === 'upcoming') body += this._popupHtml()
     }
     const message = this._message
       ? `<p class="${this._message.error ? 'error' : 'notice'}" role="status">${esc(this._message.error || this._message.notice)}</p>`
@@ -585,6 +594,10 @@ class RytonClientView extends HTMLElement {
               .join('')}</div>`
           : ''
         const count = (a.rooms || []).length
+        const changed = this._timeChangeOn(day, a.part_of || a.id)
+        const change = a.past
+          ? ''
+          : `<div class="up-change"><button type="button" class="btn ghost" data-do="time-open" data-id="${esc(day.date)}" data-automation="${esc(a.part_of || a.id)}" ${this._busy ? 'disabled' : ''}>Change the time</button>${changed ? '<span class="tag">Time changed</span>' : ''}</div>`
         return `
           <div class="up-auto${a.past ? ' past' : ''}">
             <button type="button" class="up-head" data-do="up-open" data-id="${esc(key)}" aria-expanded="${open}">
@@ -592,6 +605,7 @@ class RytonClientView extends HTMLElement {
               <span class="auto-name">${esc(a.name)}</span>
               <span class="muted">${count} ${count === 1 ? 'room' : 'rooms'} <span aria-hidden="true">${open ? '▴' : '▾'}</span></span>
             </button>
+            ${open ? change : ''}
             ${inside}
           </div>`
       })
@@ -605,6 +619,101 @@ class RytonClientView extends HTMLElement {
         </div>
         <div>${day.error ? '<p class="error">This date could not be read from the house.</p>' : lines || '<p class="muted">No automations on this date.</p>'}</div>
       </section>`
+  }
+
+  /** The client's time change that covers an automation on a date, if any. */
+  _timeChangeOn(day, automation) {
+    return (this._data.changes || []).find(
+      (c) =>
+        c.kind === 'time' &&
+        c.automation === automation &&
+        c.from <= day.date &&
+        day.date <= c.until &&
+        (c.days === 'all' || (day.day && c.days.includes(day.day))),
+    )
+  }
+
+  /** Opens the box to change one automation's time, from the date tapped. */
+  _openTimeEdit(date, automation) {
+    const year = (this._year && this._year.days) || []
+    const row = year.find((d) => d.date === date) || (this._data.days || []).find((d) => d.date === date) || {}
+    const a = (row.automations || []).find((x) => x.id === automation) || {}
+    this._edit = {
+      date,
+      automation,
+      name: a.name || this._automationName(automation),
+      day: row.day || '',
+      day_name: row.day_name || '',
+      usual: a.time ? a.time.slice(11, 16) : '',
+      mode: 'clock',
+      clock: a.time ? a.time.slice(11, 16) : '',
+      minutes: 30,
+      direction: 'later',
+      until: date,
+    }
+    this._cal['time-until'] = { month: date.slice(0, 7) }
+    this._popup = { kind: 'time' }
+  }
+
+  /** What the time change would do: how many times, and the old and new times. */
+  _timeSummary() {
+    const e = this._edit
+    const year = (this._year && this._year.days) || []
+    const runs = year
+      .filter((d) => d.date >= e.date && d.date <= e.until && d.day === e.day)
+      .map((d) => (d.automations || []).find((a) => a.id === e.automation))
+      .filter(Boolean)
+    const clocks = runs.map((a) => a.time.slice(11, 16))
+    const span = (list) => {
+      const sorted = [...new Set(list)].sort()
+      if (sorted.length === 0) return '?'
+      return sorted.length === 1 ? `at ${sorted[0]}` : `between ${sorted[0]} and ${sorted[sorted.length - 1]}`
+    }
+    const shift = (clock) => {
+      const [h, m] = clock.split(':').map(Number)
+      const by = Math.round(Number(e.minutes) || 0) * (e.direction === 'earlier' ? -1 : 1)
+      const at = (((h * 60 + m + by) % 1440) + 1440) % 1440
+      return `${String(Math.floor(at / 60)).padStart(2, '0')}:${String(at % 60).padStart(2, '0')}`
+    }
+    const now = e.mode === 'clock' ? (e.clock ? `at ${e.clock}` : '?') : span(clocks.map(shift))
+    return { count: runs.length, old: span(clocks), now }
+  }
+
+  _timePopup() {
+    const e = this._edit
+    const sum = this._timeSummary()
+    const valid = e.mode === 'clock' ? Boolean(e.clock) : Number(e.minutes) >= 1
+    const days = e.until === e.date ? this._date(e.date, true) : `${this._date(e.date, true)} to ${this._date(e.until, true)}`
+    return `
+      <h2>Change the time: ${esc(e.name)}</h2>
+      <p class="muted">From ${esc(this._date(e.date, true))}, on ${esc(e.day_name || 'this kind of day')} only. Tap the last date it is changed on.</p>
+      ${this._calendar('time-until', {
+        value: e.until,
+        value_field: ['edit', 'until'],
+        min: e.date,
+        label: 'Until',
+      })}
+      <fieldset>
+        <label class="check"><input type="radio" name="time-mode" data-edit="mode" value="clock" ${e.mode === 'clock' ? 'checked' : ''}> At a clock time</label>
+        ${e.mode === 'clock' ? `<div class="indent"><input type="time" data-edit="clock" value="${esc(e.clock)}" aria-label="The new time"></div>` : ''}
+        <label class="check"><input type="radio" name="time-mode" data-edit="mode" value="shift" ${e.mode === 'shift' ? 'checked' : ''}> Earlier or later than usual</label>
+        ${
+          e.mode === 'shift'
+            ? `<div class="indent row">
+                <input type="number" min="1" max="720" data-edit="minutes" value="${esc(e.minutes)}" aria-label="Minutes"> minutes
+                <select data-edit="direction"><option value="earlier" ${e.direction === 'earlier' ? 'selected' : ''}>earlier</option><option value="later" ${e.direction === 'later' ? 'selected' : ''}>later</option></select>
+              </div>`
+            : ''
+        }
+      </fieldset>
+      <div class="confirm-box">
+        <p><strong>${esc(e.name)}</strong> runs <strong>${sum.count} ${sum.count === 1 ? 'time' : 'times'}</strong> on ${esc(e.day_name || 'this kind of day')} in ${esc(days)}.</p>
+        <p>Old time: <strong>${esc(sum.old)}</strong>. New time: <strong>${esc(sum.now)}</strong>.</p>
+      </div>
+      <div class="row">
+        <button class="btn" data-do="time-confirm" ${valid && sum.count > 0 && !this._busy ? '' : 'disabled'}>Confirm</button>
+        <button class="btn ghost" data-do="popup-close">Cancel</button>
+      </div>`
   }
 
   /**
@@ -920,7 +1029,7 @@ class RytonClientView extends HTMLElement {
     const sections = [
       ['q-now', 'In place now', `<section class="card">
         <h2>In place now</h2>
-        ${this._changeList(['shabbos', 'simcha', 'day_party'])}
+        ${this._changeList(['shabbos', 'simcha', 'day_party', 'time', 'room'])}
       </section>`],
       ['q-shabbos', 'This Shabbos', this._shabbosCard()],
       ['q-away', 'Away/Vacation Mode', this._awayCard()],
@@ -1147,12 +1256,12 @@ class RytonClientView extends HTMLElement {
         const label = `${m.name}, ${this._date(m.date, true)}${m.meal === 'night' ? ' night' : ''}`
         return `
           <div class="item">
-            <div><strong>${esc(label)}</strong>${m.out ? '<div class="state off">Away for this meal</div>' : ''}</div>
-            ${
-              m.out
-                ? `<button class="btn ghost" data-do="remove" data-id="${esc(m.out)}" ${this._busy ? 'disabled' : ''}>Home after all</button>`
-                : `<button class="btn" data-do="meal-out" data-id="${esc(m.date)}" data-to="${esc(m.meal)}" ${this._busy ? 'disabled' : ''}>Away for this meal</button>`
-            }
+            <div><strong>${esc(label)}</strong></div>
+            <label class="homeaway">
+              <span class="${m.out ? '' : 'on'}">Home</span>
+              <input type="checkbox" role="switch" data-meal-date="${esc(m.date)}" data-meal="${esc(m.meal)}" data-out="${esc(m.out || '')}" ${m.out ? 'checked' : ''} ${this._busy ? 'disabled' : ''} aria-label="${esc(label)}: away for this meal">
+              <span class="${m.out ? 'on' : ''}">Away</span>
+            </label>
           </div>`
       })
       .join('')
@@ -1339,7 +1448,13 @@ class RytonClientView extends HTMLElement {
   _popupHtml() {
     if (!this._popup) return ''
     const inner =
-      this._popup.kind === 'early' ? this._earlyPopup() : this._popup.kind === 'room-edit' ? this._roomEditPopup() : this._awayPopup()
+      this._popup.kind === 'early'
+        ? this._earlyPopup()
+        : this._popup.kind === 'room-edit'
+          ? this._roomEditPopup()
+          : this._popup.kind === 'time'
+            ? this._timePopup()
+            : this._awayPopup()
     return `<div class="overlay" data-overlay="1"><div class="popup" role="dialog" aria-modal="true">${inner}</div></div>`
   }
 
@@ -1637,7 +1752,7 @@ class RytonClientView extends HTMLElement {
       })
       .join('')
     const sections = [
-      ['sec-scheduling', 'Scheduling'],
+      ['sec-scheduling', 'Schedules On/Off'],
       ['sec-night', 'Update night mode'],
       ['sec-schedule', "This room's schedule"],
       ['sec-entities', "This room's entities"],
@@ -1652,7 +1767,7 @@ class RytonClientView extends HTMLElement {
       <div class="room-sections">
       <section class="card" id="sec-scheduling">
         <div class="row between">
-          <h2>Scheduling</h2>
+          <h2>Schedules On/Off</h2>
           <span class="state ${off ? 'off' : 'on'}">Scheduling ${off ? 'off' : 'on'}</span>
         </div>
         <p class="muted">While a room's scheduling is off, automations skip this room. Turn it off or on with no end, or pick a date and it goes back by itself the day after.</p>
@@ -1852,6 +1967,25 @@ class RytonClientView extends HTMLElement {
         if (section) section.scrollIntoView({ behavior: 'smooth', block: 'start' })
         return undefined
       }
+      case 'time-open':
+        this._openTimeEdit(id, target.dataset.automation)
+        return this._render()
+      case 'time-confirm': {
+        const e = this._edit
+        let change
+        if (e.mode === 'clock') {
+          // A time before the rollover belongs to the end of that night.
+          const late = e.clock < this._data.rollover
+          change = { kind: 'time', automation: e.automation, time: { kind: 'clock', at: e.clock, ...(late ? { day_offset: 1 } : {}) } }
+        } else {
+          change = { kind: 'time', automation: e.automation, shift_minutes: Math.round(Number(e.minutes)) * (e.direction === 'earlier' ? -1 : 1) }
+        }
+        const sum = this._timeSummary()
+        return this._do(async () => {
+          await this._add(change, e.date, e.until, e.day ? [e.day] : 'all')
+          this._popup = null
+        }, `${e.name} is changed ${sum.count} ${sum.count === 1 ? 'time' : 'times'}: now ${sum.now}.`)
+      }
       case 'up-day':
         this._upDate = id
         this._upMonth = id.slice(0, 7)
@@ -1990,6 +2124,14 @@ class RytonClientView extends HTMLElement {
       this._away[el.dataset.away] = el.value
       return this._render()
     }
+    if (el.dataset.mealDate) {
+      // Away flips it to away for that meal; Home takes the change away again.
+      const date = el.dataset.mealDate
+      if (el.checked) {
+        return this._do(() => this._add({ kind: 'meal_out', meal: el.dataset.meal }, date, date), 'Away for that meal.')
+      }
+      return this._do(() => this._service('remove_change', { id: el.dataset.out }), 'Home for that meal.')
+    }
     if (el.dataset.editEnt && this._edit) {
       const x = this._edit.ent[el.dataset.editEnt] || { bri: 100 }
       this._edit.ent[el.dataset.editEnt] = { ...x, mode: el.value }
@@ -2002,7 +2144,8 @@ class RytonClientView extends HTMLElement {
     }
     if (el.dataset.edit && this._edit) {
       const key = el.dataset.edit
-      if (key === 'suspend') this._edit.suspend = el.checked
+      if (key === 'minutes') this._edit.minutes = Math.min(720, Math.max(1, Math.round(Number(el.value) || 1)))
+      else if (key === 'suspend') this._edit.suspend = el.checked
       else if (key === 'own') this._edit.own = el.value === 'yes'
       else this._edit[key] = el.value
       return this._render()

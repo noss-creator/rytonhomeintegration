@@ -397,6 +397,8 @@ async def async_year_data(hass: HomeAssistant) -> dict[str, Any]:
         "days": [
             {
                 "date": day_list.date.isoformat(),
+                # The kind of day, for a time change on the same kind of day.
+                "day": day_list.day.day_id,
                 "day_name": (days.get(day_list.day.day_id) or {}).get("name")
                 or day_name(day_list.day.day_id),
                 "automations": [
