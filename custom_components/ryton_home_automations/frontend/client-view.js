@@ -103,6 +103,9 @@ const STYLE = `
   .ent { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--divider-color, #d3d8df); }
   .ent .muted { grid-column: 1 / -1; }
   .ent select { max-width: 220px; }
+  .day-parts { display: grid; }
+  .day-part { padding: 12px 0; border-top: 1px solid var(--divider-color, #d3d8df); display: grid; gap: 8px; }
+  .day-part .day-title h2 { font-size: 1rem; }
   .day-toggle { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .or { margin: 4px 0; text-align: left; font-weight: 800; }
   .until-part { display: grid; gap: 10px; }
@@ -790,8 +793,9 @@ class RytonClientView extends HTMLElement {
         const off = day.rooms_off.length && !only
           ? `<p class="muted">Scheduling is off for: ${esc(day.rooms_off.map((r) => this._roomName(r)).join(', '))}</p>`
           : ''
+        // On a room's page the days are parts of one section, each under a line.
         return `
-          <section class="card">
+          <${editable ? 'div class="day-part"' : 'section class="card"'}>
             ${
               editable
                 ? `<button type="button" class="day-toggle" data-do="day-toggle" data-id="${esc(day.date)}" aria-expanded="${open}">
@@ -809,7 +813,7 @@ class RytonClientView extends HTMLElement {
             </div>`
             }
             ${open ? `${off}<div>${automations}</div>` : ''}
-          </section>`
+          </${editable ? 'div' : 'section'}>`
       })
       .join('')
   }
@@ -1789,11 +1793,11 @@ class RytonClientView extends HTMLElement {
         </div>
       </section>
       <div id="sec-night">${this._childCard(room)}</div>
-      <div class="section-head" id="sec-schedule">
+      <section class="card" id="sec-schedule">
         <h2>This room's schedule</h2>
-        <p class="muted">What the automations do in this room in the coming week, with temporary changes included. Edit a line to change it for that date only.</p>
-      </div>
-      ${this._dayCards(room.id, false, true).trim() || '<div class="card"><p class="muted">Nothing is set in this room in the coming week.</p></div>'}
+        <p class="muted">What the automations do in this room in the next two weeks, with temporary changes included. Edit a line to change it for that date only.</p>
+        <div class="day-parts">${this._dayCards(room.id, false, true).trim() || '<p class="muted">Nothing is set in this room in the next two weeks.</p>'}</div>
+      </section>
       <section class="card" id="sec-entities">
         <h2>This room's entities</h2>
         <p class="muted">Tap one to see when it is changed in the coming week.</p>
