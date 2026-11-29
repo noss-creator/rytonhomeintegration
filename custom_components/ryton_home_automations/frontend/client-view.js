@@ -103,6 +103,8 @@ const STYLE = `
   .ent .muted { grid-column: 1 / -1; }
   .ent select { max-width: 220px; }
   .day-toggle { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .or { margin: 4px 0; text-align: center; font-weight: 800; }
+  .until-part { display: grid; gap: 10px; }
   .floor-name { font-size: 0.8rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--secondary-text-color, #4a5563); }
 `
 
@@ -235,6 +237,12 @@ class RytonClientView extends HTMLElement {
       language,
       long ? { weekday: 'long', day: 'numeric', month: 'long' } : { day: 'numeric', month: 'short' },
     )
+  }
+
+  /** A date as DD/MM/YYYY. */
+  _numeric(iso) {
+    const [year, month, day] = iso.split('-')
+    return `${day}/${month}/${year}`
   }
 
   _roomName(id) {
@@ -1346,14 +1354,19 @@ class RytonClientView extends HTMLElement {
         ${timed.map((c) => `<div class="muted">${esc(c.scheduling === 'off' ? 'Off' : 'On')} ${esc(this._describe(c).when)} <button class="room-link" data-do="remove" data-id="${esc(c.id)}">Remove</button></div>`).join('')}
         <div class="row">
           <button class="btn" data-do="switch" data-id="${esc(room.id)}" data-to="${off ? 'on' : 'off'}" ${this._busy ? 'disabled' : ''}>Turn scheduling ${off ? 'on' : 'off'}</button>
-          <button class="btn ghost" data-do="until" data-id="${esc(room.id)}" data-to="${off ? 'on' : 'off'}" ${until && !this._busy ? '' : 'disabled'}>${off ? 'On' : 'Off'} until then</button>
         </div>
-        ${this._calendar(`room-until-${room.id}`, {
-          value: until,
-          value_field: ['until', room.id],
-          label: off ? 'On until' : 'Off until',
-          hint: `Tap the last date, then press ${off ? 'On' : 'Off'} until then.`,
-        })}
+        <p class="or">Or</p>
+        <div class="until-part">
+          ${this._calendar(`room-until-${room.id}`, {
+            value: until,
+            value_field: ['until', room.id],
+            label: off ? 'On until' : 'Off until',
+            hint: 'Tap the last date, then press the button below.',
+          })}
+          <div>
+            <button class="btn" data-do="until" data-id="${esc(room.id)}" data-to="${off ? 'on' : 'off'}" ${until && !this._busy ? '' : 'disabled'}>${off ? 'On' : 'Off'} until ${esc(until ? this._numeric(until) : '--/--/----')}</button>
+          </div>
+        </div>
       </section>
       ${this._childCard(room)}
       <div class="section-head">
