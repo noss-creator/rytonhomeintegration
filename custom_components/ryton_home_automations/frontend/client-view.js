@@ -986,7 +986,7 @@ class RytonClientView extends HTMLElement {
       : `<button class="btn" data-do="early-open" ${off}>Early this week</button>`
     return `
       <section class="card">
-        <h2>This Shabbos, ${esc(this._date(w.friday))}</h2>
+        <h2>Early Shabbos</h2>
         ${facts}
         ${state}
         <div class="row">${buttons}</div>
@@ -1067,7 +1067,7 @@ class RytonClientView extends HTMLElement {
         <h2>In place now</h2>
         ${this._changeList(['shabbos', 'simcha', 'day_party', 'time', 'room'])}
       </section>`],
-      ['q-shabbos', 'This Shabbos', this._shabbosCard()],
+      ['q-shabbos', 'Early Shabbos', this._shabbosCard()],
       ['q-away', 'Away/Vacation Mode', this._awayCard()],
       ['q-meal', 'Away for a meal', this._mealCard()],
       ['q-night', 'Night party', this._nightPartyCard()],
