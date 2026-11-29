@@ -102,6 +102,7 @@ const STYLE = `
   .ent { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--divider-color, #d3d8df); }
   .ent .muted { grid-column: 1 / -1; }
   .ent select { max-width: 220px; }
+  .day-toggle { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .floor-name { font-size: 0.8rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--secondary-text-color, #4a5563); }
 `
 
@@ -123,6 +124,7 @@ class RytonClientView extends HTMLElement {
     this._popup = null // a pop-up that is open: { kind: 'early', at } or { kind: 'away' }
     this._at = { room: '', entity: '' } // where the Rooms tab is: the house, a room, or an entity
     this._child = {} // what is being filled in for a room's own Night (child or adult), by room
+    this._dayOpen = {} // on a room's page, the days opened or closed by hand, by date
     this._cal = {} // each calendar on the page: what it fills in, the month it shows, and whether a range is half chosen
     this._timer = null
     // A tap closes a pop-up only when it both starts and ends outside it.
@@ -390,18 +392,30 @@ class RytonClientView extends HTMLElement {
           })
           .join('')
         if (!automations.trim()) return ''
+        // On a room's page each day opens and closes; today starts open.
+        const open = !editable || (day.date in this._dayOpen ? this._dayOpen[day.date] : day.date === this._data.today)
         const off = day.rooms_off.length && !only
           ? `<p class="muted">Scheduling is off for: ${esc(day.rooms_off.map((r) => this._roomName(r)).join(', '))}</p>`
           : ''
         return `
           <section class="card">
-            <div class="day-title">
+            ${
+              editable
+                ? `<button type="button" class="day-toggle" data-do="day-toggle" data-id="${esc(day.date)}" aria-expanded="${open}">
+              <span class="day-title">
+                <h2>${esc(this._date(day.date, true))}</h2>
+                <span class="tag">${esc(day.day_name)}</span>
+                ${day.shabbos_start ? `<span class="tag">Shabbos starts ${esc(day.shabbos_start.slice(11, 16))}</span>` : ''}
+              </span>
+              <span aria-hidden="true">${open ? '▴' : '▾'}</span>
+            </button>`
+                : `<div class="day-title">
               <h2>${esc(this._date(day.date, true))}</h2>
               <span class="tag">${esc(day.day_name)}</span>
               ${day.shabbos_start ? `<span class="tag">Shabbos starts ${esc(day.shabbos_start.slice(11, 16))}</span>` : ''}
-            </div>
-            ${off}
-            <div>${automations}</div>
+            </div>`
+            }
+            ${open ? `${off}<div>${automations}</div>` : ''}
           </section>`
       })
       .join('')
@@ -1511,6 +1525,11 @@ class RytonClientView extends HTMLElement {
         if (open.has(id)) open.delete(id)
         else open.add(id)
         this._away.open = [...open]
+        return this._render()
+      }
+      case 'day-toggle': {
+        const open = id in this._dayOpen ? this._dayOpen[id] : id === this._data.today
+        this._dayOpen[id] = !open
         return this._render()
       }
       case 'cal-day':
