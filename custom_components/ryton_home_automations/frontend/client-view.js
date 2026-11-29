@@ -656,6 +656,12 @@ class RytonClientView extends HTMLElement {
              <p class="muted">These dates are set up for this house every year. Choosing below takes over from them.</p>`
     }
     const off = this._busy ? 'disabled' : ''
+    const planned = data.away_planned
+    if (planned) {
+      state += `
+        <p><strong>Planned:</strong> ${esc(planned.name)}, from ${esc(this._moment(planned.starts_at))} until ${esc(this._moment(planned.ends_at))}.</p>
+        <div><button class="btn danger" data-do="remove" data-id="${esc(planned.id)}" ${off}>Cancel the planned away</button></div>`
+    }
     return `
       <section class="card">
         <h2>Away/Vacation Mode</h2>
@@ -663,7 +669,7 @@ class RytonClientView extends HTMLElement {
         ${state}
         <div class="row">
           ${data.motzei ? `<button class="btn" data-do="away-open" data-to="motzei" ${off}>Away until ${esc(data.motzei.name || 'Motzei Shabbos')}</button>` : ''}
-          <button class="btn ghost" data-do="away-open" data-to="date" ${off}>Away until a date</button>
+          <button class="btn ghost" data-do="away-open" data-to="date" ${off}>Away for some dates</button>
         </div>
       </section>`
   }
@@ -724,7 +730,7 @@ class RytonClientView extends HTMLElement {
       </label>
       ${roomChecks}
       ${until}
-      <p class="muted">Away mode starts as soon as you turn it on.</p>
+      <p class="muted">${a.end === 'date' && a.from && a.from > data.today ? `Away mode starts at the beginning of ${esc(this._date(a.from, true))}.` : 'Away mode starts as soon as you turn it on.'}</p>
       <div class="row">
         <button class="btn" data-do="start-away" ${canStart ? '' : 'disabled'}>Turn away mode on</button>
         <button class="btn ghost" data-do="popup-close">Cancel</button>
@@ -808,10 +814,13 @@ class RytonClientView extends HTMLElement {
   /** A month to tap the last date away on. Dates before today cannot be chosen. */
   _monthPicker() {
     return this._calendar('away', {
-      value: this._away.date,
-      value_field: ['away', 'date'],
-      label: 'Last date away',
-      hint: 'Tap the last date away. Away mode ends at the end of that date.',
+      range: true,
+      from: this._away.from,
+      until: this._away.date,
+      from_field: ['away', 'from'],
+      until_field: ['away', 'date'],
+      label: 'Away',
+      hint: 'Tap the first date away, then the last. Starting today, it starts as soon as you turn it on; a later date starts at the beginning of that day. It ends at the end of the last date.',
     })
   }
 
@@ -1510,7 +1519,7 @@ class RytonClientView extends HTMLElement {
         this._cal[target.dataset.cal] = { ...(this._cal[target.dataset.cal] || {}), month: id }
         return this._render()
       case 'away-open':
-        this._away = { run: 'off', rooms: [], end: target.dataset.to, date: '' }
+        this._away = { run: 'off', rooms: [], end: target.dataset.to, from: '', date: '' }
         this._popup = { kind: 'away' }
         return this._render()
       case 'night-tap': {
@@ -1525,6 +1534,7 @@ class RytonClientView extends HTMLElement {
       case 'start-away': {
         const a = this._away
         const data = { run: a.run, until: a.end === 'motzei' ? 'motzei' : a.date }
+        if (a.end === 'date' && a.from && a.from > this._data.today) data.from = a.from
         if (a.run === 'rooms') data.rooms = a.rooms || []
         return this._do(async () => {
           await this._service('start_away', data)

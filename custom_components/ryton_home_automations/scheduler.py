@@ -304,14 +304,19 @@ class Scheduler:
     # --- away mode ----------------------------------------------------------
 
     async def async_start_away(
-        self, run: str, rooms: Collection[str], end: Mapping[str, Any]
+        self,
+        run: str,
+        rooms: Collection[str],
+        end: Mapping[str, Any],
+        start: date | None = None,
     ) -> dict[str, Any]:
-        """Turn away mode on from now, until the end asked for. Return the change stored.
+        """Turn away mode on, until the end asked for. Return the change stored.
 
         ``run`` is ``off``, ``rooms`` or a preset of the schedule. ``end``
         is ``{"kind": "motzei"}``, for an hour after havdalah at the end of
         the coming Shabbos or Yom Tov, or ``{"kind": "date", "date": ...}``,
-        for the end of that date.
+        for the end of that date. ``start`` is a later date to start on,
+        at that date's rollover; with none, or today, it starts now.
         """
         if self.schedule is None:
             raise HomeAssistantError("There is no schedule yet")
@@ -320,37 +325,45 @@ class Scheduler:
         tz = ZoneInfo(self.hass.config.time_zone)
         now = dt_util.now().astimezone(tz)
         today = schedule_date(now, self.schedule, tz)
+        if start is not None and not isinstance(start, date):
+            raise ChangeError("Away mode's first date is not a date")
+        # A later first date starts at its rollover, as the house's day begins.
+        first = start if start is not None and start > today else today
+        begins = rollover_at(first, self.schedule, tz) if first > today else now
         if end.get("kind") == "motzei":
             calendar = await async_read_calendar(
                 self.hass,
                 today - timedelta(days=LOOK_BACK_DAYS),
-                today + timedelta(days=LOOK_AHEAD_DAYS + 10),
+                first + timedelta(days=LOOK_AHEAD_DAYS + 10),
             )
             last, ends_at = await self.hass.async_add_executor_job(
-                motzei_end, self.schedule, today, calendar
+                motzei_end, self.schedule, first, calendar
             )
             until = max(last, schedule_date(ends_at, self.schedule, tz))
         elif end.get("kind") == "date":
             until = end.get("date")
             if not isinstance(until, date):
                 raise ChangeError("Away mode until a date needs the date")
+            if until < first:
+                raise ChangeError("Away mode's last date is before its first")
             ends_at = rollover_at(until + timedelta(days=1), self.schedule, tz)
         else:
             raise ChangeError("Away mode ends at motzei Shabbos or Yom Tov, or on a date")
-        if ends_at <= now:
+        if ends_at <= max(now, begins):
             raise ChangeError("Away mode would end before it starts")
 
-        # One away choice of the client's at a time: this one takes over.
-        self._end_client_away(now)
+        # One away choice of the client's at a time: this one takes over from
+        # the moment it starts. One running now runs until then.
+        self._end_client_away(begins)
         change: dict[str, Any] = {
-            "from": today.isoformat(),
+            "from": first.isoformat(),
             "until": until.isoformat(),
             "days": "all",
             "kind": AWAY,
             "run": run,
             # To the microsecond, so it is always later than the last automation run
             # and the switch to away mode is never taken as already done.
-            "starts_at": now.isoformat(),
+            "starts_at": begins.isoformat(),
             "ends_at": ends_at.astimezone(tz).isoformat(timespec="seconds"),
         }
         if run == ROOMS:

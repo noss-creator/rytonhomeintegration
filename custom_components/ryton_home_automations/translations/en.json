@@ -166,6 +166,10 @@
         "until": {
           "name": "Until",
           "description": "\"motzei\" for an hour after havdalah at the end of the coming Shabbos or Yom Tov, or a date."
+        },
+        "from": {
+          "name": "First date",
+          "description": "A later date to start on, at the day rollover. Left out, away mode starts now."
         }
       }
     },

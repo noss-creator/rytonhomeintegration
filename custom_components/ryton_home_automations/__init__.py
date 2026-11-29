@@ -74,6 +74,8 @@ START_AWAY_SCHEMA = vol.Schema(
         vol.Required("run"): cv.string,
         vol.Optional("rooms", default=list): [cv.string],
         vol.Required("until"): vol.Any("motzei", cv.date),
+        # A later first date; with none it starts now.
+        vol.Optional("from"): cv.date,
     }
 )
 DAYS_IN_DATES_SCHEMA = vol.Schema(
@@ -314,7 +316,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         until = call.data["until"]
         end = {"kind": "motzei"} if until == "motzei" else {"kind": "date", "date": until}
         try:
-            made = await scheduler.async_start_away(call.data["run"], call.data["rooms"], end)
+            made = await scheduler.async_start_away(
+                call.data["run"], call.data["rooms"], end, call.data.get("from")
+            )
         except ChangeError as err:
             raise ServiceValidationError(f"Away mode was not turned on: {err}") from err
         except ENGINE_ERRORS as err:

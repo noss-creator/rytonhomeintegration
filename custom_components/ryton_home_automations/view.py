@@ -120,6 +120,24 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
                 "id": current["id"] if current else None,
                 "ends_at": current["ends_at"] if current else None,
             }
+        # An away choice of the client's still to start.
+        planned = next(
+            (
+                {
+                    "id": change["id"],
+                    "run": change["run"],
+                    "name": {OFF: "Everything off", ROOMS: "Only some rooms"}.get(
+                        change["run"], (presets.get(change["run"]) or {}).get("name") or change["run"]
+                    ),
+                    "rooms": sorted(change.get("rooms") or ()),
+                    "starts_at": change["starts_at"],
+                    "ends_at": change["ends_at"],
+                }
+                for change in client
+                if dt_util.parse_datetime(change["starts_at"]) > now
+            ),
+            None,
+        )
         meals, motzei = [], None
         if calendar is not None:
             out = {
@@ -185,6 +203,7 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
         return {
             "shabbos": shabbos,
             "away": away,
+            "away_planned": planned,
             "presets": [
                 {"id": preset_id, "name": preset.get("name") or preset_id}
                 for preset_id, preset in presets.items()

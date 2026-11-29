@@ -10,7 +10,7 @@ these tests run on Linux.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -254,3 +254,28 @@ async def test_out_for_a_meal_the_rooms_set_for_it_take_that_setting(house):
     await house.move_to(local(FRIDAY, "23:00"))
     assert house.light_calls == [(HALL, "turn_off")]
     assert len(house.scenes) == scenes
+
+
+async def test_away_can_start_on_a_later_date_at_its_rollover(house):
+    await _start(house)
+    after = TOMORROW + timedelta(days=1)
+    answer = await house.hass.services.async_call(
+        DOMAIN,
+        "start_away",
+        {"run": "off", "from": TOMORROW.isoformat(), "until": after.isoformat()},
+        blocking=True,
+        return_response=True,
+    )
+    await house.hass.async_block_till_done()
+    change = answer["change"]
+    assert change["from"] == TOMORROW.isoformat()
+    assert datetime.fromisoformat(change["starts_at"]) == local(TOMORROW, "04:00")
+    # Today runs as usual.
+    assert house.light_calls == []
+    await house.move_to(local(START, "23:00"))
+    assert house.scenes  # the schedule ran
+    # At tomorrow's rollover the house goes off.
+    await house.move_to(local(TOMORROW, "04:00"))
+    assert sorted(house.light_calls) == [(DEN, "turn_off"), (HALL, "turn_off")]
+    data = await async_view_data(house.hass, 1)
+    assert data["away"]["by"] == "client"
