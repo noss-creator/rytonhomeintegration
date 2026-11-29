@@ -100,6 +100,10 @@ def _as_it_was(state: Any) -> dict[str, Any]:
     return data
 
 
+# How many results of automations the house keeps for the History tab.
+HISTORY_KEPT = 300
+
+
 class Scheduler:
     """The house's running schedule."""
 
@@ -134,6 +138,8 @@ class Scheduler:
         # each as "date|identifier", so a change to a time never makes one
         # run twice.
         self._ran: set[str] = set()
+        # What each automation that ran came to, newest last: its final check.
+        self.history: list[dict[str, Any]] = []
         # For each automation of the fixed lists: its key, and the rooms
         # skipped on its date.
         self._of: dict[int, tuple[str, frozenset[str]]] = {}
@@ -228,6 +234,8 @@ class Scheduler:
         last_run = stored.get("last_run")
         self.last_run = dt_util.parse_datetime(last_run) if last_run else None
         self._ran = {key for key in stored.get("ran") or () if isinstance(key, str)}
+        history = stored.get("history")
+        self.history = [h for h in history if isinstance(h, dict)] if isinstance(history, list) else []
 
         kept = await self._changes_store.async_load() or {}
         changes = kept.get("changes")
@@ -255,6 +263,7 @@ class Scheduler:
                 "schedule": self.schedule,
                 "last_run": self.last_run.isoformat() if self.last_run else None,
                 "ran": sorted(self._ran),
+                "history": self.history[-HISTORY_KEPT:],
             }
         )
 
@@ -718,6 +727,7 @@ class Scheduler:
         except ScheduleError as err:
             if report:
                 self.report(f"{name} could not run: {err}")
+                self._note_history(name, 0, [], f"could not run: {err}")
             return [f"could not run: {err}"]
 
         async with self._running:
@@ -736,7 +746,23 @@ class Scheduler:
         if lines and report:
             listed = "\n".join(f"- {line}" for line in lines)
             self.report(f"{name}: {len(lines)} still failing after three tries.\n{listed}")
+        if report:
+            self._note_history(name, sum(len(step.calls) for step in steps), lines)
         return lines
+
+    def _note_history(
+        self, name: str, total: int, failing: list[str], error: str | None = None
+    ) -> None:
+        """Note what one automation came to after its final check. It is saved with the house."""
+        entry: dict[str, Any] = {
+            "at": dt_util.now().isoformat(timespec="seconds"),
+            "name": name,
+            "total": total,
+            "failing": failing,
+        }
+        if error:
+            entry["error"] = error
+        self.history = [*self.history, entry][-HISTORY_KEPT:]
 
     async def _async_blink(
         self, rooms: Mapping[str, Any], name: str, rooms_off: Collection[str]

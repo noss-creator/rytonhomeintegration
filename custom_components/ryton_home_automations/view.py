@@ -346,6 +346,8 @@ async def async_view_data(hass: HomeAssistant, days: int) -> dict[str, Any]:
         "rooms": rooms,
         "rooms_off": list(scheduler.rooms_off),
         "room_night": dict(scheduler.room_night),
+        # What each automation that ran came to, newest first.
+        "history": list(reversed(scheduler.history[-150:])),
         "changes": [change for change in scheduler.changes if not _ended(change, now)],
         "has_simcha_time": bool((settings.get("simcha") or {}).get("night_time")),
         # The time the schedule suggests for a simcha night, and the rooms

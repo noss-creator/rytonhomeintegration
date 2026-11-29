@@ -198,3 +198,21 @@ async def test_the_view_says_whether_this_friday_is_early_by_the_houses_settings
     )
     data = await async_view_data(house.hass, 1)
     assert data["shabbos"]["early"] is True
+
+
+async def test_the_history_lists_each_automation_that_ran_with_its_final_check(house):
+    await house.reload_schedule()
+    await house.move_to(local(START, "07:00"))
+    await house.move_to(local(START, "18:00"))
+    data = await async_view_data(house.hass, 1)
+    names = [entry["name"] for entry in data["history"]]
+    # Newest first.
+    assert names[:2] == ["Sunset", "Morning"]
+    for entry in data["history"][:2]:
+        assert entry["total"] >= 1
+        assert entry["failing"] == []
+    # It is kept with the house, so it is still there after a restart.
+    await house.stop_integration()
+    await house.start_integration()
+    data = await async_view_data(house.hass, 1)
+    assert [entry["name"] for entry in data["history"]][:2] == ["Sunset", "Morning"]

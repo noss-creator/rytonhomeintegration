@@ -26,7 +26,7 @@ const STYLE = `
   .tabs { display: flex; gap: 4px; padding: 8px 12px 0; overflow-x: auto; border-bottom: 1px solid var(--divider-color, #d3d8df); background: var(--card-background-color, #fff); }
   .tab { border: 0; background: none; color: var(--secondary-text-color, #4a5563); font: inherit; font-weight: 600; padding: 10px 14px; border-bottom: 3px solid transparent; cursor: pointer; white-space: nowrap; }
   .tab[aria-selected="true"] { color: var(--primary-color, #2d5be3); border-bottom-color: var(--primary-color, #2d5be3); }
-  main { max-width: 860px; margin: 0 auto; padding: 16px 12px 48px; display: grid; gap: 16px; }
+  main { max-width: 1040px; margin: 0 auto; padding: 16px 12px 48px; display: grid; gap: 16px; }
   .scroll { height: calc(100% - 56px); overflow-y: auto; }
   .card { background: var(--card-background-color, #fff); border: 1px solid var(--divider-color, #d3d8df); border-radius: 12px; padding: 16px; display: grid; gap: 12px; }
   h2 { margin: 0; font-size: 1.1rem; }
@@ -35,7 +35,7 @@ const STYLE = `
   .muted { color: var(--secondary-text-color, #4a5563); font-size: 0.92rem; }
   .day-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
   .tag { font-size: 0.8rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--secondary-background-color, #e7eaee); color: var(--secondary-text-color, #4a5563); }
-  .auto { display: grid; grid-template-columns: 64px 1fr; gap: 4px 12px; padding: 10px 0; border-top: 1px solid var(--divider-color, #d3d8df); }
+  .auto { display: grid; grid-template-columns: minmax(64px, auto) 1fr; gap: 4px 12px; padding: 10px 0; border-top: 1px solid var(--divider-color, #d3d8df); }
   .auto.past { opacity: 0.5; }
   .time { font-weight: 700; font-variant-numeric: tabular-nums; }
   .auto-name { font-weight: 600; }
@@ -105,6 +105,18 @@ const STYLE = `
   .day-toggle { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .or { margin: 4px 0; text-align: center; font-weight: 800; }
   .until-part { display: grid; gap: 10px; }
+  .page-title { margin: 0 4px; font-size: 1.5rem; }
+  .room-page { display: grid; gap: 16px; }
+  .room-sections { display: grid; gap: 16px; min-width: 0; }
+  .room-nav { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0; background: var(--primary-background-color, #f3f4f6); }
+  .room-nav button { font: inherit; font-size: 0.9rem; font-weight: 600; padding: 6px 12px; border: 1px solid var(--divider-color, #d3d8df); border-radius: 999px; background: var(--card-background-color, #fff); color: var(--primary-color, #2d5be3); cursor: pointer; }
+  .room-sections > [id] { scroll-margin-top: 56px; }
+  @media (min-width: 760px) {
+    .room-page { grid-template-columns: 190px 1fr; align-items: start; }
+    .room-nav { flex-direction: column; flex-wrap: nowrap; top: 12px; padding: 0; background: none; }
+    .room-nav button { text-align: left; border-radius: 8px; }
+    .room-sections > [id] { scroll-margin-top: 12px; }
+  }
   .floor-name { font-size: 0.8rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--secondary-text-color, #4a5563); }
 `
 
@@ -324,12 +336,13 @@ class RytonClientView extends HTMLElement {
       ['rooms', 'Rooms'],
       ['changes', 'Time changes'],
       ['upcoming', 'Upcoming'],
+      ['history', 'History'],
     ]
     let body = '<div class="card"><p class="muted">Loading…</p></div>'
     if (this._data && !this._data.ready) {
       body = '<div class="card"><p>This house has no schedule yet.</p></div>'
     } else if (this._data) {
-      body = { upcoming: () => this._upcoming(), changes: () => this._changes(), quick: () => this._quickTab(), rooms: () => this._rooms() }[this._tab]()
+      body = { upcoming: () => this._upcoming(), changes: () => this._changes(), quick: () => this._quickTab(), rooms: () => this._rooms(), history: () => this._history() }[this._tab]()
       if (this._tab === 'quick' || this._tab === 'rooms') body += this._popupHtml()
     }
     const message = this._message
@@ -349,6 +362,41 @@ class RytonClientView extends HTMLElement {
       button.hass = this._hass
       button.narrow = this._narrow
     }
+  }
+
+  /** What each automation came to after the house checked it, newest first. */
+  _history() {
+    const rows = (this._data.history || [])
+      .map((h) => {
+        const failing = h.failing || []
+        const when = `${this._date(h.at.slice(0, 10))} ${h.at.slice(11, 16)}`
+        let result
+        if (h.error) result = `<span class="state off">${esc(h.error)}</span>`
+        else if (failing.length === 0)
+          result = `<span class="state on">${h.total ? `All ${h.total} set and checked` : 'Nothing to set'}</span>`
+        else
+          result = `<span class="state off">${failing.length} of ${h.total} did not reach their state</span>
+            <div class="muted">${failing.map((line) => esc(this._failingLine(line))).join('<br>')}</div>`
+        return `
+          <div class="auto">
+            <span class="time">${esc(when)}</span>
+            <span class="auto-name">${esc(h.name)}</span>
+            <div class="lines">${result}</div>
+          </div>`
+      })
+      .join('')
+    return `
+      <section class="card">
+        <h2>History</h2>
+        <p class="muted">Each automation, after it runs, with the result of the house's final check of every entity it set.</p>
+        <div>${rows || '<p class="muted">Nothing has run yet.</p>'}</div>
+      </section>`
+  }
+
+  /** A failing line, "light.x: its state is off", with the entity's name. */
+  _failingLine(line) {
+    const cut = line.indexOf(': ')
+    return cut < 0 ? line : `${this._entityName(line.slice(0, cut))}: ${line.slice(cut + 2)}`
   }
 
   _upcoming() {
@@ -1343,11 +1391,23 @@ class RytonClientView extends HTMLElement {
           </button>`
       })
       .join('')
+    const sections = [
+      ['sec-scheduling', 'Scheduling'],
+      ['sec-night', 'Update night mode'],
+      ['sec-schedule', "This room's schedule"],
+      ['sec-entities', "This room's entities"],
+    ]
     return `
       <button class="back" data-do="open-room" data-id="">‹ All rooms</button>
-      <section class="card">
+      <h1 class="page-title">${esc(room.name)}</h1>
+      <div class="room-page">
+      <nav class="room-nav" aria-label="Sections of this room">
+        ${sections.map(([id, name]) => `<button type="button" data-do="jump" data-id="${id}">${esc(name)}</button>`).join('')}
+      </nav>
+      <div class="room-sections">
+      <section class="card" id="sec-scheduling">
         <div class="row between">
-          <h2>${esc(room.name)}</h2>
+          <h2>Scheduling</h2>
           <span class="state ${off ? 'off' : 'on'}">Scheduling ${off ? 'off' : 'on'}</span>
         </div>
         <p class="muted">While a room's scheduling is off, automations skip this room. Turn it off or on with no end, or pick a date and it goes back by itself the day after.</p>
@@ -1368,17 +1428,19 @@ class RytonClientView extends HTMLElement {
           </div>
         </div>
       </section>
-      ${this._childCard(room)}
-      <div class="section-head">
+      <div id="sec-night">${this._childCard(room)}</div>
+      <div class="section-head" id="sec-schedule">
         <h2>This room's schedule</h2>
         <p class="muted">What the automations do in this room in the coming week, with temporary changes included. Edit a line to change it for that date only.</p>
       </div>
       ${this._dayCards(room.id, false, true).trim() || '<div class="card"><p class="muted">Nothing is set in this room in the coming week.</p></div>'}
-      <section class="card">
+      <section class="card" id="sec-entities">
         <h2>This room's entities</h2>
         <p class="muted">Tap one to see when it is changed in the coming week.</p>
         <div class="list">${lines || '<p class="muted">This room has nothing that is scheduled.</p>'}</div>
-      </section>`
+      </section>
+      </div>
+      </div>`
   }
 
   /** One entity: each time it is changed in the coming week, to suspend or bring back. */
@@ -1539,6 +1601,11 @@ class RytonClientView extends HTMLElement {
         else open.add(id)
         this._away.open = [...open]
         return this._render()
+      }
+      case 'jump': {
+        const section = this.shadowRoot.getElementById(id)
+        if (section) section.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        return undefined
       }
       case 'day-toggle': {
         const open = id in this._dayOpen ? this._dayOpen[id] : id === this._data.today
