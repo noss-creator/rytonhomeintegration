@@ -550,6 +550,9 @@ def _base_list(
                 "missing or used twice"
             )
         seen.add(automation_id)
+        # Switched off in the form: it is kept in the schedule and does not run.
+        if automation.get("enabled") is False:
+            continue
         if not runs(automation.get("time")):
             continue
         allow = day_allows or bool(automation.get("allow_past_rollover"))
@@ -613,8 +616,8 @@ def _base_list(
     set_up = {a.get("id"): a for a in schedule.get("alongside", ())}
     for applies in alongside_for(day, source, settings.get("selichos", {})):
         automation = set_up.get(applies.id)
-        if automation is None:
-            continue  # the house has not set this one up
+        if automation is None or automation.get("enabled") is False:
+            continue  # the house has not set this one up, or it is switched off
         if applies.time_key is None:
             spec = automation.get("time")
         else:

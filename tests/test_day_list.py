@@ -549,3 +549,45 @@ def test_early_shabbos_rules_apply_on_erev_shabbos_hagadol():
          "start": {"kind": "clock", "at": "17:00"}}
     ]
     assert build(schedule, EREV_SHABBOS_HAGADOL).shabbos_start == at(EREV_SHABBOS_HAGADOL, "17:00")
+
+
+# --- an automation that is switched off ---------------------------------------
+
+
+def test_an_automation_that_is_switched_off_does_not_run():
+    schedule = make_schedule()
+    schedule["days"]["weekday"]["automations"][1]["enabled"] = False
+    assert [a.id for a in build(schedule, TUESDAY).automations] == ["morning", "night"]
+    # Only on the day it is switched off in.
+    assert "sunset" in [a.id for a in build(schedule, FRIDAY).automations]
+
+
+def test_an_automation_that_is_switched_off_needs_no_time():
+    schedule = make_schedule()
+    schedule["days"]["weekday"]["automations"][1].update(enabled=False, time=None)
+    assert [a.id for a in build(schedule, TUESDAY).automations] == ["morning", "night"]
+
+
+def test_enabled_true_or_left_out_runs_as_usual():
+    schedule = make_schedule()
+    schedule["days"]["weekday"]["automations"][1]["enabled"] = True
+    assert build(schedule, TUESDAY) == build(make_schedule(), TUESDAY)
+
+
+def test_night_switched_off_runs_no_night_and_no_room_has_its_own():
+    schedule = make_schedule()
+    schedule["days"]["weekday"]["automations"][2]["enabled"] = False
+    got = build(schedule, TUESDAY, simcha=True, room_night={"hall": {"mode": "child", "minutes": 60}})
+    assert [a.id for a in got.automations] == ["morning", "sunset"]
+
+
+def test_a_running_alongside_automation_that_is_switched_off_does_not_run():
+    schedule = make_schedule()
+    day = next(
+        date(2027, 4, 22) + timedelta(days=n)
+        for n in range(60)
+        if any(a.alongside for a in build(schedule, date(2027, 4, 22) + timedelta(days=n)).automations)
+    )
+    for automation in schedule["alongside"]:
+        automation["enabled"] = False
+    assert not any(a.alongside for a in build(schedule, day).automations)
