@@ -296,7 +296,9 @@ async def async_view_data(hass: HomeAssistant, days: int) -> dict[str, Any]:
             {
                 "date": day_list.date.isoformat(),
                 "day": day_list.day.day_id,
-                "day_name": day_name(day_list.day.day_id),
+                # A day added in the form carries its own name.
+                "day_name": (scheduler.schedule["days"].get(day_list.day.day_id) or {}).get("name")
+                or day_name(day_list.day.day_id),
                 "shabbos_start": day_list.shabbos_start.astimezone(tz).isoformat(timespec="minutes")
                 if day_list.shabbos_start and day_list.date.weekday() == 4
                 else None,

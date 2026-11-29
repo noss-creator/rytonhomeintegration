@@ -45,7 +45,7 @@ from .calendar_snapshot import CalendarDataError
 from .calendar_source import CalendarSource
 from .day_resolver import ResolvedDay, UnresolvedDayError, resolve_day
 from .scenes import expand_scenes, schedule_scenes
-from .day_tables import CHOL_HAMOED, table_for
+from .day_tables import CHOL_HAMOED, WEEKDAY, table_for
 from .time_resolver import (
     PastRolloverError,
     ScheduleError,
@@ -231,7 +231,7 @@ def resolve_schedule_day(
     """
     settings = schedule["settings"]
     table = table_for(settings.get("yom_tov_days"), settings.get("purim"))
-    return resolve_day(
+    resolved = resolve_day(
         day,
         source,
         table,
@@ -240,6 +240,75 @@ def resolve_schedule_day(
         lambda day_id: isinstance(schedule["days"].get(day_id), Mapping)
         and schedule["days"][day_id].get("enabled") is False,
     )
+    if resolved.day_id != WEEKDAY:
+        return resolved
+    # A plain weekday can be a day the form added by its date, or Sunday.
+    for day_id, entry in schedule["days"].items():
+        if (
+            isinstance(entry, Mapping)
+            and entry.get("enabled") is not False
+            and isinstance(entry.get("date"), Mapping)
+            and date_matches(entry["date"], day, source)
+        ):
+            return replace(resolved, day_id=day_id)
+    sunday = schedule["days"].get(SUNDAY)
+    if day.weekday() == 6 and isinstance(sunday, Mapping) and sunday.get("enabled") is not False:
+        return replace(resolved, day_id=SUNDAY)
+    return resolved
+
+
+SUNDAY = "sunday"
+
+
+def date_matches(spec: Mapping[str, Any], day: date, source: CalendarSource) -> bool:
+    """Whether ``day`` is the yearly date a day added in the form is on.
+
+    ``spec`` is ``{"calendar": "hebrew", "month": ..., "day": n}``, with a
+    month of the Hebrew calendar, or ``{"calendar": "gregorian", "month":
+    m, "day": n}``. A Hebrew 30th in a year its month has 29 days falls on
+    the 1st of the next month. Adar is Adar II in a leap year; Adar I is
+    Adar in a year with one Adar. 29 February falls on 1 March in a year
+    with no 29 February.
+    """
+    try:
+        wanted = int(spec.get("day"))
+    except (TypeError, ValueError):
+        return False
+    if spec.get("calendar") == "gregorian":
+        try:
+            month = int(spec.get("month"))
+        except (TypeError, ValueError):
+            return False
+        if (day.month, day.day) == (month, wanted):
+            return True
+        # A date this year does not have: the next day.
+        before = day - timedelta(days=1)
+        return (
+            day.day == 1
+            and before.month == month
+            and before.day < wanted
+            and day.month == (month % 12) + 1
+        )
+    if spec.get("calendar") != "hebrew":
+        return False
+    months = {
+        "adar": ("adar", "adar_2"),
+        "adar_1": ("adar_1", "adar"),
+    }.get(spec.get("month"), (spec.get("month"),))
+    try:
+        hebrew = source.hebrew_date(day)
+    except Exception:  # noqa: BLE001 - a date the calendar cannot place is not this one
+        return False
+    if hebrew.month in months and hebrew.day == wanted:
+        return True
+    if wanted == 30 and hebrew.day == 1:
+        # The month before had 29 days this year.
+        try:
+            before = source.hebrew_date(day - timedelta(days=1))
+        except Exception:  # noqa: BLE001
+            return False
+        return before.month in months and before.day == 29
+    return False
 
 
 def build_day_list(
