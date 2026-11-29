@@ -521,7 +521,11 @@ class RytonClientView extends HTMLElement {
     const w = this._week()
     const { sh, clock } = w
     const facts = sh
-      ? `<p>This Friday: ${sh.plag ? `plag at <strong>${esc(clock(sh.plag))}</strong>, ` : ''}candle lighting at <strong>${esc(clock(sh.candle_lighting))}</strong>, shkia at <strong>${esc(clock(sh.shkia))}</strong>.</p>`
+      ? `<div class="facts">
+           ${sh.plag ? `<span>Plag this Friday</span><strong>${esc(clock(sh.plag))}</strong>` : ''}
+           <span>Candle lighting</span><strong>${esc(clock(sh.candle_lighting))}</strong>
+           <span>Shkia this Friday</span><strong>${esc(clock(sh.shkia))}</strong>
+         </div>`
       : ''
     const by = w.mine.length > 0 ? 'You have set' : "By this house's settings,"
     const state = w.early
