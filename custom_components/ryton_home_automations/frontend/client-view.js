@@ -88,6 +88,7 @@ class RytonClientView extends HTMLElement {
     this._form = this._emptyForm()
     this._quick = { early: '', simchaFrom: '', simchaUntil: '', simchaAt: '' }
     this._party = {} // the day party time being entered, by date
+    this._night = {} // a night party's new time being entered, by the change's id
     this._until = {}
     this._away = { run: 'off', rooms: null, end: 'motzei', date: '' }
     this._at = { room: '', entity: '' } // where the Rooms tab is: the house, a room, or an entity
@@ -248,7 +249,7 @@ class RytonClientView extends HTMLElement {
     } else if (change.kind === 'day_party') {
       what = `Day party: After day seuda at ${String(change.at || '').slice(0, 5)} in the day party rooms`
     } else if (change.kind === 'simcha') {
-      what = change.at ? `Simcha: Night at ${change.at.slice(0, 5)} in the simcha rooms` : 'Simcha: a later Night'
+      what = change.at ? `Night party: Night at ${change.at.slice(0, 5)} in the night party rooms` : 'Night party: a later Night'
     }
     const dates =
       change.from === change.until ? this._date(change.from) : `${this._date(change.from)} to ${this._date(change.until)}`
@@ -481,12 +482,13 @@ class RytonClientView extends HTMLElement {
         <p class="muted">The change is for this week only.</p>
       </section>
       <section class="card">
-        <h2>Simcha</h2>
+        <h2>Night party</h2>
         ${this._simchaWords()}
+        ${this._nightParties()}
         <div class="row">
           <label class="field">From<input type="date" data-quick="simchaFrom" min="${esc(this._data.today)}" value="${esc(q.simchaFrom)}"></label>
           <label class="field">Until<input type="date" data-quick="simchaUntil" min="${esc(q.simchaFrom || this._data.today)}" value="${esc(q.simchaUntil)}"></label>
-          <label class="field">Night at<input type="time" data-quick="simchaAt" value="${esc(this._simchaAt())}"></label>
+          <label class="field">Night at<input type="time" data-quick="simchaAt" value="${esc(this._simchaAt())}" aria-label="The time Night runs in the night party rooms"></label>
           <button class="btn" data-do="simcha" ${q.simchaFrom && this._simchaAt() && this._simchaCan() && !this._busy ? '' : 'disabled'}>Turn on</button>
         </div>
         <p class="muted">The time has to be later than the house's Night and before the house's day starts over at ${esc(String(this._data.rollover || '04:00').slice(0, 5))}. On a night when it is not, Night runs as usual.</p>
@@ -715,7 +717,30 @@ class RytonClientView extends HTMLElement {
     return this._quick.simchaAt || this._data.simcha_time || ''
   }
 
-  /** Whether simcha mode would do anything: the house has simcha rooms. */
+  /** The night parties that are on, each with its time, which can be changed. */
+  _nightParties() {
+    return (this._data.changes || [])
+      .filter((change) => change.kind === 'simcha')
+      .map((change) => {
+        const now = String(change.at || this._data.simcha_time || '').slice(0, 5)
+        const at = this._night[change.id] || now
+        const dates =
+          change.from === change.until
+            ? this._date(change.from, true)
+            : `${this._date(change.from, true)} to ${this._date(change.until, true)}`
+        return `
+          <div class="item">
+            <div><strong>${esc(dates)}</strong><div class="state on">Night party until ${esc(now)}</div></div>
+            <div class="row">
+              <label class="field">Until<input type="time" data-night="${esc(change.id)}" value="${esc(at)}" aria-label="The time the night party ends"></label>
+              <button class="btn" data-do="night-party-time" data-id="${esc(change.id)}" ${at && at !== now && !this._busy ? '' : 'disabled'}>Change the time</button>
+            </div>
+          </div>`
+      })
+      .join('')
+  }
+
+  /** Whether night party mode would do anything: the house has night party rooms. */
   _simchaCan() {
     return (this._data.simcha_rooms || []).length > 0
   }
@@ -723,10 +748,10 @@ class RytonClientView extends HTMLElement {
   _simchaWords() {
     const rooms = this._data.simcha_rooms || []
     if (rooms.length === 0) {
-      return '<p class="muted">This house has no simcha rooms set, so it cannot be used yet.</p>'
+      return '<p class="muted">This house has no night party rooms set, so it cannot be used yet.</p>'
     }
     const names = rooms.map((id) => esc(this._roomName(id))).join(', ')
-    return `<p class="muted">On the dates you choose, Night runs at the time you enter in the simcha rooms: <strong>${names}</strong>. The rest of the house has its Night as usual.</p>`
+    return `<p class="muted">For a night that runs long. On the dates you choose, Night runs at the time you enter in the night party rooms: <strong>${names}</strong>. The rest of the house has its Night as usual.</p>`
   }
 
   /** A room's own Night as it is being filled in, starting from what the house has. */
@@ -987,7 +1012,7 @@ class RytonClientView extends HTMLElement {
       case 'simcha': {
         const from = this._quick.simchaFrom
         const until = this._quick.simchaUntil && this._quick.simchaUntil >= from ? this._quick.simchaUntil : from
-        return this._do(() => this._add({ kind: 'simcha', at: this._simchaAt() }, from, until), 'Simcha is on for those dates.')
+        return this._do(() => this._add({ kind: 'simcha', at: this._simchaAt() }, from, until), 'Night party is on for those dates.')
       }
       case 'start-away': {
         const a = this._away
@@ -997,6 +1022,17 @@ class RytonClientView extends HTMLElement {
       }
       case 'end-away':
         return this._do(() => this._service('end_away', {}), 'Away mode has ended. The house is back on its schedule.')
+      case 'night-party-time': {
+        const was = (this._data.changes || []).find((change) => change.id === id)
+        const at = this._night[id]
+        if (!was || !at) return undefined
+        return this._do(async () => {
+          // The same dates with the new time take the place of the old one.
+          await this._service('remove_change', { id })
+          await this._add({ kind: 'simcha', at }, was.from, was.until)
+          delete this._night[id]
+        }, 'The night party has its new time.')
+      }
       case 'day-party': {
         const at = this._party[id] || this._data.day_party_time
         return this._do(async () => {
@@ -1032,6 +1068,10 @@ class RytonClientView extends HTMLElement {
     const f = this._form
     if (el.dataset.set === 'room') {
       this._room = el.value
+      return this._render()
+    }
+    if (el.dataset.night) {
+      this._night[el.dataset.night] = el.value
       return this._render()
     }
     if (el.dataset.party) {
