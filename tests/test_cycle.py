@@ -222,3 +222,44 @@ def test_after_a_restart_the_entity_is_brought_to_where_the_cycle_has_it():
     assert state_at("18:15") == "turn_off"
     assert state_at("18:35") == "turn_on"
     assert state_at("19:30") == "turn_off"
+
+
+# --- a running cycle wins --------------------------------------------------------
+
+LAMP = "light.bath_lamp"
+
+
+def _with_later(clock, rooms):
+    """The cycle at Sunset (18:00 to 19:00), and an automation of its own at ``clock``."""
+    schedule = _schedule_with_cycle()
+    schedule["days"]["weekday"]["automations"].append(
+        {"id": "custom_later", "name": "Later", "time": {"kind": "clock", "at": clock}, "rooms": rooms}
+    )
+    return schedule
+
+
+def test_an_automation_during_a_cycle_does_not_set_that_entity():
+    rooms = {"bath": {"entities": {FAN: {"state": "on"}, LAMP: {"state": "on"}}}}
+    got = build(_with_later("18:15", rooms), TUESDAY)
+    later = next(a for a in got.automations if a.id == "custom_later")
+    # The cycle goes on; the rest of what Later does still runs.
+    assert later.rooms["bath"]["entities"] == {LAMP: {"state": "on"}}
+    assert len(got.cycle_steps) == 4
+
+
+def test_an_automation_at_the_cycles_end_does_not_set_it_either():
+    got = build(_with_later("19:00", {"bath": {"entities": {FAN: {"state": "on"}}}}), TUESDAY)
+    later = next(a for a in got.automations if a.id == "custom_later")
+    assert later.rooms["bath"]["entities"] == {}
+
+
+def test_an_automation_after_the_cycle_has_ended_sets_it():
+    got = build(_with_later("19:01", {"bath": {"entities": {FAN: {"state": "on"}}}}), TUESDAY)
+    later = next(a for a in got.automations if a.id == "custom_later")
+    assert later.rooms["bath"]["entities"] == {FAN: {"state": "on"}}
+
+
+def test_night_after_the_cycle_is_untouched():
+    plain = next(a for a in build(make_schedule(), TUESDAY).automations if a.id == "night")
+    got = next(a for a in build(_schedule_with_cycle(), TUESDAY).automations if a.id == "night")
+    assert got.rooms == plain.rooms

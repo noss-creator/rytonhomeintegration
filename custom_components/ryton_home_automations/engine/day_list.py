@@ -130,6 +130,48 @@ class DayList:
         )
 
 
+def _cycles_win(automations: list[ScheduledAutomation]) -> list[ScheduledAutomation]:
+    """A cycle that is still running wins over a later automation.
+
+    An automation whose time falls after a cycle starts and up to its end
+    does not set that entity: the cycle goes on, and ends it off as it
+    always does. The rest of what the automation does is untouched. An
+    entity set by a scene made in Home Assistant cannot be taken out of it.
+    """
+    windows: list[tuple[str, datetime, datetime, ScheduledAutomation]] = []
+    for automation in automations:
+        for body in automation.rooms.values():
+            entities = body.get("entities") if isinstance(body, Mapping) else None
+            for entity_id, action in (entities or {}).items():
+                try:
+                    cycle = cycle_of(entity_id, action)
+                except ScheduleError:
+                    continue
+                if cycle is not None:
+                    end = cycle_moments(cycle, automation.time)[-1][0]
+                    windows.append((entity_id, automation.time, end, automation))
+    if not windows:
+        return automations
+    found = []
+    for automation in automations:
+        held = {
+            entity_id
+            for entity_id, start, end, owner in windows
+            if owner is not automation and start < automation.time <= end
+        }
+        if not held:
+            found.append(automation)
+            continue
+        rooms = {}
+        for room, body in automation.rooms.items():
+            entities = body.get("entities") if isinstance(body, Mapping) else None
+            if isinstance(entities, Mapping) and held & set(entities):
+                body = {**body, "entities": {e: a for e, a in entities.items() if e not in held}}
+            rooms[room] = body
+        found.append(replace(automation, rooms=rooms))
+    return found
+
+
 def _cycle_steps(automation: ScheduledAutomation) -> list[ScheduledAutomation]:
     """The later moments of every cycle an automation starts."""
     steps: list[ScheduledAutomation] = []
@@ -782,6 +824,7 @@ def _base_list(
             },
         )
     automations.sort(key=lambda a: a.time)
+    automations = _cycles_win(automations)
     cycle_steps = [step for automation in automations for step in _cycle_steps(automation)]
     return DayList(
         day,
