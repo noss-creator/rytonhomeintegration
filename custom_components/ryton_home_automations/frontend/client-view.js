@@ -392,6 +392,12 @@ class RytonClientView extends HTMLElement {
     const message = this._message
       ? `<p class="${this._message.error ? 'error' : 'notice'}" role="status">${esc(this._message.error || this._message.notice)}</p>`
       : ''
+    // Drawing again keeps the place on the page, so nothing jumps back to the top.
+    // Another tab, room or entity starts at the top.
+    const page = `${this._tab}|${this._at.room}|${this._at.entity}`
+    const before = this.shadowRoot.querySelector('.scroll')
+    const keep = before && this._page === page ? before.scrollTop : 0
+    this._page = page
     this.shadowRoot.innerHTML = `
       <style>${STYLE}</style>
       <div class="bar"><ha-menu-button></ha-menu-button><span>Ryton Home Automations</span></div>
@@ -401,6 +407,8 @@ class RytonClientView extends HTMLElement {
         </div>
         <main>${message}${body}</main>
       </div>`
+    const after = this.shadowRoot.querySelector('.scroll')
+    if (after && keep) after.scrollTop = keep
     const button = this.shadowRoot.querySelector('ha-menu-button')
     if (button) {
       button.hass = this._hass
