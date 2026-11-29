@@ -117,6 +117,16 @@ const STYLE = `
     .room-nav button { text-align: left; border-radius: 8px; }
     .room-sections > [id] { scroll-margin-top: 12px; }
   }
+  .section-note { margin: 0 4px; }
+  .up-auto { border-top: 1px solid var(--divider-color, #d3d8df); }
+  .up-auto:first-child { border-top: 0; }
+  .up-auto.past { opacity: 0.55; }
+  .up-head { display: grid; grid-template-columns: 64px 1fr auto; gap: 12px; align-items: center; width: 100%; padding: 12px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .up-rooms { display: grid; gap: 6px; padding: 0 0 12px 76px; }
+  .up-room { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; border: 1px solid var(--divider-color, #d3d8df); border-radius: 8px; background: var(--card-background-color, #fff); color: inherit; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+  .up-room.off { cursor: default; color: var(--secondary-text-color, #4a5563); opacity: 0.55; font-weight: 400; background: var(--secondary-background-color, #f3f4f6); }
+  .up-what { padding: 6px 12px 2px; font-size: 0.92rem; }
+  @media (max-width: 520px) { .up-rooms { padding-left: 0; } }
   .floor-name { font-size: 0.8rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--secondary-text-color, #4a5563); }
 `
 
@@ -127,6 +137,7 @@ class RytonClientView extends HTMLElement {
     this._data = null
     this._tab = 'quick' // the view opens on Quick settings
     this._room = ''
+    this._upOpen = {} // on the Upcoming tab, the automations and rooms opened, by key
     this._message = null
     this._busy = false
     this._form = this._emptyForm()
@@ -209,7 +220,7 @@ class RytonClientView extends HTMLElement {
   async _load() {
     if (!this._hass) return
     try {
-      this._data = await this._hass.callWS({ type: `${DOMAIN}/view`, days: 7 })
+      this._data = await this._hass.callWS({ type: `${DOMAIN}/view`, days: 14 })
     } catch (error) {
       this._message = { error: `The schedule could not be read: ${error.message || error}` }
     }
@@ -399,23 +410,67 @@ class RytonClientView extends HTMLElement {
     return cut < 0 ? line : `${this._entityName(line.slice(0, cut))}: ${line.slice(cut + 2)}`
   }
 
+  /**
+   * The coming two weeks, each automation by its time and name. One opens to
+   * every room of the house; a room it changes opens to what it does there.
+   */
   _upcoming() {
     const rooms = this._data.rooms || []
-    const filter = `
-      <div class="card">
-        <label class="field">Show
-          <select data-set="room">
-            <option value="">Every room</option>
-            ${rooms.map((r) => `<option value="${esc(r.id)}" ${this._room === r.id ? 'selected' : ''}>Only ${esc(r.name)}</option>`).join('')}
-          </select>
-        </label>
-        <p class="muted">Tap a room's name below to see only that room. Temporary changes are already included.</p>
-      </div>`
-    const days = this._dayCards(this._room)
+    const today = this._data.today
+    const cards = (this._data.days || [])
+      .filter((day) => day.date >= today)
+      .map((day) => {
+        const lines = day.automations
+          .filter((a) => !a.past || day.date === today)
+          .map((a) => {
+            const key = `${day.date}|${a.id}`
+            const open = Boolean(this._upOpen[key])
+            const touched = new Map(a.rooms.map((r) => [r.room, r]))
+            const inside = open
+              ? `<div class="up-rooms">${rooms
+                  .map((room) => {
+                    const r = touched.get(room.id)
+                    if (!r) return `<div class="up-room off">${esc(room.name)}<span class="muted">Not changed</span></div>`
+                    const roomKey = `${key}|${room.id}`
+                    const roomOpen = Boolean(this._upOpen[roomKey])
+                    return `
+                      <div class="up-room-wrap">
+                        <button type="button" class="up-room" data-do="up-open" data-id="${esc(roomKey)}" aria-expanded="${roomOpen}">
+                          <span>${esc(room.name)}</span><span aria-hidden="true">${roomOpen ? '▴' : '▾'}</span>
+                        </button>
+                        ${roomOpen ? `<div class="up-what">${esc(r.text)}</div>` : ''}
+                      </div>`
+                  })
+                  .join('')}</div>`
+              : ''
+            return `
+              <div class="up-auto${a.past ? ' past' : ''}">
+                <button type="button" class="up-head" data-do="up-open" data-id="${esc(key)}" aria-expanded="${open}">
+                  <span class="time">${esc(a.time.slice(11, 16))}</span>
+                  <span class="auto-name">${esc(a.name)}</span>
+                  <span class="muted">${a.rooms.length} ${a.rooms.length === 1 ? 'room' : 'rooms'} <span aria-hidden="true">${open ? '▴' : '▾'}</span></span>
+                </button>
+                ${inside}
+              </div>`
+          })
+          .join('')
+        if (!lines) return ''
+        return `
+          <section class="card">
+            <div class="day-title">
+              <h2>${esc(this._date(day.date, true))}</h2>
+              <span class="tag">${esc(day.day_name)}</span>
+              ${day.shabbos_start ? `<span class="tag">Shabbos starts ${esc(day.shabbos_start.slice(11, 16))}</span>` : ''}
+            </div>
+            <div>${lines}</div>
+          </section>`
+      })
+      .join('')
     const away = this._data.away
       ? `<div class="card"><p><strong>Away mode is on: ${esc(this._data.away.name)}.</strong> What is listed below is what runs while it is on.</p></div>`
       : ''
-    return away + filter + (days.trim() ? days : '<div class="card"><p>Nothing is coming up in the next week.</p></div>')
+    const note = '<p class="muted section-note">The next two weeks, with temporary changes already included. Tap an automation to see the rooms, and a room to see what changes there.</p>'
+    return away + note + (cards.trim() ? cards : '<div class="card"><p>Nothing is coming up in the next two weeks.</p></div>')
   }
 
   /** The coming days, each with its automations: all of them, or only what one room does. */
@@ -1607,6 +1662,9 @@ class RytonClientView extends HTMLElement {
         if (section) section.scrollIntoView({ behavior: 'smooth', block: 'start' })
         return undefined
       }
+      case 'up-open':
+        this._upOpen[id] = !this._upOpen[id]
+        return this._render()
       case 'day-toggle': {
         const open = id in this._dayOpen ? this._dayOpen[id] : id === this._data.today
         this._dayOpen[id] = !open
