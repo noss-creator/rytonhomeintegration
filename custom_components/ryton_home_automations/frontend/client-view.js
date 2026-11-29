@@ -111,7 +111,7 @@ class RytonClientView extends HTMLElement {
     super()
     this.attachShadow({ mode: 'open' })
     this._data = null
-    this._tab = 'upcoming'
+    this._tab = 'quick' // the view opens on Quick settings
     this._room = ''
     this._message = null
     this._busy = false
