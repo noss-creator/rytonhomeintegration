@@ -100,12 +100,23 @@ _NOT_SHABBOS = (MON, TUE, WED, THU, FRI, SUN)
 SHABBOS_VARIANTS = (
     Occasion("shabbos_shuva", (_on(TISHREI, 3, 4, 5, 6, 7, 8, 9, weekdays=(SAT,)),)),
     Occasion("shabbos_hagadol", (_on(NISAN, 8, 9, 10, 11, 12, 13, 14, weekdays=(SAT,)),)),
+    # The Shabbos a week before Shabbos Hagadol.
+    Occasion("shabbos_before_hagadol", (_on(NISAN, 1, 2, 3, 4, 5, 6, 7, weekdays=(SAT,)),)),
 )
 
 # The Friday before Shabbos Hagadol. Friday 13 Nisan, before an Erev Pesach
 # that is on Shabbos, is not one: its own entry decides that date.
 FRIDAY_VARIANTS = (
     Occasion("erev_shabbos_hagadol", (_on(NISAN, 7, 8, 9, 10, 11, 12, weekdays=(FRI,)),)),
+    # Its Friday: the day before 1 to 7 Nisan on Shabbos, so 29 Adar to 6 Nisan.
+    Occasion(
+        "erev_shabbos_before_hagadol",
+        (
+            _on(NISAN, 1, 2, 3, 4, 5, 6, weekdays=(FRI,)),
+            _on(ADAR, 29, weekdays=(FRI,)),
+            _on(ADAR_2, 29, weekdays=(FRI,)),
+        ),
+    ),
 )
 
 # Occasions that are the same in every house.

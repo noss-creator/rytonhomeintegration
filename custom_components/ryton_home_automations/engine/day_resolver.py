@@ -72,7 +72,8 @@ def resolve_day(
     if not found:
         if regular == SHABBOS:
             for variant in table.shabbos_variants:
-                if _matches(variant, hebrew, weekday) and not is_off(variant.id):
+                # A schedule with no such day, as one made before it, runs Shabbos.
+                if _matches(variant, hebrew, weekday) and has_day(variant.id) and not is_off(variant.id):
                     return ResolvedDay(day, variant.id, regular)
         if regular == FRIDAY:
             for variant in table.friday_variants:

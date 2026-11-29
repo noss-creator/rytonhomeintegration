@@ -22,7 +22,7 @@ LAST = date(2299, 12, 31)  # 400 years
 
 STANDALONE = {
     "weekday", "friday", "shabbos", "shabbos_shuva", "shabbos_hagadol",
-    "erev_shabbos_hagadol",
+    "erev_shabbos_hagadol", "shabbos_before_hagadol", "erev_shabbos_before_hagadol",
     "erev_rosh_hashana", "rosh_hashana_1", "rosh_hashana_2", "erev_yom_kippur",
     "yom_kippur", "erev_succos", "succos", "chol_hamoed_succos",
     "hoshana_rabba", "simchas_torah",
@@ -83,7 +83,7 @@ def shushan_on():
 
 
 def test_expected_lists_have_the_plans_counts():
-    assert len(STANDALONE) == 28
+    assert len(STANDALONE) == 30  # the plan's 28, plus the Shabbos a week before Shabbos Hagadol and its Friday
     assert len(ON_FRIDAY) == 13
     assert len(ON_SHABBOS) == 12
 
@@ -137,14 +137,14 @@ def test_each_occasion_occurs_the_right_number_of_times_a_year(regular_on):
         counts = per_year.setdefault(SOURCE.hebrew_date(r.date).year, Counter())
         if r.occasion:
             counts[r.occasion] += 1
-        if r.day_id in ("shabbos_shuva", "shabbos_hagadol", "erev_shabbos_hagadol"):
+        if r.day_id in ("shabbos_shuva", "shabbos_hagadol", "erev_shabbos_hagadol", "shabbos_before_hagadol", "erev_shabbos_before_hagadol"):
             counts[r.day_id] += 1
 
     full_years = sorted(per_year)[1:-1]
     assert len(full_years) >= 398
     once = STANDALONE - {
         "weekday", "friday", "shabbos", "shabbos_shuva", "shabbos_hagadol",
-        "erev_shabbos_hagadol",
+        "erev_shabbos_hagadol", "shabbos_before_hagadol", "erev_shabbos_before_hagadol",
         "chol_hamoed_succos", "chol_hamoed_pesach", "erev_tisha_bav",
     }
     for year in full_years:

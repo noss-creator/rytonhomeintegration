@@ -25,7 +25,7 @@ LAST = date(2299, 12, 31)  # 400 years
 
 STANDALONE = {
     "weekday", "friday", "shabbos", "shabbos_shuva", "shabbos_hagadol",
-    "erev_shabbos_hagadol",
+    "erev_shabbos_hagadol", "shabbos_before_hagadol", "erev_shabbos_before_hagadol",
     "erev_rosh_hashana", "rosh_hashana_1", "rosh_hashana_2", "erev_yom_kippur",
     "yom_kippur", "erev_succos", "succos_1", "succos_2", "chol_hamoed_succos",
     "hoshana_rabba", "shmini_atzeres", "simchas_torah",
@@ -99,7 +99,7 @@ def shushan_off():
 
 
 def test_expected_lists_have_the_plans_counts():
-    assert len(STANDALONE) == 33
+    assert len(STANDALONE) == 35  # the plan's 33, plus the Shabbos a week before Shabbos Hagadol and its Friday
     assert len(ON_FRIDAY) == 16
     assert len(ON_SHABBOS) == 14
     assert len(COMBINATIONS_SHUSHAN) == 32  # 31, plus the Sunday after Purim
@@ -158,9 +158,9 @@ def test_plain_days_fall_on_their_weekdays(regular_on):
     for r in regular_on:
         if r.day_id == "weekday":
             assert r.date.weekday() in (6, 0, 1, 2, 3)
-        elif r.day_id in ("friday", "erev_shabbos_hagadol"):
+        elif r.day_id in ("friday", "erev_shabbos_hagadol", "erev_shabbos_before_hagadol"):
             assert r.date.weekday() == 4
-        elif r.day_id in ("shabbos", "shabbos_shuva", "shabbos_hagadol"):
+        elif r.day_id in ("shabbos", "shabbos_shuva", "shabbos_hagadol", "shabbos_before_hagadol"):
             assert r.date.weekday() == 5
         elif r.day_id in STANDALONE and r.day_id != "yom_kippur":
             # A standalone occasion's own day only runs Sunday to Thursday
@@ -175,14 +175,14 @@ def test_each_occasion_occurs_the_right_number_of_times_a_year(regular_on):
         counts = per_year.setdefault(year, Counter())
         if r.occasion:
             counts[r.occasion] += 1
-        if r.day_id in ("shabbos_shuva", "shabbos_hagadol", "erev_shabbos_hagadol"):
+        if r.day_id in ("shabbos_shuva", "shabbos_hagadol", "erev_shabbos_hagadol", "shabbos_before_hagadol", "erev_shabbos_before_hagadol"):
             counts[r.day_id] += 1
 
     full_years = sorted(per_year)[1:-1]
     assert len(full_years) >= 398
     once = STANDALONE - {
         "weekday", "friday", "shabbos", "shabbos_shuva", "shabbos_hagadol",
-        "erev_shabbos_hagadol",
+        "erev_shabbos_hagadol", "shabbos_before_hagadol", "erev_shabbos_before_hagadol",
         "chol_hamoed_succos", "chol_hamoed_pesach", "erev_tisha_bav",
     }
     for year in full_years:
@@ -358,3 +358,26 @@ def test_a_schedule_with_no_erev_shabbos_hagadol_runs_a_regular_friday():
     without = resolve_day(friday, SOURCE, table, ALL_ON, lambda _id: False)
     assert without.day_id == "friday"
     assert without.regular_day == "friday"
+
+
+@pytest.mark.parametrize("yom_tov_days", [1, 2])
+def test_the_shabbos_a_week_before_shabbos_hagadol_and_its_friday(yom_tov_days):
+    table = table_for(yom_tov_days, "regular")
+    found = 0
+    saturday = date(2026, 1, 3)
+    while saturday.year < 2046:
+        if resolve_day(saturday, SOURCE, table, ALL_ON).day_id == "shabbos_hagadol":
+            before = saturday - timedelta(days=7)
+            assert resolve_day(before, SOURCE, table, ALL_ON).day_id == "shabbos_before_hagadol", before
+            friday = before - timedelta(days=1)
+            assert resolve_day(friday, SOURCE, table, ALL_ON).day_id == "erev_shabbos_before_hagadol", friday
+            found += 1
+        saturday += timedelta(days=7)
+    assert found >= 18
+
+
+def test_a_schedule_with_no_shabbos_before_shabbos_hagadol_runs_shabbos():
+    table = table_for(2, "regular")
+    shabbos = date(2027, 4, 10)
+    assert resolve_day(shabbos, SOURCE, table, ALL_ON).day_id == "shabbos_before_hagadol"
+    assert resolve_day(shabbos, SOURCE, table, ALL_ON, lambda _day_id: False).day_id == "shabbos"
