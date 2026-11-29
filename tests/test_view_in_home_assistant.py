@@ -216,3 +216,22 @@ async def test_the_history_lists_each_automation_that_ran_with_its_final_check(h
     await house.start_integration()
     data = await async_view_data(house.hass, 1)
     assert [entry["name"] for entry in data["history"]][:2] == ["Sunset", "Morning"]
+
+
+async def test_the_year_and_one_date_for_the_upcoming_calendar(house, hass_ws_client):
+    await house.reload_schedule()
+    client = await hass_ws_client(house.hass)
+    await client.send_json({"id": 1, "type": f"{DOMAIN}/year"})
+    answer = await client.receive_json()
+    assert answer["success"] is True
+    days = answer["result"]["days"]
+    assert len(days) >= 360
+    assert days[0]["date"] == START.isoformat()
+    assert [a["name"] for a in days[10]["automations"]] == ["Morning", "Sunset", "Night"]
+    later = (START + timedelta(days=40)).isoformat()
+    await client.send_json({"id": 2, "type": f"{DOMAIN}/day", "date": later})
+    answer = await client.receive_json()
+    assert answer["success"] is True
+    (day,) = answer["result"]["days"]
+    assert day["date"] == later
+    assert day["automations"][0]["rooms"][0]["room"] == "hall"

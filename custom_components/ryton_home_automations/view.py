@@ -17,6 +17,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import voluptuous as vol
+from homeassistant.helpers import config_validation as cv
 
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
@@ -222,8 +223,11 @@ def _simcha_clock(settings: Any) -> str | None:
     return at[:5] if isinstance(at, str) else None
 
 
-async def async_view_data(hass: HomeAssistant, days: int) -> dict[str, Any]:
-    """Everything the client's view shows: the coming days, the rooms, the changes."""
+async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> dict[str, Any]:
+    """Everything the client's view shows: the coming days, the rooms, the changes.
+
+    ``first`` is a later date to start the days on, for one date of the year.
+    """
     held = hass.data.get(DATA_VIEW) or {}
     scheduler, syncer = held.get("scheduler"), held.get("syncer")
     if scheduler is None or scheduler.schedule is None:
@@ -259,9 +263,12 @@ async def async_view_data(hass: HomeAssistant, days: int) -> dict[str, Any]:
     }
 
     # Yesterday's list too: its Night may still be to come, after midnight.
-    lists = await scheduler.async_day_lists(
-        today - timedelta(days=1), today + timedelta(days=days - 1)
-    )
+    if first is not None and first > today:
+        lists = await scheduler.async_day_lists(first, first + timedelta(days=days - 1))
+    else:
+        lists = await scheduler.async_day_lists(
+            today - timedelta(days=1), today + timedelta(days=days - 1)
+        )
     shown = []
     for day_list in lists:
         automations = [
@@ -371,6 +378,67 @@ async def async_view_data(hass: HomeAssistant, days: int) -> dict[str, Any]:
     }
 
 
+async def async_year_data(hass: HomeAssistant) -> dict[str, Any]:
+    """The coming year, each date with its automations by time and name only.
+
+    For the Upcoming tab's search. What an automation does in each room is
+    asked for one date at a time, as the view's days.
+    """
+    held = hass.data.get(DATA_VIEW) or {}
+    scheduler = held.get("scheduler")
+    if scheduler is None or scheduler.schedule is None:
+        return {"days": []}
+    tz = ZoneInfo(hass.config.time_zone)
+    now = dt_util.now()
+    today = now.astimezone(tz).date()
+    lists = await scheduler.async_day_lists(today, today + timedelta(days=YEAR_DAYS - 1))
+    days = scheduler.schedule.get("days") or {}
+    return {
+        "days": [
+            {
+                "date": day_list.date.isoformat(),
+                "day_name": (days.get(day_list.day.day_id) or {}).get("name")
+                or day_name(day_list.day.day_id),
+                "automations": [
+                    {
+                        "id": automation.id,
+                        "name": automation_title(automation.id, automation.name),
+                        "time": automation.time.astimezone(tz).isoformat(timespec="minutes"),
+                        "past": automation.time <= now,
+                        "rooms": len(automation.rooms),
+                    }
+                    for automation in day_list.automations
+                ],
+            }
+            for day_list in lists
+        ]
+    }
+
+
+# How many days the Upcoming tab's search covers.
+YEAR_DAYS = 366
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/year"})
+@websocket_api.async_response
+async def ws_year(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    connection.send_result(msg["id"], await async_year_data(hass))
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/day", vol.Required("date"): cv.date}
+)
+@websocket_api.async_response
+async def ws_day(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """One date as the view shows its days, with what each automation does in each room."""
+    data = await async_view_data(hass, 1, first=msg["date"])
+    connection.send_result(msg["id"], {"days": data.get("days", [])})
+
+
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/view",
@@ -388,6 +456,8 @@ async def async_setup_view(hass: HomeAssistant, scheduler: Any, syncer: Any, ver
     """Offer the view's data, and add the two sidebar entries where the sidebar exists."""
     hass.data[DATA_VIEW] = {"scheduler": scheduler, "syncer": syncer}
     websocket_api.async_register_command(hass, ws_view)
+    websocket_api.async_register_command(hass, ws_year)
+    websocket_api.async_register_command(hass, ws_day)
 
     # A Home Assistant with no screens, as in the tests, has no sidebar.
     if "frontend" not in hass.config.components or hass.http is None:

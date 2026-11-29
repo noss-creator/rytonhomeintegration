@@ -27,7 +27,8 @@ const STYLE = `
   .tab { border: 0; background: none; color: var(--secondary-text-color, #4a5563); font: inherit; font-weight: 600; padding: 10px 14px; border-bottom: 3px solid transparent; cursor: pointer; white-space: nowrap; }
   .tab[aria-selected="true"] { color: var(--primary-color, #2d5be3); border-bottom-color: var(--primary-color, #2d5be3); }
   main { max-width: 1040px; margin: 0 auto; padding: 16px 12px 48px; display: grid; gap: 16px; }
-  .scroll { height: calc(100% - 56px); overflow-y: auto; }
+  /* The page scrolls inside the panel, sized to the window, so the navigation can stay in view. */
+  .scroll { height: calc(100vh - 56px); height: calc(100dvh - 56px); overflow-y: auto; }
   .card { background: var(--card-background-color, #fff); border: 1px solid var(--divider-color, #d3d8df); border-radius: 12px; padding: 16px; display: grid; gap: 12px; }
   h2 { margin: 0; font-size: 1.1rem; }
   h3 { margin: 0; font-size: 1rem; }
@@ -127,6 +128,25 @@ const STYLE = `
   .up-room.off { cursor: default; color: var(--secondary-text-color, #4a5563); opacity: 0.55; font-weight: 400; background: var(--secondary-background-color, #f3f4f6); }
   .up-what { padding: 6px 12px 2px; font-size: 0.92rem; }
   @media (max-width: 520px) { .up-rooms { padding-left: 0; } }
+  #up-results { max-height: 380px; overflow-y: auto; }
+  .ygrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+  .ydow { font-size: 0.78rem; font-weight: 700; text-align: center; color: var(--secondary-text-color, #4a5563); padding: 4px 0; }
+  .ycell { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-height: 92px; padding: 4px 5px; border: 1px solid var(--divider-color, #d3d8df); border-radius: 8px; background: var(--card-background-color, #fff); color: inherit; font: inherit; text-align: left; cursor: pointer; overflow: hidden; }
+  .ycell.empty { border: 0; background: none; cursor: default; }
+  .ycell.out { opacity: 0.35; cursor: default; }
+  .ycell.today .ynum { color: var(--primary-color, #2d5be3); }
+  .ycell.chosen { border: 2px solid var(--primary-color, #2d5be3); }
+  .ynum { font-weight: 800; font-size: 0.9rem; }
+  .ytag { font-size: 0.68rem; font-weight: 700; color: var(--primary-color, #2d5be3); line-height: 1.2; }
+  .ylines { display: grid; gap: 1px; }
+  .yline { font-size: 0.7rem; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .yline.more { color: var(--secondary-text-color, #4a5563); }
+  .ycount { display: none; }
+  @media (max-width: 640px) {
+    .ycell { min-height: 54px; }
+    .ylines, .ytag { display: none; }
+    .ycount { display: block; position: absolute; right: 5px; bottom: 4px; font-size: 0.72rem; font-weight: 700; color: var(--secondary-text-color, #4a5563); }
+  }
   .floor-name { font-size: 0.8rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--secondary-text-color, #4a5563); }
 `
 
@@ -138,6 +158,12 @@ class RytonClientView extends HTMLElement {
     this._tab = 'quick' // the view opens on Quick settings
     this._room = ''
     this._upOpen = {} // on the Upcoming tab, the automations and rooms opened, by key
+    this._year = null // the coming year, each date with its automations by time and name
+    this._yearAt = 0 // when the year was last read
+    this._upMonth = '' // the month the Upcoming calendar shows, as YYYY-MM
+    this._upDate = '' // the date chosen on it
+    this._dayDetail = {} // dates read in full, for what each automation does in each room
+    this._search = '' // the Upcoming search, as typed
     this._message = null
     this._busy = false
     this._form = this._emptyForm()
@@ -159,6 +185,13 @@ class RytonClientView extends HTMLElement {
     })
     this.shadowRoot.addEventListener('click', (event) => this._click(event))
     this.shadowRoot.addEventListener('change', (event) => this._change(event))
+    this.shadowRoot.addEventListener('input', (event) => {
+      if (event.target.dataset && event.target.dataset.search !== undefined) {
+        this._search = event.target.value
+        const box = this.shadowRoot.getElementById('up-results')
+        if (box) box.innerHTML = this._searchResults()
+      }
+    })
     // Enter in a time, date or number field is the same as leaving the field.
     this.shadowRoot.addEventListener('keydown', (event) => {
       const field = event.target
@@ -343,8 +376,8 @@ class RytonClientView extends HTMLElement {
 
   _render() {
     const tabs = [
-      ['quick', 'Quick settings'],
-      ['rooms', 'Rooms'],
+      ['quick', 'Settings'],
+      ['rooms', 'Room Settings'],
       ['changes', 'Time changes'],
       ['upcoming', 'Upcoming'],
       ['history', 'History'],
@@ -410,67 +443,199 @@ class RytonClientView extends HTMLElement {
     return cut < 0 ? line : `${this._entityName(line.slice(0, cut))}: ${line.slice(cut + 2)}`
   }
 
-  /**
-   * The coming two weeks, each automation by its time and name. One opens to
-   * every room of the house; a room it changes opens to what it does there.
-   */
+  /** Reads the coming year from the house, at most every ten minutes. */
+  async _loadYear() {
+    if (this._yearLoading || (this._year && Date.now() - this._yearAt < 600000)) return
+    this._yearLoading = true
+    try {
+      this._year = await this._hass.callWS({ type: `${DOMAIN}/year` })
+      this._yearAt = Date.now()
+    } catch (error) {
+      this._message = { error: `The coming year could not be read: ${error.message || error}` }
+    }
+    this._yearLoading = false
+    this._render()
+  }
+
+  /** One date in full: from the view's own days where it has it, otherwise asked of the house. */
+  _dayFull(date) {
+    const near = (this._data.days || []).find((d) => d.date === date)
+    if (near) return near
+    if (this._dayDetail[date]) return this._dayDetail[date]
+    if (this._hass && !this._dayDetail[`loading:${date}`]) {
+      this._dayDetail[`loading:${date}`] = true
+      this._hass
+        .callWS({ type: `${DOMAIN}/day`, date })
+        .then((answer) => {
+          this._dayDetail[date] = (answer.days || [])[0] || { date, automations: [] }
+          this._render()
+        })
+        .catch(() => {
+          this._dayDetail[date] = { date, automations: [], error: true }
+          this._render()
+        })
+    }
+    return null
+  }
+
+  /** The Upcoming tab: the coming year as a calendar, a search, and the chosen date below. */
   _upcoming() {
+    if (this._hass) this._loadYear()
+    const today = this._data.today
+    const year = (this._year && this._year.days) || []
+    const byDate = new Map(year.map((d) => [d.date, d]))
+    const first = today.slice(0, 7)
+    const lastDate = year.length ? year[year.length - 1].date : addDays(today, 365)
+    const last = lastDate.slice(0, 7)
+    const shown = this._upMonth && this._upMonth >= first && this._upMonth <= last ? this._upMonth : first
+    const chosen = this._upDate || today
+    const [y, m] = shown.split('-').map(Number)
+    const monthFirst = `${shown}-01`
+    const daysIn = new Date(y, m, 0).getDate()
+    const lead = weekdayOf(monthFirst)
+    const name = new Date(`${monthFirst}T12:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+    const step = (by) => {
+      const d = new Date(y, m - 1 + by, 1)
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    }
+    const plain = new Set(['Weekday', 'Sunday', 'Friday', 'Shabbos'])
+    const cells = []
+    for (let i = 0; i < lead; i += 1) cells.push('<span class="ycell empty"></span>')
+    for (let n = 1; n <= daysIn; n += 1) {
+      const iso = `${shown}-${String(n).padStart(2, '0')}`
+      const d = byDate.get(iso)
+      const list = d ? d.automations : []
+      const inRange = iso >= today && iso <= lastDate
+      const cls = ['ycell', iso === today ? 'today' : '', iso === chosen ? 'chosen' : '', inRange ? '' : 'out'].filter(Boolean).join(' ')
+      const lines = list
+        .slice(0, 3)
+        .map((a) => `<span class="yline">${esc(a.time.slice(11, 16))} ${esc(a.name)}</span>`)
+        .join('')
+      cells.push(`
+        <button type="button" class="${cls}" data-do="up-day" data-id="${iso}" ${inRange ? '' : 'disabled'} aria-label="${esc(this._date(iso, true))}${d ? `, ${esc(d.day_name)}, ${list.length} automations` : ''}">
+          <span class="ynum">${n}</span>
+          ${d && !plain.has(d.day_name) ? `<span class="ytag">${esc(d.day_name)}</span>` : ''}
+          <span class="ylines">${lines}${list.length > 3 ? `<span class="yline more">+${list.length - 3} more</span>` : ''}</span>
+          ${list.length ? `<span class="ycount">${list.length}</span>` : ''}
+        </button>`)
+    }
+    const dows = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Shabbos'].map((d) => `<span class="ydow">${d}</span>`).join('')
+    const away = this._data.away
+      ? `<div class="card"><p><strong>Away mode is on: ${esc(this._data.away.name)}.</strong> What is listed is what runs while it is on.</p></div>`
+      : ''
+    const full = this._dayFull(chosen)
+    const detail = full
+      ? this._upDayCard(full)
+      : `<section class="card"><h2>${esc(this._date(chosen, true))}</h2><p class="muted">Reading this date from the house…</p></section>`
+    return `
+      ${away}
+      <section class="card">
+        <div class="field">
+          <label for="up-search"><strong>Search the coming year</strong></label>
+          <input id="up-search" type="search" data-search="" value="${esc(this._search)}" placeholder="Automation, day, date or time, as: night shabbos 23:30" autocomplete="off">
+        </div>
+        <div id="up-results">${this._searchResults()}</div>
+      </section>
+      <section class="card">
+        <div class="month-head">
+          <button type="button" class="btn ghost" data-do="up-month" data-id="${step(-1)}" ${shown <= first ? 'disabled' : ''} aria-label="Month before">‹</button>
+          <h2>${esc(name)}</h2>
+          <button type="button" class="btn ghost" data-do="up-month" data-id="${step(1)}" ${shown >= last ? 'disabled' : ''} aria-label="Month after">›</button>
+        </div>
+        ${this._year ? '' : '<p class="muted">Reading the coming year from the house…</p>'}
+        <div class="ygrid">${dows}${cells.join('')}</div>
+        <p class="muted">Temporary changes are already included. Tap a date to see its automations below.</p>
+      </section>
+      ${detail}`
+  }
+
+  /** One date, each automation by its time and name; one opens to the rooms, a room to what it does there. */
+  _upDayCard(day) {
     const rooms = this._data.rooms || []
     const today = this._data.today
-    const cards = (this._data.days || [])
-      .filter((day) => day.date >= today)
-      .map((day) => {
-        const lines = day.automations
-          .filter((a) => !a.past || day.date === today)
-          .map((a) => {
-            const key = `${day.date}|${a.id}`
-            const open = Boolean(this._upOpen[key])
-            const touched = new Map(a.rooms.map((r) => [r.room, r]))
-            const inside = open
-              ? `<div class="up-rooms">${rooms
-                  .map((room) => {
-                    const r = touched.get(room.id)
-                    if (!r) return `<div class="up-room off">${esc(room.name)}<span class="muted">Not changed</span></div>`
-                    const roomKey = `${key}|${room.id}`
-                    const roomOpen = Boolean(this._upOpen[roomKey])
-                    return `
-                      <div class="up-room-wrap">
-                        <button type="button" class="up-room" data-do="up-open" data-id="${esc(roomKey)}" aria-expanded="${roomOpen}">
-                          <span>${esc(room.name)}</span><span aria-hidden="true">${roomOpen ? '▴' : '▾'}</span>
-                        </button>
-                        ${roomOpen ? `<div class="up-what">${esc(r.text)}</div>` : ''}
-                      </div>`
-                  })
-                  .join('')}</div>`
-              : ''
-            return `
-              <div class="up-auto${a.past ? ' past' : ''}">
-                <button type="button" class="up-head" data-do="up-open" data-id="${esc(key)}" aria-expanded="${open}">
-                  <span class="time">${esc(a.time.slice(11, 16))}</span>
-                  <span class="auto-name">${esc(a.name)}</span>
-                  <span class="muted">${a.rooms.length} ${a.rooms.length === 1 ? 'room' : 'rooms'} <span aria-hidden="true">${open ? '▴' : '▾'}</span></span>
-                </button>
-                ${inside}
-              </div>`
-          })
-          .join('')
-        if (!lines) return ''
+    const lines = (day.automations || [])
+      .filter((a) => !a.past || day.date === today)
+      .map((a) => {
+        const key = `${day.date}|${a.id}`
+        const open = Boolean(this._upOpen[key])
+        const touched = new Map((a.rooms || []).map((r) => [r.room, r]))
+        const inside = open
+          ? `<div class="up-rooms">${rooms
+              .map((room) => {
+                const r = touched.get(room.id)
+                if (!r) return `<div class="up-room off">${esc(room.name)}<span class="muted">Not changed</span></div>`
+                const roomKey = `${key}|${room.id}`
+                const roomOpen = Boolean(this._upOpen[roomKey])
+                return `
+                  <div class="up-room-wrap">
+                    <button type="button" class="up-room" data-do="up-open" data-id="${esc(roomKey)}" aria-expanded="${roomOpen}">
+                      <span>${esc(room.name)}</span><span aria-hidden="true">${roomOpen ? '▴' : '▾'}</span>
+                    </button>
+                    ${roomOpen ? `<div class="up-what">${esc(r.text)}</div>` : ''}
+                  </div>`
+              })
+              .join('')}</div>`
+          : ''
+        const count = (a.rooms || []).length
         return `
-          <section class="card">
-            <div class="day-title">
-              <h2>${esc(this._date(day.date, true))}</h2>
-              <span class="tag">${esc(day.day_name)}</span>
-              ${day.shabbos_start ? `<span class="tag">Shabbos starts ${esc(day.shabbos_start.slice(11, 16))}</span>` : ''}
-            </div>
-            <div>${lines}</div>
-          </section>`
+          <div class="up-auto${a.past ? ' past' : ''}">
+            <button type="button" class="up-head" data-do="up-open" data-id="${esc(key)}" aria-expanded="${open}">
+              <span class="time">${esc(a.time.slice(11, 16))}</span>
+              <span class="auto-name">${esc(a.name)}</span>
+              <span class="muted">${count} ${count === 1 ? 'room' : 'rooms'} <span aria-hidden="true">${open ? '▴' : '▾'}</span></span>
+            </button>
+            ${inside}
+          </div>`
       })
       .join('')
-    const away = this._data.away
-      ? `<div class="card"><p><strong>Away mode is on: ${esc(this._data.away.name)}.</strong> What is listed below is what runs while it is on.</p></div>`
-      : ''
-    const note = '<p class="muted section-note">The next two weeks, with temporary changes already included. Tap an automation to see the rooms, and a room to see what changes there.</p>'
-    return away + note + (cards.trim() ? cards : '<div class="card"><p>Nothing is coming up in the next two weeks.</p></div>')
+    return `
+      <section class="card">
+        <div class="day-title">
+          <h2>${esc(this._date(day.date, true))}</h2>
+          ${day.day_name ? `<span class="tag">${esc(day.day_name)}</span>` : ''}
+          ${day.shabbos_start ? `<span class="tag">Shabbos starts ${esc(day.shabbos_start.slice(11, 16))}</span>` : ''}
+        </div>
+        <div>${day.error ? '<p class="error">This date could not be read from the house.</p>' : lines || '<p class="muted">No automations on this date.</p>'}</div>
+      </section>`
+  }
+
+  /**
+   * The search over the coming year. Each word is looked for in the
+   * automation's name, the day's name, the date and the time. First come
+   * the automations every word is found in, then those only some are.
+   */
+  _searchResults() {
+    const words = this._search.toLowerCase().split(/\s+/).filter(Boolean)
+    if (words.length === 0) return ''
+    if (!this._year) return '<p class="muted">Reading the coming year from the house…</p>'
+    const all = []
+    const some = []
+    for (const d of this._year.days || []) {
+      const dateWords = [
+        d.date,
+        this._numeric(d.date),
+        this._date(d.date, true),
+        this._date(d.date),
+      ].join(' ').toLowerCase()
+      for (const a of d.automations) {
+        const hay = `${a.name} ${d.day_name} ${dateWords} ${a.time.slice(11, 16)}`.toLowerCase()
+        const hits = words.filter((w) => hay.includes(w)).length
+        if (hits === words.length) all.push([d, a])
+        else if (hits > 0) some.push([d, a, hits])
+      }
+    }
+    some.sort((x, y) => y[2] - x[2])
+    const row = ([d, a]) => `
+      <button type="button" class="line" data-do="up-day" data-id="${esc(d.date)}">
+        <span><strong>${esc(a.time.slice(11, 16))} ${esc(a.name)}</strong><span class="muted"><br>${esc(this._date(d.date, true))} · ${esc(d.day_name)}</span></span>
+      </button>`
+    const most = 60
+    const part = (title, list) =>
+      list.length
+        ? `<h3>${title} (${list.length})</h3><div class="list">${list.slice(0, most).map(row).join('')}</div>${list.length > most ? `<p class="muted">The first ${most} are shown. Add a word to narrow it down.</p>` : ''}`
+        : ''
+    const found = part(words.length > 1 ? 'Matching every word' : 'Found', all) + (words.length > 1 ? part('Matching some of the words', some) : '')
+    return found || '<p class="muted">Nothing in the coming year matches.</p>'
   }
 
   /** The coming days, each with its automations: all of them, or only what one room does. */
@@ -604,7 +769,7 @@ class RytonClientView extends HTMLElement {
       <section class="card">
         <h2>Change a time</h2>
         <p class="muted">Change the time of an automation for the dates you choose. Then the house goes back to its schedule by itself.</p>
-        <p class="muted">To stop one light or switch from being changed, open it under Rooms.</p>
+        <p class="muted">To stop one light or switch from being changed, open it under Room Settings.</p>
         ${this._calendar('change', {
           range: true,
           from: f.from,
@@ -755,7 +920,7 @@ class RytonClientView extends HTMLElement {
       ['q-night', 'Night party', this._nightPartyCard()],
       ['q-day', 'Day party', this._partyCard()],
     ]
-    return this._withNav('Quick settings', sections)
+    return this._withNav('Settings', sections)
   }
 
   /** A page of sections with a navigation of their headings, as on a room's page. */
@@ -1679,6 +1844,19 @@ class RytonClientView extends HTMLElement {
         if (section) section.scrollIntoView({ behavior: 'smooth', block: 'start' })
         return undefined
       }
+      case 'up-day':
+        this._upDate = id
+        this._upMonth = id.slice(0, 7)
+        this._render()
+        {
+          const card = this.shadowRoot.querySelector('.ygrid')
+          const below = card && card.closest('section') && card.closest('section').nextElementSibling
+          if (below) below.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        }
+        return undefined
+      case 'up-month':
+        this._upMonth = id
+        return this._render()
       case 'up-open':
         this._upOpen[id] = !this._upOpen[id]
         return this._render()
