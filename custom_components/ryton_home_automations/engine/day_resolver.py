@@ -50,12 +50,15 @@ def resolve_day(
     table: DayTable,
     is_enabled: Callable[[str], bool],
     has_day: Callable[[str], bool] = lambda _day_id: True,
+    is_off: Callable[[str], bool] = lambda _day_id: False,
 ) -> ResolvedDay:
     """Resolve ``day`` to one day identifier.
 
     ``is_enabled`` says whether a combination day is switched on in the
     house's schedule. ``has_day`` says whether the schedule has a day at
     all; it is asked only about the Fridays that are their own day.
+    ``is_off`` says whether the schedule has switched a Shabbos or a Friday
+    that is its own day off: then the date is regular Shabbos or Friday.
     """
     hebrew = source.hebrew_date(day)
     weekday = day.weekday()
@@ -69,11 +72,11 @@ def resolve_day(
     if not found:
         if regular == SHABBOS:
             for variant in table.shabbos_variants:
-                if _matches(variant, hebrew, weekday):
+                if _matches(variant, hebrew, weekday) and not is_off(variant.id):
                     return ResolvedDay(day, variant.id, regular)
         if regular == FRIDAY:
             for variant in table.friday_variants:
-                if _matches(variant, hebrew, weekday) and has_day(variant.id):
+                if _matches(variant, hebrew, weekday) and has_day(variant.id) and not is_off(variant.id):
                     return ResolvedDay(day, variant.id, regular)
         return ResolvedDay(day, regular, regular)
 

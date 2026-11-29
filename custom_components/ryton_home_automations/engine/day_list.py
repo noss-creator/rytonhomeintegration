@@ -237,6 +237,8 @@ def resolve_schedule_day(
         table,
         lambda day_id: bool(_day_entry(schedule, day_id, lenient).get("enabled")),
         lambda day_id: isinstance(schedule["days"].get(day_id), Mapping),
+        lambda day_id: isinstance(schedule["days"].get(day_id), Mapping)
+        and schedule["days"][day_id].get("enabled") is False,
     )
 
 

@@ -626,3 +626,30 @@ def test_a_switched_off_combination_still_runs_its_other_day():
     schedule["days"]["succos_1__shabbos"]["enabled"] = False
     assert build(schedule, SUCCOS_ON_SHABBOS).day.day_id == "succos_1"
     assert build(schedule, SUCCOS_ON_SHABBOS).automations != ()
+
+
+# --- a Shabbos or Friday of its own, switched off -------------------------------
+
+SHABBOS_SHUVA_2027 = date(2027, 10, 9)
+SHABBOS_HAGADOL_2027 = date(2027, 4, 17)
+EREV_SHABBOS_HAGADOL_2027 = date(2027, 4, 16)
+
+
+@pytest.mark.parametrize(
+    "day, own, regular",
+    [
+        (SHABBOS_SHUVA_2027, "shabbos_shuva", "shabbos"),
+        (SHABBOS_HAGADOL_2027, "shabbos_hagadol", "shabbos"),
+        (EREV_SHABBOS_HAGADOL_2027, "erev_shabbos_hagadol", "friday"),
+    ],
+)
+def test_a_shabbos_or_friday_of_its_own_switched_off_runs_regular_shabbos_or_friday(day, own, regular):
+    schedule = make_schedule()
+    if own not in schedule["days"]:
+        schedule["days"][own] = copy.deepcopy(schedule["days"][regular])
+    assert build(schedule, day).day.day_id == own
+    schedule["days"][own]["enabled"] = False
+    got = build(schedule, day)
+    assert got.day.day_id == regular
+    # It runs what the regular day has.
+    assert [a.id for a in got.automations] == [a['id'] for a in schedule['days'][regular]['automations']]
