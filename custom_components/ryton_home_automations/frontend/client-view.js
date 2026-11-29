@@ -125,8 +125,8 @@ const STYLE = `
   .up-auto { border-top: 1px solid var(--divider-color, #d3d8df); }
   .up-auto:first-child { border-top: 0; }
   .up-auto.past { opacity: 0.55; }
-  .up-head { display: grid; grid-template-columns: 64px 1fr auto; gap: 12px; align-items: center; width: 100%; padding: 12px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-  .up-rooms { display: grid; gap: 6px; padding: 0 0 12px 76px; }
+  .up-head { display: grid; grid-template-columns: 80px 1fr auto; gap: 12px; align-items: center; width: 100%; padding: 12px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .up-rooms { display: grid; gap: 6px; padding: 0 0 12px 92px; }
   .up-room { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; border: 1px solid var(--divider-color, #d3d8df); border-radius: 8px; background: var(--card-background-color, #fff); color: inherit; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
   .up-room.off { cursor: default; color: var(--secondary-text-color, #4a5563); opacity: 0.55; font-weight: 400; background: var(--secondary-background-color, #f3f4f6); }
   .up-what { padding: 6px 12px 2px; font-size: 0.92rem; }
@@ -139,7 +139,7 @@ const STYLE = `
   .homeaway input::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform 0.15s; }
   .homeaway input:checked { background: var(--error-color, #b3261e); }
   .homeaway input:checked::after { transform: translateX(20px); }
-  .up-change { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 0 10px 76px; }
+  .up-change { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 0 10px 92px; }
   .confirm-box { padding: 10px 12px; border-radius: 10px; background: var(--secondary-background-color, #f3f4f6); display: grid; gap: 4px; }
   @media (max-width: 520px) { .up-change { padding-left: 0; } }
   .ygrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
@@ -317,6 +317,27 @@ class RytonClientView extends HTMLElement {
     return `${day}/${month}/${year}`
   }
 
+  /** Whether the view shows times on a 24-hour clock. 12-hour unless the viewer chose 24. */
+  _use24() {
+    try {
+      return window.localStorage.getItem('ryton-clock') === '24'
+    } catch (error) {
+      return false
+    }
+  }
+
+  /**
+   * A clock time as the viewer reads it: "4:30 PM", or "16:30" on a 24-hour
+   * clock. ``both`` gives the 12-hour words even on a 24-hour clock, for the search.
+   */
+  _t(hhmm, both = false) {
+    const match = /^(\d{1,2}):(\d{2})/.exec(String(hhmm || ''))
+    if (!match) return hhmm || ''
+    if (this._use24() && !both) return `${match[1].padStart(2, '0')}:${match[2]}`
+    const h = Number(match[1])
+    return `${((h + 11) % 12) + 1}:${match[2]} ${h < 12 ? 'AM' : 'PM'}`
+  }
+
   _roomName(id) {
     const room = (this._data.rooms || []).find((r) => r.id === id)
     return room ? room.name : id
@@ -358,7 +379,7 @@ class RytonClientView extends HTMLElement {
     if (change.kind === 'time') {
       const name = this._automationName(change.automation)
       if (change.time) {
-        what = `${name} at ${change.time.at}`
+        what = `${name} at ${this._t(change.time.at)}`
       } else {
         const m = Math.abs(change.shift_minutes)
         what = `${name} ${m} minutes ${change.shift_minutes > 0 ? 'later' : 'earlier'} than usual`
@@ -371,16 +392,16 @@ class RytonClientView extends HTMLElement {
       if (change.suspend) what = `${name}: ${this._roomName(change.room)} left out, stays as before`
       else {
         what = `${name}: ${set || this._roomName(change.room)}`
-        if (change.at) what += `, ${this._roomName(change.room)} at ${change.at.slice(0, 5)}`
+        if (change.at) what += `, ${this._roomName(change.room)} at ${this._t(change.at.slice(0, 5))}`
       }
     } else if (change.kind === 'room_switch') {
       what = `${this._roomName(change.room)}: scheduling ${change.scheduling}`
     } else if (change.kind === 'shabbos') {
-      what = change.week === 'late' ? 'Late Shabbos (at candle lighting)' : `Early Shabbos, starting at ${(change.start || {}).at || '?'}`
+      what = change.week === 'late' ? 'Late Shabbos (at candle lighting)' : `Early Shabbos, starting at ${(change.start || {}).at ? this._t(change.start.at) : '?'}`
     } else if (change.kind === 'day_party') {
-      what = `Day party: After day seuda at ${String(change.at || '').slice(0, 5)} in the day party rooms`
+      what = `Day party: After day seuda at ${this._t(String(change.at || '').slice(0, 5))} in the day party rooms`
     } else if (change.kind === 'simcha') {
-      what = change.at ? `Night party: Night at ${change.at.slice(0, 5)} in the night party rooms` : 'Night party: a later Night'
+      what = change.at ? `Night party: Night at ${this._t(change.at.slice(0, 5))} in the night party rooms` : 'Night party: a later Night'
     }
     const dates =
       change.from === change.until ? this._date(change.from) : `${this._date(change.from)} to ${this._date(change.until)}`
@@ -465,7 +486,7 @@ class RytonClientView extends HTMLElement {
     const rows = (this._data.history || [])
       .map((h) => {
         const failing = h.failing || []
-        const when = `${this._date(h.at.slice(0, 10))} ${h.at.slice(11, 16)}`
+        const when = `${this._date(h.at.slice(0, 10))} ${this._t(h.at.slice(11, 16))}`
         let result
         if (h.error) result = `<span class="state off">${esc(h.error)}</span>`
         else if (failing.length === 0)
@@ -561,7 +582,7 @@ class RytonClientView extends HTMLElement {
       const cls = ['ycell', iso === today ? 'today' : '', iso === chosen ? 'chosen' : '', inRange ? '' : 'out'].filter(Boolean).join(' ')
       const lines = list
         .slice(0, 3)
-        .map((a) => `<span class="yline">${esc(a.time.slice(11, 16))} ${esc(a.name)}</span>`)
+        .map((a) => `<span class="yline">${esc(this._t(a.time.slice(11, 16)))} ${esc(a.name)}</span>`)
         .join('')
       cells.push(`
         <button type="button" class="${cls}" data-do="up-day" data-id="${iso}" ${inRange ? '' : 'disabled'} aria-label="${esc(this._date(iso, true))}${d ? `, ${esc(d.day_name)}, ${list.length} automations` : ''}">
@@ -636,7 +657,7 @@ class RytonClientView extends HTMLElement {
         return `
           <div class="up-auto${a.past ? ' past' : ''}">
             <button type="button" class="up-head" data-do="up-open" data-id="${esc(key)}" aria-expanded="${open}">
-              <span class="time">${esc(a.time.slice(11, 16))}</span>
+              <span class="time">${esc(this._t(a.time.slice(11, 16)))}</span>
               <span class="auto-name">${esc(a.name)}</span>
               <span class="muted">${count} ${count === 1 ? 'room' : 'rooms'} <span aria-hidden="true">${open ? '▴' : '▾'}</span></span>
             </button>
@@ -650,7 +671,7 @@ class RytonClientView extends HTMLElement {
         <div class="day-title">
           <h2>${esc(this._date(day.date, true))}</h2>
           ${day.day_name ? `<span class="tag">${esc(day.day_name)}</span>` : ''}
-          ${day.shabbos_start ? `<span class="tag">Shabbos starts ${esc(day.shabbos_start.slice(11, 16))}</span>` : ''}
+          ${day.shabbos_start ? `<span class="tag">Shabbos starts ${esc(this._t(day.shabbos_start.slice(11, 16)))}</span>` : ''}
         </div>
         <div>${day.error ? '<p class="error">This date could not be read from the house.</p>' : lines || '<p class="muted">No automations on this date.</p>'}</div>
       </section>`
@@ -702,7 +723,7 @@ class RytonClientView extends HTMLElement {
     const span = (list) => {
       const sorted = [...new Set(list)].sort()
       if (sorted.length === 0) return '?'
-      return sorted.length === 1 ? `at ${sorted[0]}` : `between ${sorted[0]} and ${sorted[sorted.length - 1]}`
+      return sorted.length === 1 ? `at ${this._t(sorted[0])}` : `between ${this._t(sorted[0])} and ${this._t(sorted[sorted.length - 1])}`
     }
     const shift = (clock) => {
       const [h, m] = clock.split(':').map(Number)
@@ -710,7 +731,7 @@ class RytonClientView extends HTMLElement {
       const at = (((h * 60 + m + by) % 1440) + 1440) % 1440
       return `${String(Math.floor(at / 60)).padStart(2, '0')}:${String(at % 60).padStart(2, '0')}`
     }
-    const now = e.mode === 'clock' ? (e.clock ? `at ${e.clock}` : '?') : span(clocks.map(shift))
+    const now = e.mode === 'clock' ? (e.clock ? `at ${this._t(e.clock)}` : '?') : span(clocks.map(shift))
     return { count: runs.length, old: span(clocks), now }
   }
 
@@ -770,7 +791,7 @@ class RytonClientView extends HTMLElement {
         this._date(d.date),
       ].join(' ').toLowerCase()
       for (const a of d.automations) {
-        const hay = `${a.name} ${d.day_name} ${dateWords} ${a.time.slice(11, 16)}`.toLowerCase()
+        const hay = `${a.name} ${d.day_name} ${dateWords} ${a.time.slice(11, 16)} ${this._t(a.time.slice(11, 16), true)}`.toLowerCase()
         const hits = words.filter((w) => hay.includes(w)).length
         if (hits === words.length) all.push([d, a])
         else if (hits > 0) some.push([d, a, hits])
@@ -779,7 +800,7 @@ class RytonClientView extends HTMLElement {
     some.sort((x, y) => y[2] - x[2])
     const row = ([d, a]) => `
       <button type="button" class="line" data-do="up-day" data-id="${esc(d.date)}">
-        <span><strong>${esc(a.time.slice(11, 16))} ${esc(a.name)}</strong><span class="muted"><br>${esc(this._date(d.date, true))} · ${esc(d.day_name)}</span></span>
+        <span><strong>${esc(this._t(a.time.slice(11, 16)))} ${esc(a.name)}</strong><span class="muted"><br>${esc(this._date(d.date, true))} · ${esc(d.day_name)}</span></span>
       </button>`
     const most = 60
     const part = (title, list) =>
@@ -808,7 +829,7 @@ class RytonClientView extends HTMLElement {
                 : ''
             return `
               <div class="auto${a.past ? ' past' : ''}${button ? ' editable' : ''}">
-                <span class="time">${esc(a.time.slice(11, 16))}</span>
+                <span class="time">${esc(this._t(a.time.slice(11, 16)))}</span>
                 <span class="auto-name">${esc(a.name)}${a.part_of ? ' <span class="tag">this room only</span>' : ''}</span>
                 ${button}
                 <div class="lines">
@@ -834,14 +855,14 @@ class RytonClientView extends HTMLElement {
               <span class="day-title">
                 <h2>${esc(this._date(day.date, true))}</h2>
                 <span class="tag">${esc(day.day_name)}</span>
-                ${day.shabbos_start ? `<span class="tag">Shabbos starts ${esc(day.shabbos_start.slice(11, 16))}</span>` : ''}
+                ${day.shabbos_start ? `<span class="tag">Shabbos starts ${esc(this._t(day.shabbos_start.slice(11, 16)))}</span>` : ''}
               </span>
               <span aria-hidden="true">${open ? '▴' : '▾'}</span>
             </button>`
                 : `<div class="day-title">
               <h2>${esc(this._date(day.date, true))}</h2>
               <span class="tag">${esc(day.day_name)}</span>
-              ${day.shabbos_start ? `<span class="tag">Shabbos starts ${esc(day.shabbos_start.slice(11, 16))}</span>` : ''}
+              ${day.shabbos_start ? `<span class="tag">Shabbos starts ${esc(this._t(day.shabbos_start.slice(11, 16)))}</span>` : ''}
             </div>`
             }
             ${open ? `${off}<div>${automations}</div>` : ''}
@@ -970,14 +991,14 @@ class RytonClientView extends HTMLElement {
     const { sh, clock } = w
     const facts = sh
       ? `<div class="facts">
-           ${sh.plag ? `<span>Plag this Friday</span><strong>${esc(clock(sh.plag))}</strong>` : ''}
-           <span>Candle lighting</span><strong>${esc(clock(sh.candle_lighting))}</strong>
-           <span>Shkia this Friday</span><strong>${esc(clock(sh.shkia))}</strong>
+           ${sh.plag ? `<span>Plag this Friday</span><strong>${esc(this._t(clock(sh.plag)))}</strong>` : ''}
+           <span>Candle lighting</span><strong>${esc(this._t(clock(sh.candle_lighting)))}</strong>
+           <span>Shkia this Friday</span><strong>${esc(this._t(clock(sh.shkia)))}</strong>
          </div>`
       : ''
     const by = w.mine.length > 0 ? 'You have set' : "By this house's settings,"
     const state = w.early
-      ? `<p>${by === 'You have set' ? 'You have set an <strong>early</strong> Shabbos this week' : "By this house's settings, Shabbos is <strong>early</strong> this week"}, starting at <strong>${esc(w.start || '?')}</strong>.</p>`
+      ? `<p>${by === 'You have set' ? 'You have set an <strong>early</strong> Shabbos this week' : "By this house's settings, Shabbos is <strong>early</strong> this week"}, starting at <strong>${esc(w.start ? this._t(w.start) : '?')}</strong>.</p>`
       : `<p>${by === 'You have set' ? 'You have set a <strong>late</strong> Shabbos this week' : "By this house's settings, Shabbos starts at <strong>candle lighting</strong> this week"}.</p>`
     const off = this._busy ? 'disabled' : ''
     const buttons = w.early
@@ -1003,9 +1024,9 @@ class RytonClientView extends HTMLElement {
       ${
         sh
           ? `<div class="facts">
-               <span>Plag this Friday</span><strong>${esc(clock(sh.plag) || '?')}</strong>
-               <span>Candle lighting</span><strong>${esc(clock(sh.candle_lighting) || '?')}</strong>
-               <span>Shkia this Friday</span><strong>${esc(clock(sh.shkia) || '?')}</strong>
+               <span>Plag this Friday</span><strong>${esc(this._t(clock(sh.plag)) || '?')}</strong>
+               <span>Candle lighting</span><strong>${esc(this._t(clock(sh.candle_lighting)) || '?')}</strong>
+               <span>Shkia this Friday</span><strong>${esc(this._t(clock(sh.shkia)) || '?')}</strong>
              </div>`
           : ''
       }
@@ -1029,7 +1050,7 @@ class RytonClientView extends HTMLElement {
       ? (this._data.meals || [])
           .filter((m) => m.meal === 'night' && !on.has(m.date))
           .map(
-            (m) => `<button class="btn ghost" data-do="night-tap" data-id="${esc(m.date)}" ${suggested && !this._busy ? '' : 'disabled'}>Night party ${esc(m.name)}${suggested ? `, until ${esc(suggested)}` : ''}</button>`,
+            (m) => `<button class="btn ghost" data-do="night-tap" data-id="${esc(m.date)}" ${suggested && !this._busy ? '' : 'disabled'}>Night party ${esc(m.name)}${suggested ? `, until ${esc(this._t(suggested))}` : ''}</button>`,
           )
           .join('')
       : ''
@@ -1055,7 +1076,7 @@ class RytonClientView extends HTMLElement {
           <label class="field">Night at<input type="time" data-quick="simchaAt" value="${esc(this._simchaAt())}" aria-label="The time Night runs in the night party rooms"></label>
           <button class="btn" data-do="simcha" ${q.simchaFrom && this._simchaAt() && !this._busy ? '' : 'disabled'}>Turn on</button>
         </div>
-        <p class="muted">The time has to be later than the house's Night and before the house's day starts over at ${esc(String(this._data.rollover || '04:00').slice(0, 5))}. On a night when it is not, Night runs as usual.</p>`
+        <p class="muted">The time has to be later than the house's Night and before the house's day starts over at ${esc(this._t(String(this._data.rollover || '04:00').slice(0, 5)))}. On a night when it is not, Night runs as usual.</p>`
             : ''
         }
       </section>`
@@ -1072,6 +1093,15 @@ class RytonClientView extends HTMLElement {
       ['q-meal', 'Away for a meal', this._mealCard()],
       ['q-night', 'Night party', this._nightPartyCard()],
       ['q-day', 'Day party', this._partyCard()],
+      ['q-clock', 'Clock', `<section class="card">
+        <h2>Clock</h2>
+        <p class="muted">How times are shown on these pages. The house itself keeps time on a 24-hour clock either way.</p>
+        <div class="row">
+          <label class="check"><input type="radio" name="clock" data-clock="12" ${this._use24() ? '' : 'checked'}> 12-hour (4:30 PM)</label>
+          <label class="check"><input type="radio" name="clock" data-clock="24" ${this._use24() ? 'checked' : ''}> 24-hour (16:30)</label>
+        </div>
+        <p class="muted">This is kept on this device only.</p>
+      </section>`],
     ]
     return this._withNav('Settings', sections)
   }
@@ -1092,7 +1122,7 @@ class RytonClientView extends HTMLElement {
   }
 
   _moment(iso) {
-    return `${this._date(iso.slice(0, 10), true)} at ${iso.slice(11, 16)}`
+    return `${this._date(iso.slice(0, 10), true)} at ${this._t(iso.slice(11, 16))}`
   }
 
   /** Away mode: how it stands, and a tap to turn it on until Motzei or until a date. */
@@ -1441,7 +1471,7 @@ class RytonClientView extends HTMLElement {
         .join('')
       body = `
         <fieldset>
-          <label class="check"><input type="radio" name="edit-time" data-edit="own" value="no" ${d.own ? '' : 'checked'}> At the usual time, ${esc(d.usual)}</label>
+          <label class="check"><input type="radio" name="edit-time" data-edit="own" value="no" ${d.own ? '' : 'checked'}> At the usual time, ${esc(this._t(d.usual))}</label>
           <label class="check"><input type="radio" name="edit-time" data-edit="own" value="yes" ${d.own ? 'checked' : ''}> At a time of its own, for this room only</label>
           ${d.own ? `<div class="indent"><input type="time" data-edit="at" value="${esc(d.at)}" aria-label="This room's time"></div>` : ''}
         </fieldset>
@@ -1606,7 +1636,7 @@ class RytonClientView extends HTMLElement {
         const at = this._party[m.date] || on[m.date] || this._data.day_party_time || ''
         return `
           <div class="item">
-            <div><strong>${esc(`${m.name}, ${this._date(m.date, true)}`)}</strong>${on[m.date] ? `<div class="state on">Day party until ${esc(on[m.date])}</div>` : ''}</div>
+            <div><strong>${esc(`${m.name}, ${this._date(m.date, true)}`)}</strong>${on[m.date] ? `<div class="state on">Day party until ${esc(this._t(on[m.date]))}</div>` : ''}</div>
             <div class="row bottom">
               <label class="field">Until<input type="time" data-party="${esc(m.date)}" value="${esc(at)}" aria-label="The time the day party ends"></label>
               <button class="btn" data-do="day-party" data-id="${esc(m.date)}" ${at && at !== on[m.date] && !this._busy ? '' : 'disabled'}>${on[m.date] ? 'Change the time' : 'Turn on'}</button>
@@ -1641,7 +1671,7 @@ class RytonClientView extends HTMLElement {
             : `${this._date(change.from, true)} to ${this._date(change.until, true)}`
         return `
           <div class="item">
-            <div><strong>${esc(dates)}</strong><div class="state on">Night party until ${esc(now)}</div></div>
+            <div><strong>${esc(dates)}</strong><div class="state on">Night party until ${esc(this._t(now))}</div></div>
             <div class="row bottom">
               <label class="field">Until<input type="time" data-night="${esc(change.id)}" value="${esc(at)}" aria-label="The time the night party ends"></label>
               <button class="btn" data-do="night-party-time" data-id="${esc(change.id)}" ${at && at !== now && !this._busy ? '' : 'disabled'}>Change the time</button>
@@ -1701,8 +1731,8 @@ class RytonClientView extends HTMLElement {
     const { night, own } = this._nightTonight(room.id)
     const from = own || night
     const tonight = own
-      ? `Tonight this room's Night is set for ${own} (the house's is at ${night})`
-      : `Tonight the house's Night is at ${night}`
+      ? `Tonight this room's Night is set for ${this._t(own)} (the house's is at ${this._t(night)})`
+      : `Tonight the house's Night is at ${this._t(night)}`
     const whose = own ? "this room's usual Night" : "the house's Night"
     const rollover = String(this._data.rollover || '04:00').slice(0, 5)
     const apart = Number(d.hours) * 60 + Number(d.minutes)
@@ -1718,8 +1748,8 @@ class RytonClientView extends HTMLElement {
       const room_left = (((mins(rollover) - mins(from)) % 1440) + 1440) % 1440
       computed =
         adult && apart >= room_left
-          ? `${tonight}, and this would be at ${clock}, which is not before the house's day starts over at ${rollover}. On such a night the room keeps its usual time.`
-          : `${tonight}, so with this it is at <strong>${clock}</strong>.`
+          ? `${tonight}, and this would be at ${this._t(clock)}, which is not before the house's day starts over at ${this._t(rollover)}. On such a night the room keeps its usual time.`
+          : `${tonight}, so with this it is at <strong>${this._t(clock)}</strong>.`
     } else if (night) {
       computed = `${tonight}.`
     }
@@ -1748,7 +1778,7 @@ class RytonClientView extends HTMLElement {
             <input type="time" data-child="at" data-id="${esc(room.id)}" value="${esc(d.at)}" aria-label="Clock time of this room's Night" ${d.mode === 'clock' ? '' : 'disabled'}>
             <p class="muted">A clock time does not change from night to night. It is the same on Shabbos and Yom Tov, whatever time the house's Night is then. ${
               adult
-                ? `It must be later than the house's Night and before the house's day starts over at ${rollover}; on a night when it is not, the room runs with the house.`
+                ? `It must be later than the house's Night and before the house's day starts over at ${this._t(rollover)}; on a night when it is not, the room runs with the house.`
                 : "It must be earlier than the house's Night; on a night when it is not, the room runs with the house."
             }</p>
           </div>
@@ -1781,7 +1811,7 @@ class RytonClientView extends HTMLElement {
           <button class="line" data-do="open-entity" data-id="${esc(e.entity_id)}">
             <span>
               <strong>${esc(e.name)}</strong>
-              <span class="muted"><br>${next ? `Next: ${esc(this._date(next.date))} ${esc(next.time.slice(11, 16))}, ${esc(next.text)}` : 'Nothing set in the coming week'}${suspended ? ` · ${suspended} suspended` : ''}</span>
+              <span class="muted"><br>${next ? `Next: ${esc(this._date(next.date))} ${esc(this._t(next.time.slice(11, 16)))}, ${esc(next.text)}` : 'Nothing set in the coming week'}${suspended ? ` · ${suspended} suspended` : ''}</span>
             </span>
             <span class="tag">${esc(now)}</span>
           </button>`
@@ -1864,7 +1894,7 @@ class RytonClientView extends HTMLElement {
       rows += `
         <div class="item${t.past ? ' auto past' : ''}" style="display:flex">
           <div>
-            <div><span class="time">${esc(t.time.slice(11, 16))}</span> <strong>${esc(t.name)}</strong></div>
+            <div><span class="time">${esc(this._t(t.time.slice(11, 16)))}</span> <strong>${esc(t.name)}</strong></div>
             <div class="${t.suspended ? 'state off' : 'muted'}">${t.suspended ? 'Suspended: left as it is' : `Set to ${esc(t.text)}`}</div>
           </div>
           ${action}
@@ -1957,7 +1987,7 @@ class RytonClientView extends HTMLElement {
           for (const change of w.mine) await this._service('remove_change', { id: change.id })
           await this._add({ kind: 'shabbos', week: 'early', start: { kind: 'clock', at } }, w.friday, w.friday)
           this._popup = null
-        }, `Early Shabbos is set for this week, at ${at}.`)
+        }, `Early Shabbos is set for this week, at ${this._t(at)}.`)
       }
       case 'late': {
         const w = this._week()
@@ -2054,7 +2084,7 @@ class RytonClientView extends HTMLElement {
         return this._render()
       case 'night-tap': {
         const at = String(this._data.simcha_time || '').slice(0, 5)
-        return this._do(() => this._add({ kind: 'simcha', at }, id, id), `Night party is on, until ${at}.`)
+        return this._do(() => this._add({ kind: 'simcha', at }, id, id), `Night party is on, until ${this._t(at)}.`)
       }
       case 'simcha': {
         const from = this._quick.simchaFrom
@@ -2158,6 +2188,14 @@ class RytonClientView extends HTMLElement {
     }
     if (el.dataset.away) {
       this._away[el.dataset.away] = el.value
+      return this._render()
+    }
+    if (el.dataset.clock) {
+      try {
+        window.localStorage.setItem('ryton-clock', el.dataset.clock)
+      } catch (error) {
+        // Without storage the choice lasts until the page is opened again.
+      }
       return this._render()
     }
     if (el.dataset.mealDate) {
