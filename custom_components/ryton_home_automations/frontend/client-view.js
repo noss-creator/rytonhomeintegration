@@ -744,16 +744,33 @@ class RytonClientView extends HTMLElement {
   }
 
   _quickTab() {
-    return `
-      <section class="card">
+    const sections = [
+      ['q-now', 'In place now', `<section class="card">
         <h2>In place now</h2>
         ${this._changeList(['shabbos', 'simcha', 'day_party'])}
-      </section>
-      ${this._shabbosCard()}
-      ${this._awayCard()}
-      ${this._mealCard()}
-      ${this._nightPartyCard()}
-      ${this._partyCard()}`
+      </section>`],
+      ['q-shabbos', 'This Shabbos', this._shabbosCard()],
+      ['q-away', 'Away/Vacation Mode', this._awayCard()],
+      ['q-meal', 'Away for a meal', this._mealCard()],
+      ['q-night', 'Night party', this._nightPartyCard()],
+      ['q-day', 'Day party', this._partyCard()],
+    ]
+    return this._withNav('Quick settings', sections)
+  }
+
+  /** A page of sections with a navigation of their headings, as on a room's page. */
+  _withNav(title, sections, extra = '') {
+    return `
+      ${extra}
+      <h1 class="page-title">${esc(title)}</h1>
+      <div class="room-page">
+        <nav class="room-nav" aria-label="Sections of this page">
+          ${sections.map(([id, name]) => `<button type="button" data-do="jump" data-id="${id}">${esc(name)}</button>`).join('')}
+        </nav>
+        <div class="room-sections">
+          ${sections.map(([id, , html]) => `<div id="${id}">${html}</div>`).join('')}
+        </div>
+      </div>`
   }
 
   _moment(iso) {
