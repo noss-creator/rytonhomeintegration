@@ -111,6 +111,11 @@ class RytonClientView extends HTMLElement {
     this._at = { room: '', entity: '' } // where the Rooms tab is: the house, a room, or an entity
     this._child = {} // what is being filled in for a room's own Night (child or adult), by room
     this._timer = null
+    // A tap closes a pop-up only when it both starts and ends outside it.
+    this._pressedOutside = false
+    this.shadowRoot.addEventListener('pointerdown', (event) => {
+      this._pressedOutside = Boolean(event.target.dataset && event.target.dataset.overlay)
+    })
     this.shadowRoot.addEventListener('click', (event) => this._click(event))
     this.shadowRoot.addEventListener('change', (event) => this._change(event))
     // Enter in a time, date or number field is the same as leaving the field.
@@ -1114,6 +1119,7 @@ class RytonClientView extends HTMLElement {
   _click(event) {
     // A tap outside a pop-up closes it.
     if (event.target.dataset && event.target.dataset.overlay) {
+      if (!this._pressedOutside) return
       this._popup = null
       return this._render()
     }
