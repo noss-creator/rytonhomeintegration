@@ -103,7 +103,7 @@ const STYLE = `
   .ent .muted { grid-column: 1 / -1; }
   .ent select { max-width: 220px; }
   .day-toggle { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-  .or { margin: 4px 0; text-align: center; font-weight: 800; }
+  .or { margin: 4px 0; text-align: left; font-weight: 800; }
   .until-part { display: grid; gap: 10px; }
   .page-title { margin: 0 4px; font-size: 1.5rem; }
   .room-page { display: grid; gap: 16px; }
