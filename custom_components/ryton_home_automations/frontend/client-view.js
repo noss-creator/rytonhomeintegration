@@ -1265,7 +1265,7 @@ class RytonClientView extends HTMLElement {
     const off = this._busy ? 'disabled' : ''
     return `
       <section class="card">
-        <h2>This room's own Night</h2>
+        <h2>Update night mode</h2>
         <label class="check"><input type="checkbox" data-child="kind" data-id="${esc(room.id)}" value="child" ${d.kind === 'child' ? 'checked' : ''} ${off}> Child night mode: this room has its Night earlier than the house</label>
         <label class="check"><input type="checkbox" data-child="kind" data-id="${esc(room.id)}" value="adult" ${adult ? 'checked' : ''} ${off}> Adult night mode: this room has its Night later than the house</label>
         <fieldset ${d.kind ? '' : 'disabled'}>
