@@ -79,6 +79,16 @@ const STYLE = `
   .popup { width: min(520px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; background: var(--card-background-color, #fff); border-radius: 14px; padding: 18px; display: grid; gap: 14px; box-shadow: 0 10px 40px rgb(0 0 0 / 0.3); }
   .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 0.95rem; }
   .facts strong { font-variant-numeric: tabular-nums; }
+  .month { display: grid; gap: 8px; }
+  .month-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 700; }
+  .month-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; }
+  .month-grid .dow { font-size: 0.78rem; font-weight: 700; color: var(--secondary-text-color, #4a5563); padding: 4px 0; }
+  .month-grid button { font: inherit; padding: 8px 0; border: 1px solid transparent; border-radius: 8px; background: var(--secondary-background-color, #f3f4f6); color: inherit; cursor: pointer; }
+  .month-grid button:hover:not(:disabled) { border-color: var(--primary-color, #2d5be3); }
+  .month-grid button:disabled { opacity: 0.35; cursor: default; }
+  .month-grid button.today { font-weight: 800; }
+  .month-grid button.chosen { background: var(--primary-color, #2d5be3); color: var(--text-primary-color, #fff); }
+  .month-grid button.within { background: color-mix(in srgb, var(--primary-color, #2d5be3) 18%, transparent); }
   .floor-name { font-size: 0.8rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--secondary-text-color, #4a5563); }
 `
 
@@ -642,7 +652,7 @@ class RytonClientView extends HTMLElement {
     const until =
       a.end === 'motzei'
         ? `<p>Until <strong>${esc(data.motzei.name || 'Motzei Shabbos')}</strong>, ${esc(this._moment(data.motzei.ends_at))}. It ends an hour after havdalah.</p>`
-        : `<label class="field">Last date away<input type="date" data-away="date" min="${esc(data.today)}" value="${esc(a.date)}"></label>`
+        : this._monthPicker()
     const canStart =
       !this._busy && (a.end === 'motzei' ? Boolean(data.motzei) : Boolean(a.date)) && (a.run !== 'rooms' || ticked.length > 0)
     return `
@@ -660,6 +670,43 @@ class RytonClientView extends HTMLElement {
       <div class="row">
         <button class="btn" data-do="start-away" ${canStart ? '' : 'disabled'}>Turn away mode on</button>
         <button class="btn ghost" data-do="popup-close">Cancel</button>
+      </div>`
+  }
+
+  /** A month to tap the last date away on. Dates before today cannot be chosen. */
+  _monthPicker() {
+    const a = this._away
+    const today = this._data.today
+    const shown = a.month || (a.date || today).slice(0, 7)
+    const [year, month] = shown.split('-').map(Number)
+    const first = `${shown}-01`
+    const days = new Date(year, month, 0).getDate()
+    const lead = weekdayOf(first)
+    const name = new Date(`${first}T12:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+    const step = (by) => {
+      const d = new Date(year, month - 1 + by, 1)
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    }
+    const cells = []
+    for (let i = 0; i < lead; i += 1) cells.push('<span></span>')
+    for (let n = 1; n <= days; n += 1) {
+      const iso = `${shown}-${String(n).padStart(2, '0')}`
+      const cls = [iso === today ? 'today' : '', iso === a.date ? 'chosen' : '', a.date && today <= iso && iso < a.date ? 'within' : '']
+        .filter(Boolean)
+        .join(' ')
+      cells.push(`<button type="button" class="${cls}" data-do="away-day" data-id="${iso}" ${iso < today ? 'disabled' : ''} aria-label="${esc(this._date(iso, true))}">${n}</button>`)
+    }
+    const dows = ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d) => `<span class="dow">${d}</span>`).join('')
+    return `
+      <div class="month">
+        <span class="muted">Tap the last date away. Away mode ends at the end of that date.</span>
+        <div class="month-head">
+          <button type="button" class="btn ghost" data-do="away-month" data-id="${step(-1)}" ${shown <= today.slice(0, 7) ? 'disabled' : ''} aria-label="Month before">‹</button>
+          <span>${esc(name)}</span>
+          <button type="button" class="btn ghost" data-do="away-month" data-id="${step(1)}" aria-label="Month after">›</button>
+        </div>
+        <div class="month-grid">${dows}${cells.join('')}</div>
+        <p>${a.date ? `Last date away: <strong>${esc(this._date(a.date, true))}</strong>` : '<span class="muted">No date chosen yet.</span>'}</p>
       </div>`
   }
 
@@ -807,7 +854,7 @@ class RytonClientView extends HTMLElement {
         return `
           <div class="item">
             <div><strong>${esc(`${m.name}, ${this._date(m.date, true)}`)}</strong>${on[m.date] ? `<div class="state on">Day party until ${esc(on[m.date])}</div>` : ''}</div>
-            <div class="row">
+            <div class="row bottom">
               <label class="field">Until<input type="time" data-party="${esc(m.date)}" value="${esc(at)}" aria-label="The time the day party ends"></label>
               <button class="btn" data-do="day-party" data-id="${esc(m.date)}" ${at && at !== on[m.date] && !this._busy ? '' : 'disabled'}>${on[m.date] ? 'Change the time' : 'Turn on'}</button>
             </div>
@@ -842,7 +889,7 @@ class RytonClientView extends HTMLElement {
         return `
           <div class="item">
             <div><strong>${esc(dates)}</strong><div class="state on">Night party until ${esc(now)}</div></div>
-            <div class="row">
+            <div class="row bottom">
               <label class="field">Until<input type="time" data-night="${esc(change.id)}" value="${esc(at)}" aria-label="The time the night party ends"></label>
               <button class="btn" data-do="night-party-time" data-id="${esc(change.id)}" ${at && at !== now && !this._busy ? '' : 'disabled'}>Change the time</button>
             </div>
@@ -1142,6 +1189,12 @@ class RytonClientView extends HTMLElement {
           if (w.sh && w.sh.early) await this._add({ kind: 'shabbos', week: 'late' }, w.friday, w.friday)
         }, 'Late Shabbos is set for this week.')
       }
+      case 'away-day':
+        this._away.date = id
+        return this._render()
+      case 'away-month':
+        this._away.month = id
+        return this._render()
       case 'away-open':
         this._away = { run: 'off', rooms: [], end: target.dataset.to, date: '' }
         this._popup = { kind: 'away' }
