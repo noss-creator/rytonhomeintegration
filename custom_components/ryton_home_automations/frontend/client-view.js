@@ -312,10 +312,10 @@ class RytonClientView extends HTMLElement {
 
   _render() {
     const tabs = [
-      ['upcoming', 'Upcoming'],
-      ['changes', 'Time changes'],
       ['quick', 'Quick settings'],
       ['rooms', 'Rooms'],
+      ['changes', 'Time changes'],
+      ['upcoming', 'Upcoming'],
     ]
     let body = '<div class="card"><p class="muted">Loading…</p></div>'
     if (this._data && !this._data.ready) {
