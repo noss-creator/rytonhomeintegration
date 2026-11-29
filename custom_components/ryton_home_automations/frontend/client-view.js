@@ -1342,16 +1342,16 @@ class RytonClientView extends HTMLElement {
         })}
       </section>
       ${this._childCard(room)}
-      <section class="card">
-        <h2>In this room</h2>
-        <p class="muted">Tap one to see when it is changed in the coming week.</p>
-        <div class="list">${lines || '<p class="muted">This room has nothing that is scheduled.</p>'}</div>
-      </section>
       <div class="section-head">
         <h2>This room's schedule</h2>
         <p class="muted">What the automations do in this room in the coming week, with temporary changes included. Edit a line to change it for that date only.</p>
       </div>
-      ${this._dayCards(room.id, false, true).trim() || '<div class="card"><p class="muted">Nothing is set in this room in the coming week.</p></div>'}`
+      ${this._dayCards(room.id, false, true).trim() || '<div class="card"><p class="muted">Nothing is set in this room in the coming week.</p></div>'}
+      <section class="card">
+        <h2>This room's entities</h2>
+        <p class="muted">Tap one to see when it is changed in the coming week.</p>
+        <div class="list">${lines || '<p class="muted">This room has nothing that is scheduled.</p>'}</div>
+      </section>`
   }
 
   /** One entity: each time it is changed in the coming week, to suspend or bring back. */
