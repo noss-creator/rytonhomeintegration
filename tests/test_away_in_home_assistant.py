@@ -176,6 +176,7 @@ async def test_the_view_says_what_away_mode_is_running(house):
     assert data["presets"] == [{"id": "summer", "name": "Summer"}]
     assert data["motzei"]["last"] == SHABBOS.isoformat()
     assert data["motzei"]["ends_at"] == local(SHABBOS, "20:12").isoformat(timespec="minutes")
+    assert data["motzei"]["name"] == "Motzei Shabbos"
 
     change = await _away(house, "summer", TOMORROW.isoformat())
     data = await async_view_data(house.hass, 1)

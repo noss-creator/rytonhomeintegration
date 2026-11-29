@@ -162,6 +162,7 @@ async def test_the_view_says_whether_this_friday_is_early_by_the_houses_settings
     assert data["shabbos"] == {
         "date": friday.isoformat(),
         "shkia": _minutes(local(friday, "18:00")),
+        "plag": _minutes(local(friday, "16:45")),
         "candle_lighting": _minutes(local(friday, "17:42")),
         "start": _minutes(local(friday, "17:42")),
         "early": False,
