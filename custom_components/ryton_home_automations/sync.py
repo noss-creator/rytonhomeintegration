@@ -31,16 +31,19 @@ from homeassistant.util import dt as dt_util
 from .calendar_reader import async_read_calendar
 from .const import CONF_HOUSE_ID, CONF_HOUSE_KEY, DOMAIN, SYNC_MINUTES
 from .engine.calendar_snapshot import CalendarDataError
-from .engine.preview import LOOK_AHEAD_DAYS, LOOK_BACK_DAYS, build_preview
+from .engine.preview import LOOK_AHEAD_DAYS, LOOK_BACK_DAYS, build_preview, days_before
 from .engine.scenes import describe_state
 from .engine.sync_logic import accept_schedule, build_inventory, fingerprint
 from .engine.time_resolver import ScheduleError
+from .hebrew_dates import HdateHebrewDates, HdateUnavailableError
 from .scheduler import Scheduler
 from .website import WebsiteError, WebsiteRefused, async_call
 
 _LOGGER = logging.getLogger(__name__)
 
 PREVIEW_DAYS = 365
+# How many years are looked over for the days that can come before each day.
+DAYS_BEFORE_YEARS = 50
 COVER_SET_POSITION = 4  # the cover feature flag for setting a position
 
 
@@ -232,7 +235,7 @@ class Syncer:
         today = dt_util.now().astimezone(tz).date()
         # The "2" is the layout of the rows. Raising it makes every house send
         # its preview again after an update that changed what a row holds.
-        mark = f"2 {today.isoformat()} revision {schedule.get('revision')}"
+        mark = f"3 {today.isoformat()} revision {schedule.get('revision')}"
         if self._sent.get("preview") == mark:
             return
         try:
@@ -247,6 +250,15 @@ class Syncer:
         rows = await self.hass.async_add_executor_job(
             build_preview, schedule, calendar, tz, today, PREVIEW_DAYS
         )
+        # Which days can fall before each day, over many years, rides on the
+        # first row. Without it the form counts from the year alone.
+        if rows:
+            try:
+                rows[0]["days_before"] = await self.hass.async_add_executor_job(
+                    _days_before, schedule, today
+                )
+            except (HdateUnavailableError, ScheduleError) as err:
+                _LOGGER.debug("Sync: the days before each day were not worked out: %s", err)
         await self._async_send("preview", "automations_put_preview", mark, preview=rows)
 
     async def _async_send_report(self) -> None:
@@ -254,3 +266,8 @@ class Syncer:
         await self._async_send(
             "report", "automations_put_report", fingerprint(problems), report={"problems": problems}
         )
+
+
+def _days_before(schedule: Any, today: Any) -> dict[str, list[str]]:
+    """The days that can come before each day, from hdate's Hebrew dates."""
+    return days_before(schedule, HdateHebrewDates(), today, DAYS_BEFORE_YEARS)

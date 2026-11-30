@@ -86,3 +86,31 @@ def test_text_layout():
     assert "morning 07:00" in thursday
     assert "ERROR" in friday
     assert text.rstrip().endswith("* runs alongside the day's own schedule")
+
+
+def test_the_days_before_each_day_are_looked_over_many_years():
+    from engine.preview import days_before
+
+    from .hdate_source import HdateSource
+
+    before = days_before(make_schedule(), HdateSource(), date(2026, 11, 30), 30)
+    # In 5788 the first day of Rosh Hashana is on Shabbos; in most years it is not.
+    assert set(before["rosh_hashana_2"]) == {"rosh_hashana_1", "rosh_hashana_1__shabbos"}
+    assert before["rosh_hashana_2"][0] == "rosh_hashana_1"
+    assert before["rosh_hashana_2__friday"] == ["rosh_hashana_1"]
+    assert before["rosh_hashana_1"] == ["erev_rosh_hashana"]
+    assert set(before["pesach_2"]) == {"pesach_1", "pesach_1__shabbos"}
+    assert set(before["tisha_bav"]) >= {"erev_tisha_bav", "tisha_bav_deferred__shabbos"}
+    assert before["shabbos"][0] == "friday"
+
+
+def test_a_switched_off_combination_day_is_its_other_day_in_the_days_before():
+    from engine.preview import days_before
+
+    from .hdate_source import HdateSource
+
+    schedule = make_schedule()
+    schedule["days"]["rosh_hashana_1__shabbos"]["enabled"] = False
+    before = days_before(schedule, HdateSource(), date(2026, 11, 30), 30)
+    assert before["rosh_hashana_2"] == ["rosh_hashana_1"]
+    assert "rosh_hashana_1__shabbos" not in before

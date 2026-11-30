@@ -84,6 +84,41 @@ def build_preview(
     return rows
 
 
+def days_before(
+    schedule: Mapping[str, Any],
+    source: CalendarSource,
+    first: date,
+    years: int,
+) -> dict[str, list[str]]:
+    """For each of the schedule's days, the days that fall on the date before it.
+
+    Looked over ``years`` years from ``first``, so that every way the year can
+    fall is seen, not only the coming year's: the second day of Rosh Hashana
+    follows the first day in most years, and Shabbos Rosh Hashana in others.
+    The most frequent comes first. Only Hebrew dates are read; no zman.
+    The form shows this beside an entity left as is, and works none of it out.
+    """
+    check_schedule(schedule)
+    counts: dict[str, dict[str, int]] = {}
+    before: str | None = None
+    day = first - timedelta(days=1)
+    last = date(first.year + years, first.month, 1)
+    while day < last:
+        try:
+            day_id = resolve_schedule_day(schedule, day, source).day_id
+        except (CalendarDataError, UnresolvedDayError):
+            day_id = None
+        if day_id is not None and before is not None:
+            found = counts.setdefault(day_id, {})
+            found[before] = found.get(before, 0) + 1
+        before = day_id
+        day += timedelta(days=1)
+    return {
+        day_id: sorted(found, key=lambda other: (-found[other], other))
+        for day_id, found in sorted(counts.items())
+    }
+
+
 def format_preview(rows: list[dict[str, Any]]) -> str:
     """Lay the rows out as text, one date to a line."""
     lines = []
