@@ -276,6 +276,14 @@ async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> 
                 "id": automation.id,
                 "name": automation_title(automation.id, automation.name),
                 "time": automation.time.astimezone(tz).isoformat(timespec="minutes"),
+                # The time it had before a change of the client's moved it.
+                "usual": automation.usual.astimezone(tz).isoformat(timespec="minutes")
+                if automation.usual
+                else None,
+                # What it set, by room, before a change of the client's.
+                "usual_actions": own_actions(automation.usual_rooms, scenes)
+                if automation.usual_rooms is not None
+                else None,
                 "past": automation.time <= now,
                 "alongside": automation.alongside,
                 # The automation a room's own time belongs to, as "sunset".
@@ -305,7 +313,7 @@ async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> 
                 "day": day_list.day.day_id,
                 # A day added in the form carries its own name.
                 "day_name": (scheduler.schedule["days"].get(day_list.day.day_id) or {}).get("name")
-                or day_name(day_list.day.day_id),
+                or day_name(day_list.day.day_id, scheduler.schedule.get("settings")),
                 "shabbos_start": day_list.shabbos_start.astimezone(tz).isoformat(timespec="minutes")
                 if day_list.shabbos_start and day_list.date.weekday() == 4
                 else None,
@@ -400,12 +408,15 @@ async def async_year_data(hass: HomeAssistant) -> dict[str, Any]:
                 # The kind of day, for a time change on the same kind of day.
                 "day": day_list.day.day_id,
                 "day_name": (days.get(day_list.day.day_id) or {}).get("name")
-                or day_name(day_list.day.day_id),
+                or day_name(day_list.day.day_id, scheduler.schedule.get("settings")),
                 "automations": [
                     {
                         "id": automation.id,
                         "name": automation_title(automation.id, automation.name),
                         "time": automation.time.astimezone(tz).isoformat(timespec="minutes"),
+                        "usual": automation.usual.astimezone(tz).isoformat(timespec="minutes")
+                        if automation.usual
+                        else None,
                         "past": automation.time <= now,
                         "rooms": len(automation.rooms),
                     }

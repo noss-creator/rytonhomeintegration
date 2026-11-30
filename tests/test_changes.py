@@ -498,3 +498,19 @@ def test_a_change_is_dropped_the_day_after_its_last_date():
     assert still_wanted([ends_tuesday], TUESDAY) == [ends_tuesday]
     assert still_wanted([ends_tuesday], TUESDAY + timedelta(days=1)) == []
     assert still_wanted([ends_tuesday, None, {"until": "?"}], TUESDAY) == [ends_tuesday]
+
+
+# --- what a change replaced ------------------------------------------------
+
+
+def test_a_moved_automation_keeps_the_time_it_had():
+    moved = change("time", automation="night", time={"kind": "clock", "at": "22:15"})
+    got = build(make_schedule(), TUESDAY, changes=[moved])
+    by_id = {automation.id: automation for automation in got.automations}
+    assert by_id["night"].usual == at(TUESDAY, "23:00")
+    assert by_id["morning"].usual is None
+
+
+def test_with_no_changes_nothing_has_a_usual_time_or_rooms():
+    got = build(make_schedule(), TUESDAY)
+    assert all(a.usual is None and a.usual_rooms is None for a in got.automations)

@@ -78,6 +78,10 @@ class ScheduledAutomation:
     merged: bool = False
     # The away preset it belongs to, where it is not the regular schedule's.
     preset: str | None = None
+    # Where a change of the client's moved its time: the time it had.
+    usual: datetime | None = None
+    # Where a change of the client's changed its rooms: the rooms it had.
+    usual_rooms: Mapping[str, Any] | None = None
 
     @property
     def key(self) -> str:
@@ -680,7 +684,10 @@ def _base_list(
         if not runs(automation.get("time")):
             continue
         allow = day_allows or bool(automation.get("allow_past_rollover"))
-        when = changed_time(automation_id, fix(automation.get("time"), allow), allow)
+        scheduled = fix(automation.get("time"), allow)
+        when = changed_time(automation_id, scheduled, allow)
+        rooms_scheduled = out_for_meal(automation)
+        rooms_now = changed_rooms(automation_id, rooms_scheduled)
 
         if automation_id == NIGHT:
             night_usual = when
@@ -733,7 +740,9 @@ def _base_list(
                 automation.get("name", automation_id),
                 when,
                 automation.get("fade_seconds", 0),
-                changed_rooms(automation_id, out_for_meal(automation)),
+                rooms_now,
+                usual=scheduled if scheduled != when else None,
+                usual_rooms=rooms_scheduled if rooms_now != rooms_scheduled else None,
             )
         )
 
@@ -749,14 +758,20 @@ def _base_list(
         if not runs(spec):
             continue
         allow = bool(automation.get("allow_past_rollover"))
+        scheduled = fix(spec, allow)
+        when = changed_time(applies.id, scheduled, allow)
+        rooms_scheduled = out_for_meal(automation)
+        rooms_now = changed_rooms(applies.id, rooms_scheduled)
         automations.append(
             ScheduledAutomation(
                 applies.id,
                 automation.get("name", applies.id),
-                changed_time(applies.id, fix(spec, allow), allow),
+                when,
                 automation.get("fade_seconds", 0),
-                changed_rooms(applies.id, out_for_meal(automation)),
+                rooms_now,
                 alongside=True,
+                usual=scheduled if scheduled != when else None,
+                usual_rooms=rooms_scheduled if rooms_now != rooms_scheduled else None,
             )
         )
 

@@ -120,8 +120,14 @@ _DAY_ENDINGS = (
 _DAY_NUMBERS = (("_1", ", first day"), ("_2", ", second day"))
 
 
-def day_name(day_id: str) -> str:
-    """A day's identifier in words, as "Succos, first day on Shabbos"."""
+def day_name(day_id: str, settings: Mapping[str, Any] | None = None) -> str:
+    """A day's identifier in words, as "Succos, first day on Shabbos".
+
+    With the house's ``settings``: where Purim is on 14 Adar, the day before
+    it is called Taanis Esther.
+    """
+    if day_id == "erev_purim" and settings is not None and settings.get("purim") != "shushan":
+        return "Taanis Esther"
     ending = ""
     for suffix, words in _DAY_ENDINGS:
         if day_id.endswith(suffix):

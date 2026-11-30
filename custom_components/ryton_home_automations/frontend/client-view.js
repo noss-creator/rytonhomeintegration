@@ -406,7 +406,73 @@ class RytonClientView extends HTMLElement {
     const dates =
       change.from === change.until ? this._date(change.from) : `${this._date(change.from)} to ${this._date(change.until)}`
     const days = change.days === 'all' ? '' : `, only on ${change.days.map((d) => this._dayName(d)).join(', ')}`
-    return { what, when: `${dates}${days}` }
+    return { what, when: `${dates}${days}`, details: this._changeDetails(change) }
+  }
+
+  /**
+   * More about a change in place: the rooms it is for, the days its
+   * automation runs on in those dates, and what it was changed from. All of
+   * it is read off what the house sent; a line the house did not send the
+   * facts for is left out.
+   */
+  _changeDetails(change) {
+    const lines = []
+    const week = this._data.days || []
+    const year = (this._year && this._year.days) || week
+    const inDates = (d) =>
+      d.date >= change.from && d.date <= change.until && (change.days === 'all' || change.days.includes(d.day))
+    const span = (list) => {
+      const sorted = [...new Set(list)].sort()
+      if (sorted.length === 0) return ''
+      return sorted.length === 1 ? this._t(sorted[0]) : `between ${this._t(sorted[0])} and ${this._t(sorted[sorted.length - 1])}`
+    }
+    const rooms = (ids) => ids.map((id) => this._roomName(id)).join(', ')
+    if (change.kind === 'time') {
+      const rows = year.filter(inDates)
+      const runs = rows
+        .map((d) => ({ d, a: (d.automations || []).find((a) => a.id === change.automation) }))
+        .filter((x) => x.a)
+      if (change.days === 'all') {
+        const names = [...new Set(runs.map((x) => x.d.day_name).filter(Boolean))]
+        if (names.length > 0) lines.push(`On: ${names.join(', ')}`)
+      }
+      const moved = runs.filter((x) => x.a.usual)
+      if (moved.length > 0) {
+        lines.push(`Changed from ${span(moved.map((x) => x.a.usual.slice(11, 16)))} to ${span(moved.map((x) => x.a.time.slice(11, 16)))}`)
+      }
+      if (runs.length > 0) lines.push(`Runs ${runs.length} ${runs.length === 1 ? 'time' : 'times'} in these dates`)
+    } else if (change.kind === 'room') {
+      lines.push(`Room: ${this._roomName(change.room)}`)
+      const row = week.find((d) => d.date === change.from)
+      const base = row && (row.automations || []).find((a) => a.id === change.automation)
+      if (row && row.day_name) lines.push(`On: ${row.day_name}`)
+      if (base) {
+        const had = (base.usual_actions || base.actions || {})[change.room] || {}
+        const ids = change.suspend ? Object.keys(had) : Object.keys(change.entities || {})
+        const was = ids.map((id) => `${this._entityName(id)} ${had[id] ? this._action(had[id]) : 'left as is'}`)
+        if (was.length > 0) lines.push(`Changed from: ${was.join(', ')}`)
+        if (change.at) lines.push(`Usual time: ${this._t(base.time.slice(11, 16))}`)
+      }
+    } else if (change.kind === 'shabbos') {
+      const s = this._data.shabbos
+      if (s && s.date >= change.from && s.date <= change.until) {
+        if (change.week === 'late' && s.start) lines.push(`Changed from: Shabbos starting at ${this._t(s.start.slice(11, 16))}`)
+        else if (change.week !== 'late' && s.candle_lighting) lines.push(`Changed from: candle lighting, ${this._t(s.candle_lighting.slice(11, 16))}`)
+      }
+    } else if (change.kind === 'day_party') {
+      const ids = this._data.day_party_rooms || []
+      if (ids.length > 0) lines.push(`Rooms: ${rooms(ids)}`)
+      const row = week.find((d) => d.date === change.from)
+      const after = row && (row.automations || []).find((a) => a.id === 'after_day_seuda')
+      if (row && row.day_name) lines.push(`On: ${row.day_name}`)
+      if (after) lines.push(`Changed from: After day seuda at ${this._t(after.time.slice(11, 16))}`)
+    } else if (change.kind === 'simcha') {
+      const ids = this._data.simcha_rooms || []
+      if (ids.length > 0) lines.push(`Rooms: ${rooms(ids)}`)
+      const nights = week.filter((d) => d.date >= change.from && d.date <= change.until && d.night_usual)
+      if (nights.length > 0) lines.push(`Changed from: Night at ${span(nights.map((d) => d.night_usual.slice(11, 16)))}`)
+    }
+    return lines
   }
 
   // --- drawing -------------------------------------------------------------
@@ -772,12 +838,12 @@ class RytonClientView extends HTMLElement {
         value: e.end,
         value_field: ['edit', 'end'],
         min: addDays(e.date, 1),
-        label: 'End date (not changed)',
+        label: 'End date',
       })}
       <fieldset>
         <label class="check"><input type="radio" name="time-mode" data-edit="mode" value="clock" ${e.mode === 'clock' ? 'checked' : ''}> At a clock time</label>
         ${e.mode === 'clock' ? `<div class="indent"><input type="time" data-edit="clock" value="${esc(e.clock)}" aria-label="The new time"></div>` : ''}
-        <label class="check"><input type="radio" name="time-mode" data-edit="mode" value="shift" ${e.mode === 'shift' ? 'checked' : ''}> Earlier or later than usual</label>
+        <label class="check"><input type="radio" name="time-mode" data-edit="mode" value="shift" ${e.mode === 'shift' ? 'checked' : ''}> Earlier or later than ${esc(e.name)} (${e.usual ? esc(this._t(e.usual)) : '--:--'})</label>
         ${
           e.mode === 'shift'
             ? `<div class="indent row">
@@ -901,7 +967,7 @@ class RytonClientView extends HTMLElement {
         const words = this._describe(change)
         return `
           <div class="item">
-            <div><div><strong>${esc(words.what)}</strong></div><div class="muted">${esc(words.when)}</div></div>
+            <div><div><strong>${esc(words.what)}</strong></div><div class="muted">${esc(words.when)}</div>${(words.details || []).map((line) => `<div class="muted">${esc(line)}</div>`).join('')}</div>
             <button class="btn danger" data-do="remove" data-id="${esc(change.id)}" ${this._busy ? 'disabled' : ''}>Remove</button>
           </div>`
       })

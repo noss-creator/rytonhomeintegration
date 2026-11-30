@@ -106,3 +106,12 @@ def test_a_room_whose_scheduling_is_off_sets_nothing():
 
     rooms = {"hall": {"entities": {"switch.fan": {"state": "off"}}}}
     assert describe_by_entity(rooms, SCENES, {}, rooms_off=["hall"]) == []
+
+
+def test_the_day_before_purim_on_14_adar_is_taanis_esther():
+    from engine.describe import day_name
+
+    assert day_name("erev_purim") == "Erev purim"
+    assert day_name("erev_purim", {"purim": "regular"}) == "Taanis Esther"
+    assert day_name("erev_purim", {"purim": "shushan"}) == "Erev purim"
+    assert day_name("erev_purim__shabbos", {"purim": "regular"}) == "Erev purim on Shabbos"
