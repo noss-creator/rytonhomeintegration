@@ -164,17 +164,53 @@ def test_a_room_fades_by_its_own_fade():
     assert data_sent(rooms) == {"light.spots": {"transition": 20}, "light.porch": {}}
 
 
-def test_a_rooms_own_fade_comes_before_the_automations():
+def test_an_automations_fade_overrides_every_rooms_fade():
     rooms = {
         "kitchen": {"entities": {"light.spots": ON}, "fade_seconds": 20},
         "porch": {"entities": {"light.porch": OFF}},
         "hall": {"entities": {"light.hall": ON}, "fade_seconds": 0},
     }
     assert data_sent(rooms, fade_seconds=5) == {
-        "light.spots": {"transition": 20},
+        "light.spots": {"transition": 5},
         "light.porch": {"transition": 5},
-        "light.hall": {},
+        "light.hall": {"transition": 5},
     }
+
+
+def test_an_automation_with_no_fade_leaves_each_rooms_fade_alone():
+    rooms = {
+        "kitchen": {"entities": {"light.spots": ON}, "fade_seconds": 20},
+        "porch": {"entities": {"light.porch": OFF}},
+        "hall": {"entities": {"light.hall": ON}, "fade_seconds": 0},
+    }
+    for none in ({}, {"fade_seconds": 0}):
+        assert data_sent(rooms, **none) == {
+            "light.spots": {"transition": 20},
+            "light.porch": {},
+            "light.hall": {},
+        }
+
+
+def test_an_automations_fade_overrides_a_scenes_saved_fade():
+    scenes = schedule_scenes(with_scenes(scene(fade_seconds=12)))
+    expanded = expand_scenes({"kitchen": {"scene": "scene.ryton_kitchen_supper"}}, scenes)
+    assert data_sent(expanded, fade_seconds=40) == {
+        "light.spots": {"transition": 40},
+        "switch.hot_plate": {},
+    }
+    # With no fade of the automation's, the scene keeps its own.
+    assert data_sent(expanded, fade_seconds=0) == {
+        "light.spots": {"transition": 12},
+        "switch.hot_plate": {},
+    }
+
+
+def test_an_automations_fade_is_still_refused_a_room_fade_that_is_not_a_number():
+    with pytest.raises(ScheduleError, match="fade"):
+        plan_steps(
+            {"kitchen": {"entities": {"light.spots": ON}, "fade_seconds": "slow"}},
+            fade_seconds=5,
+        )
 
 
 def test_an_entitys_own_fade_comes_before_the_rooms():
@@ -201,9 +237,11 @@ def test_a_room_fade_that_is_not_a_number_is_refused(bad):
 def test_a_home_assistant_scene_fades_by_the_rooms_fade():
     rooms = {"kitchen": {"scene": "scene.kitchen_bright", "fade_seconds": 8}}
     assert data_sent(rooms) == {"scene.kitchen_bright": {"transition": 8}}
-    # The automation's fade alone does not reach a scene.
+    # The automation's fade overrides it, and reaches a scene with none.
+    assert data_sent(rooms, fade_seconds=5) == {"scene.kitchen_bright": {"transition": 5}}
     plain = {"kitchen": {"scene": "scene.kitchen_bright"}}
-    assert data_sent(plain, fade_seconds=5) == {"scene.kitchen_bright": {}}
+    assert data_sent(plain, fade_seconds=5) == {"scene.kitchen_bright": {"transition": 5}}
+    assert data_sent(plain) == {"scene.kitchen_bright": {}}
 
 
 def test_a_scene_keeps_the_fade_it_was_saved_with():

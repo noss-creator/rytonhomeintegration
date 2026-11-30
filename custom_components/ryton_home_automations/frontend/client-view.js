@@ -190,7 +190,7 @@ class RytonClientView extends HTMLElement {
     this._away = { run: 'off', rooms: [], end: 'motzei', date: '' }
     this._popup = null // a pop-up that is open: { kind: 'early', at } or { kind: 'away' }
     this._at = { room: '', entity: '' } // where the Rooms tab is: the house, a room, or an entity
-    this._child = {} // what is being filled in for a room's own Night (child or adult), by room
+    this._child = {} // what is being filled in for a room's own Night (earlier, later or a clock time), by room
     this._dayOpen = {} // on a room's page, the days opened or closed by hand, by date
     this._cal = {} // each calendar on the page: what it fills in, the month it shows, and whether a range is half chosen
     this._timer = null
@@ -705,9 +705,14 @@ class RytonClientView extends HTMLElement {
       clock: a.time ? a.time.slice(11, 16) : '',
       minutes: 30,
       direction: 'later',
-      until: date,
+      // The end date tapped. It does not get the change; ``until`` is the day before it.
+      end: '',
+      until: '',
+      step: 'edit',
+      error: '',
     }
-    this._cal['time-until'] = { month: date.slice(0, 7) }
+    // Open on the month of the first date that can be the end date.
+    this._cal['time-until'] = { month: addDays(date, 1).slice(0, 7) }
     this._popup = { kind: 'time' }
   }
 
@@ -716,7 +721,7 @@ class RytonClientView extends HTMLElement {
     const e = this._edit
     const year = (this._year && this._year.days) || []
     const runs = year
-      .filter((d) => d.date >= e.date && d.date <= e.until && d.day === e.day)
+      .filter((d) => e.until && d.date >= e.date && d.date <= e.until && d.day === e.day)
       .map((d) => (d.automations || []).find((a) => a.id === e.automation))
       .filter(Boolean)
     const clocks = runs.map((a) => a.time.slice(11, 16))
@@ -738,16 +743,36 @@ class RytonClientView extends HTMLElement {
   _timePopup() {
     const e = this._edit
     const sum = this._timeSummary()
-    const valid = e.mode === 'clock' ? Boolean(e.clock) : Number(e.minutes) >= 1
-    const days = e.until === e.date ? this._date(e.date, true) : `${this._date(e.date, true)} to ${this._date(e.until, true)}`
+    const kindOfDay = e.day_name || 'this kind of day'
+    if (e.step === 'confirm') {
+      const oneDay = e.until === e.date
+      return `
+        <h2>Confirm the change</h2>
+        <div class="confirm-box">
+          <p><strong>${esc(e.name)}</strong>, on ${esc(kindOfDay)} only.</p>
+          <p>${
+            oneDay
+              ? `On <strong>${esc(this._date(e.date, true))}</strong> only.`
+              : `From <strong>${esc(this._date(e.date, true))}</strong> up to, not including, <strong>${esc(this._date(e.end, true))}</strong>. The last date changed is ${esc(this._date(e.until, true))}.`
+          }</p>
+          <p>It runs <strong>${sum.count} ${sum.count === 1 ? 'time' : 'times'}</strong> in those days.</p>
+          <p>Old time: <strong>${esc(sum.old)}</strong>. New time: <strong>${esc(sum.now)}</strong>.</p>
+          <p>From ${esc(this._date(e.end, true))} it runs at its usual time again.</p>
+        </div>
+        <div class="row">
+          <button class="btn" data-do="time-confirm" ${this._busy ? 'disabled' : ''}>Confirm</button>
+          <button class="btn ghost" data-do="time-back" ${this._busy ? 'disabled' : ''}>Back</button>
+        </div>`
+    }
     return `
       <h2>Change the time: ${esc(e.name)}</h2>
-      <p class="muted">From ${esc(this._date(e.date, true))}, on ${esc(e.day_name || 'this kind of day')} only. Tap the last date it is changed on.</p>
+      <p class="muted">From ${esc(this._date(e.date, true))}, on ${esc(kindOfDay)} only.</p>
+      <p><strong>Choose the end date.</strong> The change runs from ${esc(this._date(e.date, true))} up to, not including, the end date: the end date itself is not changed. For this one day only, choose the next day, ${esc(this._date(addDays(e.date, 1), true))}.</p>
       ${this._calendar('time-until', {
-        value: e.until,
-        value_field: ['edit', 'until'],
-        min: e.date,
-        label: 'Until',
+        value: e.end,
+        value_field: ['edit', 'end'],
+        min: addDays(e.date, 1),
+        label: 'End date (not changed)',
       })}
       <fieldset>
         <label class="check"><input type="radio" name="time-mode" data-edit="mode" value="clock" ${e.mode === 'clock' ? 'checked' : ''}> At a clock time</label>
@@ -762,12 +787,9 @@ class RytonClientView extends HTMLElement {
             : ''
         }
       </fieldset>
-      <div class="confirm-box">
-        <p><strong>${esc(e.name)}</strong> runs <strong>${sum.count} ${sum.count === 1 ? 'time' : 'times'}</strong> on ${esc(e.day_name || 'this kind of day')} in ${esc(days)}.</p>
-        <p>Old time: <strong>${esc(sum.old)}</strong>. New time: <strong>${esc(sum.now)}</strong>.</p>
-      </div>
+      ${e.error ? `<p class="error" role="alert">${esc(e.error)}</p>` : ''}
       <div class="row">
-        <button class="btn" data-do="time-confirm" ${valid && sum.count > 0 && !this._busy ? '' : 'disabled'}>Confirm</button>
+        <button class="btn" data-do="time-save" ${this._busy ? 'disabled' : ''}>Save</button>
         <button class="btn ghost" data-do="popup-close">Cancel</button>
       </div>`
   }
@@ -1020,7 +1042,7 @@ class RytonClientView extends HTMLElement {
     const at = this._popup.at !== undefined ? this._popup.at : start
     return `
       <h2>Early Shabbos this week</h2>
-      <p>Enter the time Shabbos comes in this week. Whatever runs at candle lighting on a regular week runs at the time you enter instead.</p>
+      <p>Enter the time Shabbos comes in this week. All settings that run at candle lighting (Shabbos modes etc.) on a regular week run at the time you enter instead.</p>
       ${
         sh
           ? `<div class="facts">
@@ -1701,14 +1723,34 @@ class RytonClientView extends HTMLElement {
       const saved = (this._data.room_night || {})[roomId]
       const minutes = saved && saved.minutes ? saved.minutes : 60
       this._child[roomId] = {
-        kind: saved ? saved.mode || 'child' : '', // '', 'child' (earlier) or 'adult' (later)
-        mode: saved && saved.at ? 'clock' : 'from',
+        // '' (with the house), 'earlier', 'later' or 'clock'
+        choice: !saved ? '' : saved.at ? 'clock' : saved.mode === 'adult' ? 'later' : 'earlier',
         hours: Math.floor(minutes / 60),
         minutes: minutes % 60,
         at: saved && saved.at ? saved.at.slice(0, 5) : '',
       }
     }
     return this._child[roomId]
+  }
+
+  /**
+   * Whether what is filled in is kept by the house as its earlier kind
+   * ("child") or its later kind ("adult"). A clock time is later when it
+   * falls after the house's Night and before the house's day starts over.
+   */
+  _nightKind(roomId, d) {
+    if (d.choice === 'earlier') return 'child'
+    if (d.choice === 'later') return 'adult'
+    const { night } = this._nightTonight(roomId)
+    if (!night || !d.at) return 'child'
+    const mins = (clock) => {
+      const [h, m] = clock.split(':').map(Number)
+      return h * 60 + m
+    }
+    const rollover = String(this._data.rollover || '04:00').slice(0, 5)
+    const after = (((mins(d.at) - mins(night)) % 1440) + 1440) % 1440
+    const left = (((mins(rollover) - mins(night)) % 1440) + 1440) % 1440
+    return after > 0 && after < left ? 'adult' : 'child'
   }
 
   /**
@@ -1725,8 +1767,9 @@ class RytonClientView extends HTMLElement {
   _childCard(room) {
     const d = this._childDraft(room.id)
     const saved = (this._data.room_night || {})[room.id]
-    const adult = d.kind === 'adult'
-    const word = adult ? 'later' : 'earlier'
+    const kind = this._nightKind(room.id, d)
+    const adult = kind === 'adult'
+    const word = d.choice === 'later' ? 'later' : 'earlier'
     // Hours and minutes are counted from the room's own time, where the schedule gives it one.
     const { night, own } = this._nightTonight(room.id)
     const from = own || night
@@ -1740,11 +1783,12 @@ class RytonClientView extends HTMLElement {
       const [h, m] = clock.split(':').map(Number)
       return h * 60 + m
     }
+    const byAmount = d.choice === 'earlier' || d.choice === 'later'
     let computed = ''
-    if (night && apart > 0) {
+    if (night && byAmount && apart > 0) {
       const at = (((mins(from) + (adult ? apart : -apart)) % 1440) + 1440) % 1440
       const clock = `${String(Math.floor(at / 60)).padStart(2, '0')}:${String(at % 60).padStart(2, '0')}`
-      // How long after Night the house's day starts over; an adult's Night has to be before that.
+      // How long after Night the house's day starts over; a later Night has to be before that.
       const room_left = (((mins(rollover) - mins(from)) % 1440) + 1440) % 1440
       computed =
         adult && apart >= room_left
@@ -1753,45 +1797,61 @@ class RytonClientView extends HTMLElement {
     } else if (night) {
       computed = `${tonight}.`
     }
-    const valid = d.mode === 'from' ? apart >= 1 && apart <= 720 : Boolean(d.at)
+    const valid = byAmount ? apart >= 1 && apart <= 720 : d.choice === 'clock' ? Boolean(d.at) : false
     const same =
       saved &&
-      (saved.mode || 'child') === d.kind &&
-      (d.mode === 'from' ? saved.minutes === apart : saved.at && saved.at.slice(0, 5) === d.at)
+      (d.choice === 'clock'
+        ? Boolean(saved.at) && saved.at.slice(0, 5) === d.at
+        : byAmount && !saved.at && (saved.mode || 'child') === kind && saved.minutes === apart)
     const off = this._busy ? 'disabled' : ''
+    const option = (value, label) => `<option value="${value}" ${d.choice === value ? 'selected' : ''}>${label}</option>`
+    let detail = ''
+    if (byAmount) {
+      detail = `
+          <div class="row">
+            <input type="number" min="0" max="12" data-child="hours" data-id="${esc(room.id)}" value="${esc(d.hours)}" aria-label="Hours ${word}"> hours
+            <input type="number" min="0" max="59" data-child="minutes" data-id="${esc(room.id)}" value="${esc(d.minutes)}" aria-label="Minutes ${word}"> minutes ${word} than ${whose}
+          </div>
+          <p class="muted">${computed} It moves with ${whose}, so it can differ on Shabbos and Yom Tov.</p>`
+    } else if (d.choice === 'clock') {
+      detail = `
+          <input type="time" data-child="at" data-id="${esc(room.id)}" value="${esc(d.at)}" aria-label="Clock time of this room's Night">
+          <p class="muted">${night ? `${tonight}. ` : ''}A clock time does not change from night to night. It is the same on Shabbos and Yom Tov, whatever time the house's Night is then. ${
+            d.at
+              ? adult
+                ? `This is later than the house's Night. It must be before the house's day starts over at ${this._t(rollover)}; on a night when it is not later than the house's Night, the room runs with the house.`
+                : "This is earlier than the house's Night; on a night when it is not, the room runs with the house."
+              : ''
+          }</p>`
+    }
+    const effect = !d.choice
+      ? ''
+      : adult
+        ? "The house's Night leaves this room as it is, and the room's Night runs at its own, later time."
+        : "From this room's own Night until the house's Night, automations skip this room, so it stays as its Night left it."
     return `
       <section class="card">
-        <h2>Update night mode</h2>
-        <label class="check"><input type="checkbox" data-child="kind" data-id="${esc(room.id)}" value="child" ${d.kind === 'child' ? 'checked' : ''} ${off}> Child night mode: this room has its Night earlier than the house</label>
-        <label class="check"><input type="checkbox" data-child="kind" data-id="${esc(room.id)}" value="adult" ${adult ? 'checked' : ''} ${off}> Adult night mode: this room has its Night later than the house</label>
-        <fieldset ${d.kind ? '' : 'disabled'}>
-          <label class="check"><input type="radio" name="child-mode" data-child="mode" data-id="${esc(room.id)}" value="from" ${d.mode === 'from' ? 'checked' : ''}> ${adult ? 'Later' : 'Earlier'} than ${whose}</label>
-          <div class="indent">
-            <div class="row">
-              <input type="number" min="0" max="12" data-child="hours" data-id="${esc(room.id)}" value="${esc(d.hours)}" aria-label="Hours ${word}" ${d.mode === 'from' ? '' : 'disabled'}> hours
-              <input type="number" min="0" max="59" data-child="minutes" data-id="${esc(room.id)}" value="${esc(d.minutes)}" aria-label="Minutes ${word}" ${d.mode === 'from' ? '' : 'disabled'}> minutes ${word}
-            </div>
-            <p class="muted">${computed} It moves with ${whose}, so it can differ on Shabbos and Yom Tov.</p>
-          </div>
-          <label class="check"><input type="radio" name="child-mode" data-child="mode" data-id="${esc(room.id)}" value="clock" ${d.mode === 'clock' ? 'checked' : ''}> At a clock time</label>
-          <div class="indent">
-            <input type="time" data-child="at" data-id="${esc(room.id)}" value="${esc(d.at)}" aria-label="Clock time of this room's Night" ${d.mode === 'clock' ? '' : 'disabled'}>
-            <p class="muted">A clock time does not change from night to night. It is the same on Shabbos and Yom Tov, whatever time the house's Night is then. ${
-              adult
-                ? `It must be later than the house's Night and before the house's day starts over at ${this._t(rollover)}; on a night when it is not, the room runs with the house.`
-                : "It must be earlier than the house's Night; on a night when it is not, the room runs with the house."
-            }</p>
-          </div>
-          <div class="row">
-            <button class="btn" data-do="child-save" data-id="${esc(room.id)}" ${d.kind && valid && !same && !this._busy ? '' : 'disabled'}>${saved ? 'Save the change' : 'Turn on'}</button>
-            ${saved && same ? '<span class="state on">On</span>' : ''}
-          </div>
-        </fieldset>
-        <p class="muted">${
-          adult
-            ? "The house's Night leaves this room as it is, and the room's Night runs at its own, later time."
-            : "From this room's own Night until the house's Night, automations skip this room, so it stays as its Night left it."
-        }</p>
+        <h2>Adjust ${esc(room.name)} night-time</h2>
+        <p class="muted">When this room has its Night: with the house, earlier, or later.</p>
+        <label class="field">${esc(room.name)} has its Night
+          <select data-child="choice" data-id="${esc(room.id)}" ${off}>
+            ${option('', 'With the house')}
+            ${option('earlier', "Earlier than the house's Night")}
+            ${option('later', "Later than the house's Night")}
+            ${option('clock', 'At a clock time')}
+          </select>
+        </label>
+        ${
+          d.choice
+            ? `<div class="indent">${detail}</div>
+        <div class="row">
+          <button class="btn" data-do="child-save" data-id="${esc(room.id)}" ${valid && !same && !this._busy ? '' : 'disabled'}>${saved ? 'Save the change' : 'Turn on'}</button>
+          ${saved && same ? '<span class="state on">On</span>' : ''}
+        </div>`
+            : ''
+        }
+        ${effect ? `<p class="muted">${effect}</p>` : ''}
+        <p><strong>This change has no end date.</strong> It applies every night, Shabbos and Yom Tov included, until you change it here or set it back to "With the house".</p>
       </section>`
   }
 
@@ -1819,7 +1879,7 @@ class RytonClientView extends HTMLElement {
       .join('')
     const sections = [
       ['sec-scheduling', 'Schedules On/Off'],
-      ['sec-night', 'Update night mode'],
+      ['sec-night', `Adjust ${room.name} night-time`],
       ['sec-schedule', "This room's schedule"],
       ['sec-entities', "This room's entities"],
     ]
@@ -1938,12 +1998,13 @@ class RytonClientView extends HTMLElement {
         return this._render()
       case 'child-save': {
         const d = this._childDraft(id)
-        const how = d.mode === 'from' ? { minutes: Number(d.hours) * 60 + Number(d.minutes) } : { at: d.at }
-        const name = d.kind === 'adult' ? 'Adult' : 'Child'
+        const byAmount = d.choice === 'earlier' || d.choice === 'later'
+        const how = byAmount ? { minutes: Number(d.hours) * 60 + Number(d.minutes) } : { at: d.at }
+        const mode = this._nightKind(id, d)
         return this._do(async () => {
-          await this._service('set_room_night', { room: id, mode: d.kind, ...how })
+          await this._service('set_room_night', { room: id, mode, ...how })
           delete this._child[id]
-        }, `${name} night mode is on for this room.`)
+        }, `${this._roomName(id)} night-time is adjusted. It stays this way until you change it.`)
       }
       case 'open-room':
         this._at = { room: id, entity: '' }
@@ -2036,8 +2097,28 @@ class RytonClientView extends HTMLElement {
       case 'time-open':
         this._openTimeEdit(id, target.dataset.automation)
         return this._render()
+      case 'time-save': {
+        // Nothing is stored yet: this checks what was entered, then asks to confirm.
+        const e = this._edit
+        const sum = this._timeSummary()
+        if (!e.end) {
+          e.error = `Choose an end date first. A change has to have an end: it runs from ${this._date(e.date, true)} up to, not including, the end date. To change this one day only, choose the next day, ${this._date(addDays(e.date, 1), true)}.`
+        } else if (e.mode === 'clock' ? !e.clock : !(Number(e.minutes) >= 1)) {
+          e.error = e.mode === 'clock' ? 'Enter the new time.' : 'Enter how many minutes earlier or later.'
+        } else if (sum.count === 0) {
+          e.error = `${e.name} does not run on ${e.day_name || 'this kind of day'} between those dates, so there is nothing to change.`
+        } else {
+          e.error = ''
+          e.step = 'confirm'
+        }
+        return this._render()
+      }
+      case 'time-back':
+        this._edit.step = 'edit'
+        return this._render()
       case 'time-confirm': {
         const e = this._edit
+        if (!e.until || e.step !== 'confirm') return undefined
         let change
         if (e.mode === 'clock') {
           // A time before the rollover belongs to the end of that night.
@@ -2171,11 +2252,10 @@ class RytonClientView extends HTMLElement {
       const room = el.dataset.id
       const d = this._childDraft(room)
       const key = el.dataset.child
-      if (key === 'kind') {
-        // One at a time: ticking one unticks the other.
-        d.kind = el.checked ? el.value : ''
-        // Unticking takes it away at once, where the house has it.
-        if (!el.checked && (this._data.room_night || {})[room]) {
+      if (key === 'choice') {
+        d.choice = el.value
+        // Back with the house takes it away at once, where the house has it.
+        if (!el.value && (this._data.room_night || {})[room]) {
           return this._do(async () => {
             await this._service('set_room_night', { room })
             delete this._child[room]
@@ -2219,7 +2299,12 @@ class RytonClientView extends HTMLElement {
     if (el.dataset.edit && this._edit) {
       const key = el.dataset.edit
       if (key === 'minutes') this._edit.minutes = Math.min(720, Math.max(1, Math.round(Number(el.value) || 1)))
-      else if (key === 'suspend') this._edit.suspend = el.checked
+      else if (key === 'end') {
+        // The end date does not get the change: the last date changed is the day before.
+        this._edit.end = el.value
+        this._edit.until = el.value ? addDays(el.value, -1) : ''
+        this._edit.error = ''
+      } else if (key === 'suspend') this._edit.suspend = el.checked
       else if (key === 'own') this._edit.own = el.value === 'yes'
       else this._edit[key] = el.value
       return this._render()

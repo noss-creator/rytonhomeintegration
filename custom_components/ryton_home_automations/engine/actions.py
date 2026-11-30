@@ -290,13 +290,23 @@ def _entity_call(
 
 
 def room_fade(room: str, body: Mapping[str, Any], otherwise: float) -> float:
-    """The fade of one room: its own if it has one, or the automation's."""
+    """The fade of one room: its own if it has one, or ``otherwise``."""
     if "fade_seconds" not in body:
         return otherwise
     fade = body["fade_seconds"]
     if isinstance(fade, bool) or not isinstance(fade, (int, float)) or fade < 0:
         raise ScheduleError(f"{room}: the fade is not a number of seconds")
     return fade
+
+
+def fade_in_room(room: str, body: Mapping[str, Any], automation_fade: float) -> float:
+    """The fade a room runs with in an automation.
+
+    An automation's own fade, where it has one, overrides the fade of every
+    room in it, and a scene's saved fade. With none, the room's own counts.
+    """
+    own = room_fade(room, body, 0)  # Raises if it is not a number of seconds.
+    return automation_fade if automation_fade and automation_fade > 0 else own
 
 
 def latest_state(missed: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -356,6 +366,9 @@ def plan_steps(
 
     ``merged`` is for the result of ``latest_state``, where a room may hold
     a scene and entities together. The scene runs first, then the entities.
+
+    ``fade_seconds`` is the automation's own fade. Above 0 it overrides the
+    fade of every room, and of a scene; at 0 each room fades by its own.
     """
     if isinstance(group_size, bool) or not isinstance(group_size, int) or group_size < 1:
         raise ScheduleError(f"The group size must be 1 or more, not {group_size!r}")
@@ -374,13 +387,13 @@ def plan_steps(
             scene = body["scene"]
             if not isinstance(scene, str) or not scene.startswith("scene."):
                 raise ScheduleError(f"{room}: {scene!r} is not a scene")
-            # A scene fades only by the room's own fade.
-            own = room_fade(room, body, 0)
+            # A scene fades by the automation's fade, or else the room's own.
+            own = fade_in_room(room, body, fade_seconds)
             scenes.append(
                 Call(room, scene, _SCENE, "turn_on", {"transition": own} if own else {})
             )
         if has_entities:
-            fade = room_fade(room, body, fade_seconds)
+            fade = fade_in_room(room, body, fade_seconds)
             for entity_id, action in body["entities"].items():
                 if is_blink(entity_id, action):
                     # Blinked by the scheduler, apart from these steps.
