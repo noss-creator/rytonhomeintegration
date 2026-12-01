@@ -32,6 +32,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .calendar_reader import async_read_calendar
+from .climate_runner import ClimateRunner
 from .const import DOMAIN
 from .engine.actions import (
     Call,
@@ -156,6 +157,8 @@ class Scheduler:
         self.auto_close_on = True
         self._cover_watch: CALLBACK_TYPE | None = None
         self._cover_timers: dict[str, CALLBACK_TYPE] = {}
+        # The climate rules, which are no part of a day's list.
+        self.climate = ClimateRunner(hass, self)
 
     def async_listen(self, listener: Callable[[], Awaitable[None]]) -> CALLBACK_TYPE:
         """Call ``listener`` each time the house takes a schedule."""
@@ -267,6 +270,7 @@ class Scheduler:
         )
         self.auto_close_on = kept.get("auto_close_on") is not False
         self._watch_covers()
+        await self.climate.async_load()
 
     async def _async_save(self) -> None:
         await self._store.async_save(
@@ -534,13 +538,20 @@ class Scheduler:
 
     async def async_rebuild(self, *, recover: bool) -> None:
         """Fix the lists and tell whatever shows them."""
+        calendar = None
         try:
-            await self._async_rebuild(recover=recover)
+            calendar = await self._async_rebuild(recover=recover)
         finally:
+            try:
+                await self.climate.async_fix(calendar)
+            except Exception:  # noqa: BLE001 - climate must never stop the schedule
+                _LOGGER.exception("The climate rules could not be started")
             self._lists_changed()
 
-    async def _async_rebuild(self, *, recover: bool) -> None:
+    async def _async_rebuild(self, *, recover: bool) -> Any:
         """Fix the lists for yesterday and today and set their timers.
+
+        Returns the calendar that was read, or None when there was none.
 
         Yesterday's list is included because a Night may run after midnight.
         With ``recover``, automations that came due since the engine last ran
@@ -552,7 +563,7 @@ class Scheduler:
         self._of = {}
         self.next_day = None
         if self.schedule is None:
-            return
+            return None
 
         now = dt_util.now()
         tz = ZoneInfo(self.hass.config.time_zone)
@@ -567,7 +578,7 @@ class Scheduler:
             )
         except (CalendarDataError, HomeAssistantError) as err:
             self.report(f"The Jewish Calendar could not be read, so nothing is scheduled: {err}")
-            return
+            return None
 
         # A change is dropped the day after its last date. Yesterday's list
         # is still being fixed, so a change that ended yesterday is kept
@@ -650,6 +661,7 @@ class Scheduler:
 
         if recover and missed:
             self.hass.async_create_task(self._async_catch_up(missed, now))
+        return calendar
 
     @callback
     def _at_rollover(self, now: datetime) -> None:
@@ -1033,5 +1045,6 @@ class Scheduler:
     @callback
     def async_stop(self) -> None:
         self._stop_watching_covers()
+        self.climate.async_stop()
         self._cancel_timers()
         self.async_stop_run_through()

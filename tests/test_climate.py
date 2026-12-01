@@ -6,6 +6,7 @@ engine through its calendar interface. Nothing computes a zman.
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -13,14 +14,22 @@ import pytest
 
 from engine.climate import (
     At,
+    Kept,
     Outdoor,
+    changed_by_hand,
     in_force,
     is_holy_at,
+    look,
+    mode_key,
     pause_ends,
     read_climate,
     reading_taken,
+    resume,
     rule_now,
+    settings_changed,
+    suspend,
     switched_off,
+    switched_off_now,
     take_reading,
     time_edges,
     to_set,
@@ -766,3 +775,221 @@ def test_switching_a_device_off():
     # Each is a setting the house can carry out.
     body = schedule(rule("off", entities={e: switched_off(e) for e in (FAN, HEATER, THERMOSTAT, "humidifier.cellar")}))
     assert read_climate(body) is not None
+
+
+# --- Away mode ----------------------------------------------------------------------
+
+
+HOUSE = {
+    "living_room": [THERMOSTAT, "light.lamp"],
+    "bedroom": [BEDROOM],
+    "den": [FAN, HEATER, "water_heater.boiler"],
+}
+
+
+def test_everything_off_switches_every_climate_device_off():
+    off = switched_off_now(SETUP, "off", (), HOUSE, [SETUP.rules])
+    # The heater was moved into climate. The lamp and the water heater are regular.
+    assert off == {THERMOSTAT, BEDROOM, FAN, HEATER}
+
+
+def test_only_some_rooms_switches_off_the_devices_of_the_rest():
+    assert switched_off_now(SETUP, "rooms", {"den"}, HOUSE, [SETUP.rules]) == {THERMOSTAT, BEDROOM}
+    assert switched_off_now(SETUP, "rooms", (), HOUSE, [SETUP.rules]) == {THERMOSTAT, BEDROOM, FAN, HEATER}
+
+
+def test_a_preset_and_the_regular_schedule_switch_nothing_off():
+    assert switched_off_now(SETUP, None, (), HOUSE, [SETUP.rules]) == set()
+    assert switched_off_now(SETUP, "summer", (), HOUSE, [SETUP.rules]) == set()
+
+
+def test_a_device_the_rules_name_that_is_in_no_room_is_switched_off_too():
+    assert switched_off_now(SETUP, "off", (), {}, [SETUP.rules]) == {THERMOSTAT, BEDROOM, HEATER}
+
+
+def test_the_word_for_how_the_house_is_away():
+    assert mode_key(None) == ""
+    assert mode_key("off") == "off"
+    assert mode_key("summer") == "summer"
+    assert mode_key("rooms", {"den", "attic"}) == "rooms:attic,den"
+
+
+# --- One look after another ---------------------------------------------------------
+
+
+def looked(kept, value, after: float, **more):
+    return look(kept, SETUP, At(minutes(after), TZ, SOURCE), value, **more)
+
+
+def test_the_first_look_sets_the_rule_in_force():
+    kept, actions, in_rule = looked(Kept(), 8.0, 0)
+    assert in_rule.id == "cold"
+    assert actions == {THERMOSTAT: heat(21), BEDROOM: heat(19), HEATER: {"state": "on"}}
+    # The next look, with nothing changed, sets nothing.
+    again, actions, _ = looked(kept, 8.5, 1)
+    assert actions == {}
+    assert again.marks == kept.marks
+
+
+def test_a_new_band_sets_its_devices_only_after_the_wait():
+    kept, _, _ = looked(Kept(), 8.0, 0)
+    kept, actions, in_rule = looked(kept, 14.0, 5)
+    assert actions == {} and in_rule.id == "cold"
+    kept, actions, in_rule = looked(kept, 14.0, 20)
+    assert in_rule.id == "mild"
+    assert actions == {THERMOSTAT: heat(18), HEATER: {"state": "off"}}
+
+
+def test_a_change_by_hand_holds_a_device_and_then_it_is_set_again():
+    kept, _, _ = looked(Kept(), 8.0, 0)
+    kept = changed_by_hand(kept, SETUP, THERMOSTAT, minutes(10))
+    assert kept.paused == {THERMOSTAT: minutes(10 + 4 * 60)}
+    assert THERMOSTAT not in kept.marks
+    # A new band meanwhile: the heater follows, the thermostat is left.
+    kept, _, _ = looked(kept, 14.0, 30)
+    kept, actions, _ = looked(kept, 14.0, 50)
+    assert actions == {HEATER: {"state": "off"}}
+    # A minute before the four hours are up, still held.
+    kept, actions, _ = looked(kept, 14.0, 10 + 4 * 60 - 1)
+    assert actions == {} and THERMOSTAT in kept.paused
+    # When they are up it is set to the rule then in force.
+    kept, actions, _ = looked(kept, 14.0, 10 + 4 * 60)
+    assert actions == {THERMOSTAT: heat(18)}
+    assert kept.paused == {}
+
+
+def test_a_second_change_by_hand_counts_the_hours_from_then():
+    kept = changed_by_hand(Kept(), SETUP, THERMOSTAT, minutes(0))
+    kept = changed_by_hand(kept, SETUP, THERMOSTAT, minutes(90))
+    assert kept.paused == {THERMOSTAT: minutes(90 + 240)}
+
+
+def test_a_change_by_hand_to_a_regular_device_is_nothing_to_climate():
+    assert changed_by_hand(Kept(), SETUP, "light.lamp", minutes(0)) == Kept()
+
+
+def test_a_suspended_device_is_left_until_it_is_resumed():
+    kept, _, _ = looked(suspend(Kept(), THERMOSTAT, None), 8.0, 0)
+    assert THERMOSTAT not in kept.marks
+    kept, actions, _ = looked(kept, 8.0, 5000)
+    assert actions == {}
+    kept, actions, _ = looked(resume(kept, THERMOSTAT), 8.0, 5001)
+    assert actions == {THERMOSTAT: heat(21)}
+    assert kept.suspended == {}
+
+
+def test_a_suspension_with_an_end_ends_by_itself():
+    kept, _, _ = looked(suspend(Kept(), THERMOSTAT, minutes(60)), 8.0, 0)
+    kept, actions, _ = looked(kept, 8.0, 59)
+    assert actions == {}
+    kept, actions, _ = looked(kept, 8.0, 60)
+    assert actions == {THERMOSTAT: heat(21)} and kept.suspended == {}
+
+
+def test_resuming_ends_a_pause_too():
+    kept, _, _ = looked(Kept(), 8.0, 0)
+    kept = changed_by_hand(kept, SETUP, THERMOSTAT, minutes(1))
+    kept, actions, _ = looked(resume(kept, THERMOSTAT), 8.0, 2)
+    assert actions == {THERMOSTAT: heat(21)} and kept.paused == {}
+
+
+def test_away_switches_the_devices_off_and_coming_back_sets_them_again():
+    kept, _, _ = looked(Kept(), 8.0, 0)
+    everything = switched_off_now(SETUP, "off", (), HOUSE, [SETUP.rules])
+    kept, actions, _ = looked(kept, 8.0, 10, mode="off", off=everything)
+    assert actions == {e: switched_off(e) for e in everything}
+    # While away nothing is sent again, whatever the temperature does.
+    kept, actions, _ = looked(kept, 14.0, 20, mode="off", off=everything)
+    kept, actions, _ = looked(kept, 14.0, 40, mode="off", off=everything)
+    assert actions == {}
+    # Back home: each device goes to the rule then in force. The fan and the
+    # bedroom are not in the mild rule and are left as they are, off.
+    kept, actions, in_rule = looked(kept, 14.0, 60)
+    assert in_rule.id == "mild"
+    assert actions == {THERMOSTAT: heat(18), HEATER: {"state": "off"}}
+    assert kept.mode == ""
+
+
+def test_a_pause_does_not_keep_a_device_on_when_everything_off_starts():
+    kept, _, _ = looked(Kept(), 8.0, 0)
+    kept = changed_by_hand(kept, SETUP, THERMOSTAT, minutes(5))
+    kept = suspend(kept, BEDROOM, None)
+    everything = switched_off_now(SETUP, "off", (), HOUSE, [SETUP.rules])
+    kept, actions, _ = looked(kept, 8.0, 10, mode="off", off=everything)
+    assert THERMOSTAT in actions and BEDROOM in actions
+    assert kept.paused == {} and kept.suspended == {}
+
+
+def test_a_change_by_hand_while_away_holds_and_then_the_device_is_switched_off_again():
+    everything = switched_off_now(SETUP, "off", (), HOUSE, [SETUP.rules])
+    kept, _, _ = looked(Kept(), 8.0, 0, mode="off", off=everything)
+    kept = changed_by_hand(kept, SETUP, THERMOSTAT, minutes(30))
+    kept, actions, _ = looked(kept, 8.0, 31, mode="off", off=everything)
+    assert actions == {}
+    kept, actions, _ = looked(kept, 8.0, 30 + 240, mode="off", off=everything)
+    assert actions == {THERMOSTAT: switched_off(THERMOSTAT)}
+
+
+def test_with_only_some_rooms_the_rooms_kept_follow_the_rules():
+    rest = switched_off_now(SETUP, "rooms", {"living_room"}, HOUSE, [SETUP.rules])
+    kept, actions, _ = looked(Kept(), 8.0, 0, mode=mode_key("rooms", {"living_room"}), off=rest)
+    assert actions == {
+        THERMOSTAT: heat(21),
+        BEDROOM: switched_off(BEDROOM), FAN: switched_off(FAN), HEATER: switched_off(HEATER),
+    }
+
+
+# --- What a device reports -----------------------------------------------------------
+
+
+def test_what_counts_as_a_change_to_the_settings_of_a_device():
+    was = {"temperature": 21, "current_temperature": 19.5, "fan_mode": "auto", "hvac_action": "heating"}
+    assert settings_changed("heat", was, "heat", {**was, "temperature": 23})
+    assert settings_changed("heat", was, "off", was)
+    assert settings_changed("heat", was, "heat", {**was, "fan_mode": "high"})
+    assert settings_changed("on", {"percentage": 33}, "on", {"percentage": 66})
+
+
+def test_what_a_device_measures_is_not_a_change_to_its_settings():
+    was = {"temperature": 21, "current_temperature": 19.5, "hvac_action": "heating"}
+    assert not settings_changed("heat", was, "heat", {**was, "current_temperature": 20.1})
+    assert not settings_changed("heat", was, "heat", {**was, "hvac_action": "idle"})
+    assert not settings_changed("heat", was, "heat", dict(was))
+
+
+def test_going_out_of_reach_and_coming_back_is_not_a_change():
+    was = {"temperature": 21}
+    assert not settings_changed("heat", was, "unavailable", {})
+    assert not settings_changed("unavailable", {}, "heat", was)
+    assert not settings_changed("unknown", {}, "cool", {"temperature": 24})
+    assert not settings_changed(None, {}, "heat", was)
+
+
+# --- What is stored ------------------------------------------------------------------
+
+
+def test_what_the_house_keeps_comes_back_as_it_was_stored():
+    kept, _, _ = looked(Kept(), 8.0, 0)
+    kept = changed_by_hand(kept, SETUP, THERMOSTAT, minutes(5))
+    kept = suspend(suspend(kept, BEDROOM, None), HEATER, minutes(90))
+    kept, _, _ = looked(kept, 14.0, 6, mode="summer")
+    assert kept.outdoor.pending_since == minutes(6)
+    assert Kept.from_stored(json.loads(json.dumps(kept.as_stored()))) == kept
+
+
+def test_what_is_stored_and_not_understood_is_dropped():
+    assert Kept.from_stored(None) == Kept()
+    assert Kept.from_stored("climate") == Kept()
+    stored = {
+        "outdoor": {"steady": "warm", "pending_since": "yesterday", "backup": "yes"},
+        "marks": {THERMOSTAT: 5, BEDROOM: "cold:{}"},
+        "paused": {THERMOSTAT: "soon", BEDROOM: "2027-01-14T12:00:00", HEATER: "2027-01-14T12:00:00-05:00"},
+        "suspended": {FAN: None, THERMOSTAT: 7},
+        "mode": 3,
+    }
+    kept = Kept.from_stored(stored)
+    assert kept.outdoor == Outdoor()
+    assert kept.marks == {BEDROOM: "cold:{}"}
+    assert list(kept.paused) == [HEATER]
+    assert kept.suspended == {FAN: None}
+    assert kept.mode == ""

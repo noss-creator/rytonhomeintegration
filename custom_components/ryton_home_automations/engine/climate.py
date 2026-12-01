@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
@@ -492,6 +492,9 @@ def reading_taken(climate: Climate, was: Outdoor, value: float | None, at: At) -
 # --- What to set --------------------------------------------------------------------
 
 
+_OFF_MARK = "off"
+
+
 def _mark(rule: Rule, action: Any) -> str:
     return f"{rule.id}:{json.dumps(action, sort_keys=True, default=str)}"
 
@@ -501,6 +504,7 @@ def to_set(
     rule: Rule | None,
     applied: Mapping[str, str],
     held: Collection[str] = (),
+    off: Collection[str] = (),
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """What the house sets now, and what it then remembers having set.
 
@@ -511,15 +515,20 @@ def to_set(
     paused after a change by hand, or suspended by the client. Their marks
     stay as they are.
 
+    ``off`` are the devices away mode switches off, whatever the rule says.
+
     A device the rule leaves as is, or one that is no longer a climate
     device, loses its mark. To have a device set afresh, as when a pause
     ends, take its mark out before calling this.
     """
     wanted = {
-        entity_id: action
+        entity_id: (_mark(rule, action), action)
         for entity_id, action in (rule.entities if rule else {}).items()
         if climate.is_device(entity_id)
     }
+    for entity_id in off:
+        if climate.is_device(entity_id):
+            wanted[entity_id] = (_OFF_MARK, switched_off(entity_id))
     actions: dict[str, Any] = {}
     marks: dict[str, str] = {}
     for entity_id in set(wanted) | set(applied):
@@ -529,10 +538,10 @@ def to_set(
             continue
         if entity_id not in wanted:
             continue
-        mark = _mark(rule, wanted[entity_id])
+        mark, action = wanted[entity_id]
         marks[entity_id] = mark
         if applied.get(entity_id) != mark:
-            actions[entity_id] = wanted[entity_id]
+            actions[entity_id] = action
     return actions, marks
 
 
@@ -554,3 +563,221 @@ def switched_off(entity_id: str) -> dict[str, Any]:
 def pause_ends(changed_at: datetime, climate: Climate, entity_id: str) -> datetime:
     """When a device changed by hand goes back to the rules."""
     return changed_at + climate.pause(entity_id)
+
+
+# --- What the house keeps, and each look at it ------------------------------------
+
+# The attributes that are a device's settings. What it measures is not among them.
+SETTINGS = (
+    "temperature", "target_temp_low", "target_temp_high", "fan_mode", "swing_mode",
+    "swing_horizontal_mode", "preset_mode", "humidity", "mode", "percentage",
+    "oscillating", "direction",
+)
+_NOT_REPORTING = ("unavailable", "unknown")
+
+
+def settings_changed(
+    old_state: str | None, old_attributes: Mapping[str, Any],
+    new_state: str | None, new_attributes: Mapping[str, Any],
+) -> bool:
+    """Whether a device's settings differ between two of its reports.
+
+    A device going out of reach or coming back, and a change in what it
+    measures, as the room's temperature, are not changes to its settings.
+    """
+    if old_state is None or new_state is None:
+        return False
+    if old_state in _NOT_REPORTING or new_state in _NOT_REPORTING:
+        return False
+    if old_state != new_state:
+        return True
+    return any(old_attributes.get(key) != new_attributes.get(key) for key in SETTINGS)
+
+
+def _moment(value: Any) -> datetime | None:
+    try:
+        found = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return found if found.tzinfo is not None else None
+
+
+def _text(moment: datetime | None) -> str | None:
+    return moment.isoformat() if moment else None
+
+
+def _table(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+@dataclass(frozen=True)
+class Kept:
+    """What the house keeps of climate between one look and the next."""
+
+    outdoor: Outdoor = Outdoor()
+    # For each device, a mark of the rule and setting it was last given.
+    marks: Mapping[str, str] = field(default_factory=dict)
+    # Each device changed by hand, with when it goes back to the rules.
+    paused: Mapping[str, datetime] = field(default_factory=dict)
+    # Each device the client suspended, with when it ends; None is until resumed.
+    suspended: Mapping[str, datetime | None] = field(default_factory=dict)
+    # How the house was away at the last look, from ``mode_key``.
+    mode: str = ""
+
+    def as_stored(self) -> dict[str, Any]:
+        return {
+            "outdoor": {
+                "steady": self.outdoor.steady,
+                "pending_since": _text(self.outdoor.pending_since),
+                "unknown_since": _text(self.outdoor.unknown_since),
+                "backup": self.outdoor.backup,
+            },
+            "marks": dict(self.marks),
+            "paused": {entity_id: _text(until) for entity_id, until in self.paused.items()},
+            "suspended": {entity_id: _text(until) for entity_id, until in self.suspended.items()},
+            "mode": self.mode,
+        }
+
+    @classmethod
+    def from_stored(cls, stored: Any) -> Kept:
+        """Read what was stored. Anything not understood is dropped, never raised."""
+        stored = _table(stored)
+        outdoor = _table(stored.get("outdoor"))
+        steady = outdoor.get("steady")
+        mode = stored.get("mode")
+        return cls(
+            outdoor=Outdoor(
+                steady=float(steady) if _number(steady) else None,
+                pending_since=_moment(outdoor.get("pending_since")),
+                unknown_since=_moment(outdoor.get("unknown_since")),
+                backup=outdoor.get("backup") is True,
+            ),
+            marks={
+                entity_id: mark
+                for entity_id, mark in _table(stored.get("marks")).items()
+                if isinstance(entity_id, str) and isinstance(mark, str)
+            },
+            paused={
+                entity_id: until
+                for entity_id, text in _table(stored.get("paused")).items()
+                if isinstance(entity_id, str) and (until := _moment(text)) is not None
+            },
+            suspended={
+                entity_id: _moment(text)
+                for entity_id, text in _table(stored.get("suspended")).items()
+                if isinstance(entity_id, str) and (text is None or _moment(text) is not None)
+            },
+            mode=mode if isinstance(mode, str) else "",
+        )
+
+
+AWAY_OFF = "off"
+AWAY_ROOMS = "rooms"
+
+
+def mode_key(run: str | None, rooms: Collection[str] = ()) -> str:
+    """How the house is away, as one word to tell a change by."""
+    if run is None:
+        return ""
+    if run == AWAY_ROOMS:
+        return "rooms:" + ",".join(sorted(rooms))
+    return run
+
+
+def switched_off_now(
+    climate: Climate,
+    run: str | None,
+    kept_rooms: Collection[str],
+    house: Mapping[str, Collection[str]],
+    rule_lists: Collection[Collection[Rule]] = (),
+) -> set[str]:
+    """The climate devices away mode switches off.
+
+    ``run`` is None, ``off``, ``rooms`` or a preset. ``house`` is each room
+    with its entities. With ``off`` it is every climate device; with
+    ``rooms``, those of every room not kept. A device the rules name that is
+    in no room of the house counts as in a room not kept.
+    """
+    if run not in (AWAY_OFF, AWAY_ROOMS):
+        return set()
+    named = {entity_id for rules in rule_lists for rule in rules for entity_id in rule.entities}
+    everything = {entity_id for entities in house.values() for entity_id in entities} | named
+    kept: set[str] = set()
+    if run == AWAY_ROOMS:
+        kept = {entity_id for room in kept_rooms for entity_id in house.get(room, ())}
+    return {entity_id for entity_id in everything - kept if climate.is_device(entity_id)}
+
+
+def look(
+    kept: Kept,
+    climate: Climate,
+    at: At,
+    reading: float | None,
+    *,
+    mode: str = "",
+    off: Collection[str] = (),
+) -> tuple[Kept, dict[str, Any], Rule | None]:
+    """One look at climate: what to set now, and what the house then keeps.
+
+    ``reading`` is the outdoor temperature just read, or None. ``mode`` is
+    ``mode_key`` of how the house is away, and ``off`` the devices away mode
+    switches off, from ``switched_off_now``. Returns what is kept from now,
+    each device to set with its action, and the rule in force.
+
+    A pause or a suspension that has ended is dropped, and its device set to
+    the rule in force. When away mode changes, a pause or suspension does
+    not keep on a device that is to be switched off: it is dropped. One made
+    after that holds as usual.
+    """
+    now = at.now
+    marks = dict(kept.marks)
+    paused = dict(kept.paused)
+    suspended = dict(kept.suspended)
+    for table in (paused, suspended):
+        for entity_id, until in list(table.items()):
+            if until is not None and until <= now:
+                del table[entity_id]
+                marks.pop(entity_id, None)
+    if mode != kept.mode:
+        for entity_id in off:
+            paused.pop(entity_id, None)
+            suspended.pop(entity_id, None)
+
+    outdoor = reading_taken(climate, kept.outdoor, reading, at)
+    rule = rule_now(climate, outdoor, at)
+    actions, after = to_set(climate, rule, marks, set(paused) | set(suspended), off)
+    return (
+        Kept(outdoor=outdoor, marks=after, paused=paused, suspended=suspended, mode=mode),
+        actions,
+        rule,
+    )
+
+
+def changed_by_hand(kept: Kept, climate: Climate, entity_id: str, now: datetime) -> Kept:
+    """A device's setting was changed by something other than the rules.
+
+    The rules leave it alone for its own number of hours, counted from now,
+    and then set it afresh.
+    """
+    if not climate.is_device(entity_id):
+        return kept
+    marks = {other: mark for other, mark in kept.marks.items() if other != entity_id}
+    return replace(
+        kept, marks=marks, paused={**kept.paused, entity_id: pause_ends(now, climate, entity_id)}
+    )
+
+
+def suspend(kept: Kept, entity_id: str, until: datetime | None) -> Kept:
+    """The client suspends a device: the rules leave it alone until then, or until resumed."""
+    return replace(kept, suspended={**kept.suspended, entity_id: until})
+
+
+def resume(kept: Kept, entity_id: str) -> Kept:
+    """The client resumes a device: its pause or suspension ends and it is set afresh."""
+
+    def without(table: Mapping[str, Any]) -> dict[str, Any]:
+        return {other: value for other, value in table.items() if other != entity_id}
+
+    return replace(
+        kept, marks=without(kept.marks), paused=without(kept.paused), suspended=without(kept.suspended)
+    )
