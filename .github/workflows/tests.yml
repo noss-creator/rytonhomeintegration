@@ -37,3 +37,5 @@ jobs:
           tests/test_blink_in_home_assistant.py
           tests/test_away_in_home_assistant.py
           tests/test_room_night_in_home_assistant.py
+          tests/test_auto_close_in_home_assistant.py
+          tests/test_climate_in_home_assistant.py
