@@ -18,7 +18,8 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from .actions import _entity_call, room_fade
+from .actions import _entity_calls, room_fade
+from .controls import describe_commands
 from .time_resolver import ScheduleError
 
 # Every one of these scenes is named this way in Home Assistant, so it can
@@ -33,6 +34,10 @@ def entity_id_of(scene_id: str) -> str:
 
 def describe_action(action: Mapping[str, Any]) -> str:
     """Say in words what a scene does to one entity, as "On, 75%"."""
+    if "set" in action:
+        own = {key: value for key, value in action.items() if key not in ("set", "fade_seconds")}
+        said = [describe_action(own)] if own else []
+        return ", ".join([*said, describe_commands(action["set"])])
     if "option" in action:
         return str(action["option"])
     if "position" in action:
@@ -113,7 +118,7 @@ def schedule_scenes(schedule: Mapping[str, Any] | None) -> dict[str, dict[str, A
             if isinstance(action, Mapping) and "blink" in action:
                 raise ScheduleError(f"The scene {scene_id} cannot hold a blink")
             # Raises if the action does not fit the entity.
-            _entity_call(room, entity_id, action, 0)
+            _entity_calls(room, entity_id, action, 0)
         scenes[scene_id] = {
             "id": scene_id,
             "name": name.strip(),

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 from typing import Any
 
+from .controls import check_commands, is_met as command_is_met
 from .time_resolver import ScheduleError
 
 # Domains that are not simply switched on and off.
@@ -35,8 +36,12 @@ class Expected:
     attribute: str | None = None
     value: float | None = None
     tolerance: float = 0
+    # For a command of ``set``: what the schedule says the entity should report.
+    expect: Mapping[str, Any] | None = None
 
     def is_met(self, state: str | None, attributes: Mapping[str, Any]) -> bool:
+        if self.expect is not None:
+            return command_is_met(self.expect, state, attributes)
         if self.states and state not in self.states:
             return False
         if self.attribute is not None:
@@ -211,6 +216,42 @@ def cycle_moments(cycle: Cycle, start: datetime) -> list[tuple[datetime, str]]:
         moments.append((at, "on"))
     moments.append((end, "off"))
     return moments
+
+
+def _entity_calls(
+    room: str, entity_id: str, action: Any, automation_fade: float, catching_up: bool = False
+) -> list[Call]:
+    """The calls that carry out one entity's action, in order.
+
+    Its own setting comes first (on, off, a position, an option), then each
+    command of ``set``. An action may hold only one of the two.
+
+    ``catching_up`` is for bringing a room to where it should be now, as
+    after a restart: a command marked ``once``, as a button press, is
+    something done at a moment and is left out.
+    """
+    if not isinstance(action, Mapping):
+        raise ScheduleError(f"{entity_id}: the action is not understood")
+    if "set" not in action:
+        return [_entity_call(room, entity_id, action, automation_fade)]
+    domain = entity_id.split(".", 1)[0]
+    if domain == _SCENE:
+        raise ScheduleError(f"{entity_id}: the action does not fit this kind of entity")
+    own = {key: value for key, value in action.items() if key != "set"}
+    if "cycle" in own or "blink" in own:
+        raise ScheduleError(f"{entity_id}: a cycle or a blink has no other settings")
+    calls = [_entity_call(room, entity_id, own, automation_fade)] if set(own) - {"fade_seconds"} else []
+    for command in check_commands(entity_id, action["set"]):
+        if catching_up and command.get("once") is True:
+            continue
+        expect = command.get("expect")
+        calls.append(
+            Call(
+                room, entity_id, domain, command["service"], dict(command.get("data") or {}),
+                Expected(expect=expect) if expect else None,
+            )
+        )
+    return calls
 
 
 def _entity_call(
@@ -398,7 +439,7 @@ def plan_steps(
                 if is_blink(entity_id, action):
                     # Blinked by the scheduler, apart from these steps.
                     continue
-                entities.append(_entity_call(room, entity_id, action, fade))
+                entities.extend(_entity_calls(room, entity_id, action, fade, merged))
 
     steps = [Step((scene,), pause_seconds) for scene in scenes]
     for start in range(0, len(entities), group_size):

@@ -85,17 +85,18 @@ def build_inventory(
     ``floors`` have ``id``, ``name`` and ``level``. ``areas`` have ``id``,
     ``name`` and ``floor_id``. ``entities`` have ``entity_id``, ``name``,
     ``area_id`` and whatever the entity supports (``options``, ``dimmable``,
-    ``position``), and for a scene ``sets``: what it sets each of its entities
-    to, in words. Entities of other kinds are left out. Everything is sorted,
-    so the same house always gives the same result.
+    ``position``), for a scene ``sets``: what it sets each of its entities
+    to, in words, and ``controls``: its other settings, as the form draws
+    them. An entity of another kind with nothing to set, as a sensor, is left
+    out. Everything is sorted, so the same house always gives the same result.
     """
     by_room: dict[str | None, list[dict[str, Any]]] = {}
     for entity in entities:
         entity_id = entity["entity_id"]
-        if entity_id.split(".", 1)[0] not in SCHEDULABLE_DOMAINS:
+        if entity_id.split(".", 1)[0] not in SCHEDULABLE_DOMAINS and not entity.get("controls"):
             continue
         record = {"entity_id": entity_id, "name": entity.get("name") or entity_id}
-        for key in ("options", "dimmable", "position", "sets"):
+        for key in ("options", "dimmable", "position", "sets", "controls"):
             if entity.get(key):
                 record[key] = entity[key]
         by_room.setdefault(entity.get("area_id"), []).append(record)

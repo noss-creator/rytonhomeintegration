@@ -368,6 +368,12 @@ class RytonClientView extends HTMLElement {
 
   _action(action) {
     if (action === null) return 'left as is'
+    if (Array.isArray(action.set)) {
+      // Settings of another kind of device: each one carries its own words.
+      const { set, fade_seconds, ...own } = action
+      const said = set.map((c) => (c && c.says) || String((c && c.service) || '').replace(/_/g, ' '))
+      return [...(Object.keys(own).length ? [this._action(own)] : []), ...said].join(', ')
+    }
     if (action.option !== undefined) return String(action.option)
     if (action.position !== undefined) return `${action.position}% open`
     if (action.state === 'on') return action.brightness_pct !== undefined ? `on, ${action.brightness_pct}%` : 'on'

@@ -33,6 +33,7 @@ from .const import CONF_HOUSE_ID, CONF_HOUSE_KEY, DOMAIN, SYNC_MINUTES
 from .engine.calendar_snapshot import CalendarDataError
 from .engine.preview import LOOK_AHEAD_DAYS, LOOK_BACK_DAYS, build_preview, days_before
 from .engine.scenes import describe_state
+from .engine.controls import NEVER, OWN_FORMAT, controls_for
 from .engine.sync_logic import accept_schedule, build_inventory, fingerprint
 from .engine.time_resolver import ScheduleError
 from .hebrew_dates import HdateHebrewDates, HdateUnavailableError
@@ -57,6 +58,8 @@ class Syncer:
         self._house_key: str | None = entry.data.get(CONF_HOUSE_KEY)
         self._store: Store[dict[str, Any]] = Store(hass, 1, f"{DOMAIN}.sync")
         self._sent: dict[str, Any] = {}
+        # Home Assistant's description of the services of kinds the engine does not know.
+        self._services: dict[str, Any] = {}
         self._interval: CALLBACK_TYPE | None = None
         self.last_result = "not synced yet"
 
@@ -152,6 +155,22 @@ class Syncer:
         """The house's floors, rooms and entities, as sent to the website."""
         return self._inventory()
 
+    async def _async_read_services(self) -> None:
+        """Read Home Assistant's own description of the services of every kind
+        of entity not known to the engine, so that kind can still be set."""
+        try:
+            from homeassistant.helpers.service import async_get_all_descriptions
+
+            described = await async_get_all_descriptions(self.hass)
+        except Exception:  # noqa: BLE001 - then such kinds are left out, as before
+            _LOGGER.debug("The services could not be read", exc_info=True)
+            return
+        self._services = {
+            domain: services
+            for domain, services in described.items()
+            if domain not in NEVER and domain not in OWN_FORMAT
+        }
+
     def _inventory(self) -> dict[str, Any]:
         floors = [
             {"id": floor.floor_id, "name": floor.name, "level": floor.level}
@@ -171,10 +190,18 @@ class Syncer:
                 device = devices.async_get(entry.device_id)
                 area_id = device.area_id if device else None
             state = self.hass.states.get(entry.entity_id)
-            attributes = state.attributes if state else {}
+            # What the entity can do is kept with its registration too, for
+            # one that is not reachable just now.
+            attributes = {**(entry.capabilities or {}), **(state.attributes if state else {})}
             modes = attributes.get("supported_color_modes") or []
+            features = attributes.get("supported_features") or entry.supported_features or 0
             entities.append(
                 {
+                    # Its settings beyond on, off, a position and an option.
+                    "controls": controls_for(
+                        entry.entity_id, attributes, features,
+                        self._services.get(entry.domain),
+                    ),
                     "sets": self._scene_sets(entry.entity_id),
                     "entity_id": entry.entity_id,
                     "name": (state.name if state else None)
@@ -221,6 +248,7 @@ class Syncer:
         await self._store.async_save(self._sent)
 
     async def _async_send_inventory(self) -> None:
+        await self._async_read_services()
         inventory = self._inventory()
         await self._async_send(
             "inventory", "automations_put_inventory", fingerprint(inventory), inventory=inventory
