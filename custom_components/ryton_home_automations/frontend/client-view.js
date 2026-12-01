@@ -89,7 +89,7 @@ const STYLE = `
   .month-grid button { font: inherit; padding: 8px 0; border: 1px solid transparent; border-radius: 8px; background: var(--secondary-background-color, #f3f4f6); color: inherit; cursor: pointer; }
   .month-grid button:hover:not(:disabled) { border-color: var(--primary-color, #2d5be3); }
   .month-grid button:disabled { opacity: 0.35; cursor: default; }
-  .month-grid button.today { font-weight: 800; }
+  .month-grid button.today { font-weight: 800; box-shadow: inset 0 0 0 2px var(--primary-color, #2d5be3); }
   .month-grid button.chosen { background: var(--primary-color, #2d5be3); color: var(--text-primary-color, #fff); }
   .month-grid button.within { background: color-mix(in srgb, var(--primary-color, #2d5be3) 18%, transparent); }
   .drop { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; font: inherit; font-weight: 600; color: inherit; text-align: left; padding: 10px 12px; border: 1px solid var(--divider-color, #d3d8df); border-radius: 10px; background: var(--secondary-background-color, #f3f4f6); cursor: pointer; }
@@ -124,15 +124,21 @@ const STYLE = `
     .room-sections > [id] { scroll-margin-top: 12px; }
   }
   .section-note { margin: 0 4px; }
-  .up-auto { border-top: 1px solid var(--divider-color, #d3d8df); }
+  .up-auto { border-top: 1px solid var(--divider-color, #d3d8df); scroll-margin-top: 8px; }
   .up-auto:first-child { border-top: 0; }
   .up-auto.past { opacity: 0.55; }
-  .up-head { display: grid; grid-template-columns: 80px 1fr auto; gap: 12px; align-items: center; width: 100%; padding: 12px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-  .up-rooms { display: grid; gap: 6px; padding: 0 0 12px 92px; }
+  .up-head { display: grid; grid-template-columns: 96px 1fr auto; gap: 12px; align-items: center; width: 100%; padding: 14px 0; font-size: 1.12rem; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .up-head .auto-name { font-weight: 700; }
+  .up-head .up-count { display: inline-flex; align-items: center; gap: 8px; font-size: 0.92rem; }
+  .up-arrow { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; border: 1.5px solid var(--primary-color, #2d5be3); color: var(--primary-color, #2d5be3); font-size: 1.05rem; line-height: 1; }
+  .up-head[aria-expanded="true"] .up-arrow { background: var(--primary-color, #2d5be3); color: var(--text-primary-color, #fff); }
+  .up-hint { margin: 0; padding: 0 0 8px 108px; }
+  .up-rooms { display: grid; gap: 6px; padding: 0 0 12px 108px; }
   .up-room { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; border: 1px solid var(--divider-color, #d3d8df); border-radius: 8px; background: var(--card-background-color, #fff); color: inherit; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
   .up-room.off { cursor: default; color: var(--secondary-text-color, #4a5563); opacity: 0.55; font-weight: 400; background: var(--secondary-background-color, #f3f4f6); }
-  .up-what { padding: 6px 12px 2px; font-size: 0.92rem; }
-  @media (max-width: 520px) { .up-rooms { padding-left: 0; } }
+  .up-what { display: grid; gap: 4px; padding: 6px 12px 2px; font-size: 0.92rem; }
+  .up-what div { display: flex; justify-content: space-between; gap: 12px; }
+  @media (max-width: 520px) { .up-rooms, .up-hint { padding-left: 0; } }
   #up-results { max-height: 380px; overflow-y: auto; }
   .homeaway { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; }
   .homeaway span { color: var(--secondary-text-color, #4a5563); }
@@ -141,7 +147,7 @@ const STYLE = `
   .homeaway input::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform 0.15s; }
   .homeaway input:checked { background: var(--error-color, #b3261e); }
   .homeaway input:checked::after { transform: translateX(20px); }
-  .up-change { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 0 10px 92px; }
+  .up-change { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 0 10px 108px; }
   .confirm-box { padding: 10px 12px; border-radius: 10px; background: var(--secondary-background-color, #f3f4f6); display: grid; gap: 4px; }
   @media (max-width: 520px) { .up-change { padding-left: 0; } }
   .ygrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
@@ -149,7 +155,8 @@ const STYLE = `
   .ycell { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-height: 92px; padding: 4px 5px; border: 1px solid var(--divider-color, #d3d8df); border-radius: 8px; background: var(--card-background-color, #fff); color: inherit; font: inherit; text-align: left; cursor: pointer; overflow: hidden; }
   .ycell.empty { border: 0; background: none; cursor: default; }
   .ycell.out { opacity: 0.35; cursor: default; }
-  .ycell.today .ynum { color: var(--primary-color, #2d5be3); }
+  .ycell.today { background: color-mix(in srgb, var(--primary-color, #2d5be3) 14%, var(--card-background-color, #fff)); border-color: var(--primary-color, #2d5be3); }
+  .ycell.today .ynum { align-self: flex-start; padding: 0 7px; border-radius: 999px; background: var(--primary-color, #2d5be3); color: var(--text-primary-color, #fff); }
   .ycell.chosen { border: 2px solid var(--primary-color, #2d5be3); }
   .ynum { font-weight: 800; font-size: 0.9rem; }
   .ytag { font-size: 0.68rem; font-weight: 700; color: var(--primary-color, #2d5be3); line-height: 1.2; }
@@ -390,7 +397,9 @@ class RytonClientView extends HTMLElement {
         what = `${name} at ${this._t(change.time.at)}`
       } else {
         const m = Math.abs(change.shift_minutes)
-        what = `${name} ${m} minutes ${change.shift_minutes > 0 ? 'later' : 'earlier'} than usual`
+        const h = Math.floor(m / 60)
+        const by = [h ? `${h} ${h === 1 ? 'hour' : 'hours'}` : '', m % 60 || !h ? `${m % 60} minutes` : ''].filter(Boolean).join(' ')
+        what = `${name} ${by} ${change.shift_minutes > 0 ? 'later' : 'earlier'} than usual`
       }
     } else if (change.kind === 'room') {
       const set = Object.entries(change.entities || {})
@@ -514,6 +523,7 @@ class RytonClientView extends HTMLElement {
   }
 
   _render() {
+    this._calShown = [] // the calendars this drawing shows
     const tabs = [
       ['quick', 'Settings'],
       ['rooms', 'Room Settings'],
@@ -595,7 +605,17 @@ class RytonClientView extends HTMLElement {
     if (this._yearLoading || (this._year && Date.now() - this._yearAt < 600000)) return
     this._yearLoading = true
     try {
+      if (!this._year) {
+        // This month and the next come first, so the calendar is there at once.
+        const today = this._data.today
+        const [y, m] = today.split('-').map(Number)
+        const near = new Date(y, m + 1, 0).getDate() + new Date(y, m, 0).getDate() - Number(today.slice(8)) + 1
+        this._year = await this._hass.callWS({ type: `${DOMAIN}/year`, days: near })
+        this._yearPart = true
+        this._render()
+      }
       this._year = await this._hass.callWS({ type: `${DOMAIN}/year` })
+      this._yearPart = false
       this._yearAt = Date.now()
     } catch (error) {
       this._message = { error: `The coming year could not be read: ${error.message || error}` }
@@ -632,8 +652,10 @@ class RytonClientView extends HTMLElement {
     const year = (this._year && this._year.days) || []
     const byDate = new Map(year.map((d) => [d.date, d]))
     const first = today.slice(0, 7)
-    const lastDate = year.length ? year[year.length - 1].date : addDays(today, 365)
+    // While only the first two months are read, the rest of the year can still be paged to.
+    const lastDate = year.length && !this._yearPart ? year[year.length - 1].date : addDays(today, 365)
     const last = lastDate.slice(0, 7)
+    const readTo = year.length ? year[year.length - 1].date : ''
     const shown = this._upMonth && this._upMonth >= first && this._upMonth <= last ? this._upMonth : first
     const chosen = this._upDate || today
     const [y, m] = shown.split('-').map(Number)
@@ -675,6 +697,8 @@ class RytonClientView extends HTMLElement {
       ? this._upDayCard(full)
       : `<section class="card"><h2>${esc(this._date(chosen, true))}</h2><p class="muted">Reading this date from the house…</p></section>`
     return `
+      <h1 class="page-title">Upcoming Schedules</h1>
+      <p class="muted section-note">A calendar of all the upcoming schedules and settings. Tap any day to edit its schedules, or to change a schedule for a range of days.</p>
       ${away}
       <section class="card">
         <div class="field">
@@ -689,7 +713,7 @@ class RytonClientView extends HTMLElement {
           <h2>${esc(name)}</h2>
           <button type="button" class="btn ghost" data-do="up-month" data-id="${step(1)}" ${shown >= last ? 'disabled' : ''} aria-label="Month after">›</button>
         </div>
-        ${this._year ? '' : '<p class="muted">Reading the coming year from the house…</p>'}
+        ${!this._year ? '<p class="muted">Reading the coming year from the house…</p>' : this._yearPart && `${shown}-01` > readTo ? '<p class="muted">Reading the rest of the year from the house…</p>' : ''}
         <div class="ygrid">${dows}${cells.join('')}</div>
         <p class="muted">Temporary changes are already included. Tap a date to see its automations below.</p>
       </section>
@@ -706,6 +730,15 @@ class RytonClientView extends HTMLElement {
         const key = `${day.date}|${a.id}`
         const open = Boolean(this._upOpen[key])
         const touched = new Map((a.rooms || []).map((r) => [r.room, r]))
+        // What it does in a room: each entity on a line of its own.
+        const what = (roomId, r) => {
+          const sets = (a.sets || []).filter((s) => s.room === roomId)
+          return sets.length
+            ? sets.map((s) => `<div><strong>${esc(this._entityName(s.entity))}</strong><span>${esc(s.text)}</span></div>`).join('')
+            : `<div><span>${esc(r.text)}</span></div>`
+        }
+        // The kind of day goes with the name, as "Night (Weekday)"; not for one that runs alongside the day.
+        const title = day.day_name && !a.alongside ? `${a.name} (${day.day_name})` : a.name
         const inside = open
           ? `<div class="up-rooms">${rooms
               .map((room) => {
@@ -718,7 +751,7 @@ class RytonClientView extends HTMLElement {
                     <button type="button" class="up-room" data-do="up-open" data-id="${esc(roomKey)}" aria-expanded="${roomOpen}">
                       <span>${esc(room.name)}</span><span aria-hidden="true">${roomOpen ? '▴' : '▾'}</span>
                     </button>
-                    ${roomOpen ? `<div class="up-what">${esc(r.text)}</div>` : ''}
+                    ${roomOpen ? `<div class="up-what">${what(room.id, r)}</div>` : ''}
                   </div>`
               })
               .join('')}</div>`
@@ -732,10 +765,11 @@ class RytonClientView extends HTMLElement {
           <div class="up-auto${a.past ? ' past' : ''}">
             <button type="button" class="up-head" data-do="up-open" data-id="${esc(key)}" aria-expanded="${open}">
               <span class="time">${esc(this._t(a.time.slice(11, 16)))}</span>
-              <span class="auto-name">${esc(a.name)}</span>
-              <span class="muted">${count} ${count === 1 ? 'room' : 'rooms'} <span aria-hidden="true">${open ? '▴' : '▾'}</span></span>
+              <span class="auto-name">${esc(title)}</span>
+              <span class="muted up-count">${count} ${count === 1 ? 'room' : 'rooms'} <span class="up-arrow" aria-hidden="true">${open ? '▴' : '▾'}</span></span>
             </button>
             ${open ? change : ''}
+            ${open ? `<p class="muted up-hint">Tap a room to see what happens in it when ${esc(a.name)} runs.</p>` : ''}
             ${inside}
           </div>`
       })
@@ -772,11 +806,13 @@ class RytonClientView extends HTMLElement {
       date,
       automation,
       name: a.name || this._automationName(automation),
+      alongside: (this._data.alongside || []).some((x) => x.id === automation),
       day: row.day || '',
       day_name: row.day_name || '',
       usual: a.time ? a.time.slice(11, 16) : '',
       mode: 'clock',
       clock: a.time ? a.time.slice(11, 16) : '',
+      hours: 0,
       minutes: 30,
       direction: 'later',
       // The end date tapped. It does not get the change; ``until`` is the day before it.
@@ -806,7 +842,7 @@ class RytonClientView extends HTMLElement {
     }
     const shift = (clock) => {
       const [h, m] = clock.split(':').map(Number)
-      const by = Math.round(Number(e.minutes) || 0) * (e.direction === 'earlier' ? -1 : 1)
+      const by = this._shiftMinutes() * (e.direction === 'earlier' ? -1 : 1)
       const at = (((h * 60 + m + by) % 1440) + 1440) % 1440
       return `${String(Math.floor(at / 60)).padStart(2, '0')}:${String(at % 60).padStart(2, '0')}`
     }
@@ -814,8 +850,15 @@ class RytonClientView extends HTMLElement {
     return { count: runs.length, old: span(clocks), now }
   }
 
+  /** How far the time is moved in the window that is open: its hours and minutes together. */
+  _shiftMinutes() {
+    const e = this._edit
+    return Math.round(Number(e.hours) || 0) * 60 + Math.round(Number(e.minutes) || 0)
+  }
+
   _timePopup() {
     const e = this._edit
+    const title = e.day_name && !e.alongside ? `${e.name} (${e.day_name})` : e.name
     const sum = this._timeSummary()
     const kindOfDay = e.day_name || 'this kind of day'
     if (e.step === 'confirm') {
@@ -823,7 +866,7 @@ class RytonClientView extends HTMLElement {
       return `
         <h2>Confirm the change</h2>
         <div class="confirm-box">
-          <p><strong>${esc(e.name)}</strong>, on ${esc(kindOfDay)} only.</p>
+          <p><strong>${esc(title)}</strong>, on ${esc(kindOfDay)} only.</p>
           <p>${
             oneDay
               ? `On <strong>${esc(this._date(e.date, true))}</strong> only.`
@@ -839,7 +882,7 @@ class RytonClientView extends HTMLElement {
         </div>`
     }
     return `
-      <h2>Change the time: ${esc(e.name)}</h2>
+      <h2>Change the time: ${esc(title)}</h2>
       <p class="muted">From ${esc(this._date(e.date, true))}, on ${esc(kindOfDay)} only.</p>
       <p><strong>Choose the end date.</strong> The change runs from ${esc(this._date(e.date, true))} up to, not including, the end date: the end date itself is not changed. For this one day only, choose the next day, ${esc(this._date(addDays(e.date, 1), true))}.</p>
       ${this._calendar('time-until', {
@@ -855,7 +898,8 @@ class RytonClientView extends HTMLElement {
         ${
           e.mode === 'shift'
             ? `<div class="indent row">
-                <input type="number" min="1" max="720" data-edit="minutes" value="${esc(e.minutes)}" aria-label="Minutes"> minutes
+                <input type="number" min="0" max="12" data-edit="hours" value="${esc(e.hours)}" aria-label="Hours"> hours
+                <input type="number" min="0" max="59" data-edit="minutes" value="${esc(e.minutes)}" aria-label="Minutes"> minutes
                 <select data-edit="direction"><option value="earlier" ${e.direction === 'earlier' ? 'selected' : ''}>earlier</option><option value="later" ${e.direction === 'later' ? 'selected' : ''}>later</option></select>
               </div>`
             : ''
@@ -876,7 +920,7 @@ class RytonClientView extends HTMLElement {
   _searchResults() {
     const words = this._search.toLowerCase().split(/\s+/).filter(Boolean)
     if (words.length === 0) return ''
-    if (!this._year) return '<p class="muted">Reading the coming year from the house…</p>'
+    if (!this._year || this._yearPart) return '<p class="muted">Reading the coming year from the house…</p>'
     const all = []
     const some = []
     for (const d of this._year.days || []) {
@@ -1116,7 +1160,7 @@ class RytonClientView extends HTMLElement {
     const at = this._popup.at !== undefined ? this._popup.at : start
     return `
       <h2>Early Shabbos this week</h2>
-      <p>Enter the time Shabbos comes in this week. All settings that run at candle lighting (Shabbos modes etc.) on a regular week run at the time you enter instead.</p>
+      <p>Enter the time Shabbos should start this week. All settings that run at candle lighting on a regular week (Shabbos modes etc.) run at the time you enter instead.</p>
       ${
         sh
           ? `<div class="facts">
@@ -1126,7 +1170,7 @@ class RytonClientView extends HTMLElement {
              </div>`
           : ''
       }
-      <label class="field">Shabbos comes in at<input type="time" data-popup="at" value="${esc(at)}"></label>
+      <label class="field">Shabbos should start at<input type="time" data-popup="at" value="${esc(at)}"></label>
       <p class="muted">It is never later than candle lighting.</p>
       <div class="row">
         <button class="btn" data-do="early-confirm" ${at && !this._busy ? '' : 'disabled'}>Confirm</button>
@@ -1429,6 +1473,7 @@ class RytonClientView extends HTMLElement {
    * [dataset key, dataset value] of the field it takes the place of.
    */
   _calendar(id, opts) {
+    this._calShown.push(id)
     const today = this._data.today
     const min = opts.min || today
     const was = this._cal[id] || {}
@@ -1484,7 +1529,7 @@ class RytonClientView extends HTMLElement {
   async _calPick(id, iso) {
     const c = this._cal[id]
     if (!c) return
-    const put = (field, value) => this._change({ target: { dataset: { [field[0]]: field[1] }, value, checked: false } })
+    const put = (field, value) => this._calPut(field, value)
     if (!c.range) return put(c.value_field, iso)
     // The first tap is the first date; the next, the last. A date before the first starts again.
     if (!c.picking || !c.from || iso < c.from) {
@@ -1494,6 +1539,23 @@ class RytonClientView extends HTMLElement {
     }
     c.picking = false
     return put(c.until_field, iso)
+  }
+
+  _calPut(field, value) {
+    return this._change({ target: { dataset: { [field[0]]: field[1] }, value, checked: false } })
+  }
+
+  /** A tap outside every calendar cancels what was chosen on the ones shown. */
+  async _calCancel() {
+    for (const id of [...(this._calShown || [])]) {
+      const c = this._cal[id]
+      if (!c || !(c.range ? c.from : c.value)) continue
+      c.picking = false
+      if (c.range) {
+        await this._calPut(c.from_field, '')
+        await this._calPut(c.until_field, '')
+      } else await this._calPut(c.value_field, '')
+    }
   }
 
   /** A month to tap the last date away on. Dates before today cannot be chosen. */
@@ -1657,7 +1719,7 @@ class RytonClientView extends HTMLElement {
               <strong>${esc(e.name)}</strong>
               <select data-edit-ent="${esc(id)}" aria-label="${esc(e.name)}">
                 <option value="as" ${x.mode === 'as' ? 'selected' : ''}>${esc(asWords)}</option>
-                <option value="leave" ${x.mode === 'leave' ? 'selected' : ''}>Leave as is</option>
+                ${x.mode === 'leave' ? '<option value="leave" selected>Suspended: left as it is</option>' : ''}
                 ${choices}
               </select>
               ${dim}
@@ -2006,7 +2068,7 @@ class RytonClientView extends HTMLElement {
         : "From this room's own Night until the house's Night, automations skip this room, so it stays as its Night left it."
     return `
       <section class="card">
-        <h2>Adjust ${esc(room.name)} night-time</h2>
+        <h2>Adjust <u>${esc(room.name)}</u> night-time</h2>
         <p class="muted">When this room has its Night: with the house, earlier, or later.</p>
         <label class="field">${esc(room.name)} has its Night
           <select data-child="choice" data-id="${esc(room.id)}" ${off}>
@@ -2092,7 +2154,7 @@ class RytonClientView extends HTMLElement {
       <div id="sec-night">${this._childCard(room)}</div>
       <section class="card" id="sec-schedule">
         <h2>This room's schedule</h2>
-        <p class="muted">What the automations do in this room in the next two weeks, with temporary changes included. Edit a line to change it for that date only.</p>
+        <p class="muted">What the automations do in this room in the next two weeks. Edit a line to change it for that date only.</p>
         <div class="day-parts">${this._dayCards(room.id, false, true).trim() || '<p class="muted">Nothing is set in this room in the next two weeks.</p>'}</div>
       </section>
       <section class="card" id="sec-entities">
@@ -2160,6 +2222,8 @@ class RytonClientView extends HTMLElement {
       this._popup = null
       return this._render()
     }
+    // A tap outside a calendar, on nothing that does anything, cancels what was chosen on it.
+    if (!event.target.closest('.month, [data-do], input, select, textarea, label, button, a')) return this._calCancel()
     const target = event.target.closest('[data-do]')
     if (!target || target.disabled) return
     const id = target.dataset.id
@@ -2278,8 +2342,8 @@ class RytonClientView extends HTMLElement {
         const sum = this._timeSummary()
         if (!e.end) {
           e.error = `Choose an end date first. A change has to have an end: it runs from ${this._date(e.date, true)} up to, not including, the end date. To change this one day only, choose the next day, ${this._date(addDays(e.date, 1), true)}.`
-        } else if (e.mode === 'clock' ? !e.clock : !(Number(e.minutes) >= 1)) {
-          e.error = e.mode === 'clock' ? 'Enter the new time.' : 'Enter how many minutes earlier or later.'
+        } else if (e.mode === 'clock' ? !e.clock : !(this._shiftMinutes() >= 1 && this._shiftMinutes() <= 720)) {
+          e.error = e.mode === 'clock' ? 'Enter the new time.' : 'Enter how many hours and minutes earlier or later, up to 12 hours.'
         } else if (sum.count === 0) {
           e.error = `${e.name} does not run on ${e.day_name || 'this kind of day'} between those dates, so there is nothing to change.`
         } else {
@@ -2300,7 +2364,7 @@ class RytonClientView extends HTMLElement {
           const late = e.clock < this._data.rollover
           change = { kind: 'time', automation: e.automation, time: { kind: 'clock', at: e.clock, ...(late ? { day_offset: 1 } : {}) } }
         } else {
-          change = { kind: 'time', automation: e.automation, shift_minutes: Math.round(Number(e.minutes)) * (e.direction === 'earlier' ? -1 : 1) }
+          change = { kind: 'time', automation: e.automation, shift_minutes: this._shiftMinutes() * (e.direction === 'earlier' ? -1 : 1) }
         }
         const sum = this._timeSummary()
         return this._do(async () => {
@@ -2323,7 +2387,13 @@ class RytonClientView extends HTMLElement {
         return this._render()
       case 'up-open':
         this._upOpen[id] = !this._upOpen[id]
-        return this._render()
+        this._render()
+        // An automation that is opened is brought to the top, its name in view.
+        if (this._upOpen[id] && id.split('|').length === 2) {
+          const head = [...this.shadowRoot.querySelectorAll('.up-head')].find((b) => b.dataset.id === id)
+          if (head) head.parentElement.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        }
+        return undefined
       case 'day-toggle': {
         const open = id in this._dayOpen ? this._dayOpen[id] : id === this._data.today
         this._dayOpen[id] = !open
@@ -2493,7 +2563,8 @@ class RytonClientView extends HTMLElement {
     }
     if (el.dataset.edit && this._edit) {
       const key = el.dataset.edit
-      if (key === 'minutes') this._edit.minutes = Math.min(720, Math.max(1, Math.round(Number(el.value) || 1)))
+      if (key === 'minutes') this._edit.minutes = Math.min(59, Math.max(0, Math.round(Number(el.value) || 0)))
+      else if (key === 'hours') this._edit.hours = Math.min(12, Math.max(0, Math.round(Number(el.value) || 0)))
       else if (key === 'end') {
         // The end date does not get the change: the last date changed is the day before.
         this._edit.end = el.value

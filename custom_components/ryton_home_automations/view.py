@@ -433,8 +433,11 @@ async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> 
     }
 
 
-async def async_year_data(hass: HomeAssistant) -> dict[str, Any]:
+async def async_year_data(hass: HomeAssistant, days: int | None = None) -> dict[str, Any]:
     """The coming year, each date with its automations by time and name only.
+
+    ``days`` asks for only so many dates from today: the view reads the
+    first two months before the rest, so its calendar is there at once.
 
     For the Upcoming tab's search. What an automation does in each room is
     asked for one date at a time, as the view's days.
@@ -446,7 +449,7 @@ async def async_year_data(hass: HomeAssistant) -> dict[str, Any]:
     tz = ZoneInfo(hass.config.time_zone)
     now = dt_util.now()
     today = now.astimezone(tz).date()
-    lists = await scheduler.async_day_lists(today, today + timedelta(days=YEAR_DAYS - 1))
+    lists = await scheduler.async_day_lists(today, today + timedelta(days=(days or YEAR_DAYS) - 1))
     days = scheduler.schedule.get("days") or {}
     return {
         "days": [
@@ -479,12 +482,17 @@ async def async_year_data(hass: HomeAssistant) -> dict[str, Any]:
 YEAR_DAYS = 366
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/year"})
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/year",
+        vol.Optional("days"): vol.All(int, vol.Range(min=1, max=YEAR_DAYS)),
+    }
+)
 @websocket_api.async_response
 async def ws_year(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    connection.send_result(msg["id"], await async_year_data(hass))
+    connection.send_result(msg["id"], await async_year_data(hass, msg.get("days")))
 
 
 @websocket_api.websocket_command(

@@ -288,15 +288,18 @@ def resolve_schedule_day(
     )
     if resolved.day_id != WEEKDAY:
         return resolved
-    # A plain weekday can be a day the form added by its date, or Sunday.
-    for day_id, entry in schedule["days"].items():
-        if (
-            isinstance(entry, Mapping)
-            and entry.get("enabled") is not False
-            and isinstance(entry.get("date"), Mapping)
-            and date_matches(entry["date"], day, source)
-        ):
-            return replace(resolved, day_id=day_id)
+    # A plain weekday can be a day the form added, or Sunday. One added by
+    # its date comes before one added by its day of the week.
+    for by_weekday in (False, True):
+        for day_id, entry in schedule["days"].items():
+            if (
+                isinstance(entry, Mapping)
+                and entry.get("enabled") is not False
+                and isinstance(entry.get("date"), Mapping)
+                and (entry["date"].get("calendar") == "weekday") is by_weekday
+                and date_matches(entry["date"], day, source)
+            ):
+                return replace(resolved, day_id=day_id)
     sunday = schedule["days"].get(SUNDAY)
     if day.weekday() == 6 and isinstance(sunday, Mapping) and sunday.get("enabled") is not False:
         return replace(resolved, day_id=SUNDAY)
@@ -304,6 +307,9 @@ def resolve_schedule_day(
 
 
 SUNDAY = "sunday"
+
+# The days of the week a day can be added on, by ``date.weekday()``.
+_WEEKDAYS = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3}
 
 
 def date_matches(spec: Mapping[str, Any], day: date, source: CalendarSource) -> bool:
@@ -315,7 +321,13 @@ def date_matches(spec: Mapping[str, Any], day: date, source: CalendarSource) -> 
     the 1st of the next month. Adar is Adar II in a leap year; Adar I is
     Adar in a year with one Adar. 29 February falls on 1 March in a year
     with no 29 February.
+
+    ``{"calendar": "weekday", "weekday": "monday"}`` is every Monday; the
+    days are ``monday`` to ``thursday``. Sunday is a day of its own.
     """
+    if spec.get("calendar") == "weekday":
+        wanted_weekday = spec.get("weekday")
+        return isinstance(wanted_weekday, str) and _WEEKDAYS.get(wanted_weekday) == day.weekday()
     try:
         wanted = int(spec.get("day"))
     except (TypeError, ValueError):

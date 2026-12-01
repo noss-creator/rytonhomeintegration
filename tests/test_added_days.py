@@ -73,6 +73,61 @@ def test_an_added_day_wins_over_sunday():
     assert build(schedule, SUNDAY_2027).day.day_id == "custom_x"
 
 
+def test_a_day_added_by_its_day_of_the_week_runs_on_each_plain_one():
+    schedule = with_day(make_schedule(), "added_monday", date={"calendar": "weekday", "weekday": "monday"})
+    assert build(schedule, MONDAY_2027).day.day_id == "added_monday"
+    assert build(schedule, MONDAY_2027 + timedelta(days=7)).day.day_id == "added_monday"
+    assert build(schedule, MONDAY_2027 + timedelta(days=1)).day.day_id == "weekday"
+    assert build(schedule, SUNDAY_2027).day.day_id == "weekday"
+    assert build(schedule, MONDAY_2027).automations[0].rooms["hall"]["scene"] == "scene.added_monday"
+
+
+def test_a_day_of_the_week_never_takes_over_a_special_day():
+    # Over ten years, wherever the date is not a plain weekday, it stays what it was.
+    plain = make_schedule()
+    for name, number in (("monday", 0), ("tuesday", 1), ("wednesday", 2), ("thursday", 3)):
+        schedule = with_day(make_schedule(), f"added_{name}", date={"calendar": "weekday", "weekday": name})
+        when = date(2027, 1, 1)
+        taken = kept = 0
+        while when < date(2037, 1, 1):
+            if when.weekday() == number:
+                usual = build(plain, when).day.day_id
+                now = build(schedule, when).day.day_id
+                if usual == "weekday":
+                    assert now == f"added_{name}", when
+                    taken += 1
+                else:
+                    assert now == usual, when
+                    kept += 1
+            when += timedelta(days=1)
+        assert taken > 400 and kept > 0
+
+
+def test_a_day_added_by_its_date_wins_over_one_added_by_its_day_of_the_week():
+    # 14 June 2027 is a Monday. The order they are held in does not matter.
+    by_date = {"calendar": "gregorian", "month": 6, "day": 14}
+    by_week = {"calendar": "weekday", "weekday": "monday"}
+    first = with_day(with_day(make_schedule(), "added_week", date=by_week), "added_date", date=by_date)
+    second = with_day(with_day(make_schedule(), "added_date", date=by_date), "added_week", date=by_week)
+    for schedule in (first, second):
+        assert build(schedule, MONDAY_2027).day.day_id == "added_date"
+        assert build(schedule, MONDAY_2027 + timedelta(days=7)).day.day_id == "added_week"
+
+
+def test_a_day_of_the_week_switched_off_runs_weekday():
+    schedule = with_day(
+        make_schedule(), "added_monday", date={"calendar": "weekday", "weekday": "monday"}, enabled=False
+    )
+    assert build(schedule, MONDAY_2027).day.day_id == "weekday"
+
+
+@pytest.mark.parametrize("weekday", [None, 0, "sunday", "friday", "shabbos", "Monday", ""])
+def test_a_day_of_the_week_that_is_not_understood_matches_nothing(weekday):
+    spec = {"calendar": "weekday", "weekday": weekday}
+    for offset in range(7):
+        assert not date_matches(spec, SUNDAY_2027 + timedelta(days=offset), SOURCE)
+
+
 def test_an_added_day_switched_off_gives_way():
     schedule = with_day(make_schedule(), "custom_x", date={"calendar": "gregorian", "month": 6, "day": 15}, enabled=False)
     assert build(schedule, date(2027, 6, 15)).day.day_id == "weekday"
