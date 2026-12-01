@@ -220,7 +220,11 @@ async def test_the_room_list_is_sent_once_and_again_only_when_it_changes(paired,
     assert len(calls_to(aioclient_mock, "automations_put_inventory")) == 1
     [call] = calls_to(aioclient_mock, "automations_put_inventory")
     assert call[2]["house_key"] == HOUSE_KEY
-    assert set(call[2]["inventory"]) == {"floors", "rooms_with_no_floor", "entities_with_no_room"}
+    # The house's own unit of temperature goes with it, for climate.
+    assert set(call[2]["inventory"]) == {
+        "floors", "rooms_with_no_floor", "entities_with_no_room", "temperature_unit",
+    }
+    assert call[2]["inventory"]["temperature_unit"] == paired.hass.config.units.temperature_unit
 
     await sync_now(paired.hass)
     await sync_now(paired.hass)
