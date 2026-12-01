@@ -17,6 +17,7 @@ from engine.climate import (
     Kept,
     Outdoor,
     changed_by_hand,
+    device_states,
     in_force,
     is_holy_at,
     look,
@@ -993,3 +994,52 @@ def test_what_is_stored_and_not_understood_is_dropped():
     assert list(kept.paused) == [HEATER]
     assert kept.suspended == {FAN: None}
     assert kept.mode == ""
+
+
+# --- What is shown of climate --------------------------------------------------------
+
+
+def test_each_device_is_shown_by_where_it_stands():
+    kept, _, in_rule = looked(Kept(), 8.0, 0)
+    shown = device_states(SETUP, kept, in_rule, [THERMOSTAT, BEDROOM, HEATER, FAN, "light.hall"])
+    assert shown == {
+        THERMOSTAT: {"state": "rule", "action": heat(21)},
+        BEDROOM: {"state": "rule", "action": heat(19)},
+        HEATER: {"state": "rule", "action": {"state": "on"}},
+        # A climate device the rule in force does not set.
+        FAN: {"state": "left"},
+        # The hall light is not a climate device, so it is not shown.
+    }
+
+
+def test_with_no_rule_in_force_every_device_is_left():
+    shown = device_states(SETUP, Kept(), None, [THERMOSTAT, HEATER])
+    assert shown == {THERMOSTAT: {"state": "left"}, HEATER: {"state": "left"}}
+
+
+def test_a_pause_and_a_suspension_are_shown_with_their_ends():
+    kept, _, in_rule = looked(Kept(), 8.0, 0)
+    kept = changed_by_hand(kept, SETUP, THERMOSTAT, minutes(5))
+    kept = suspend(suspend(kept, BEDROOM, None), HEATER, minutes(90))
+    shown = device_states(SETUP, kept, in_rule, [THERMOSTAT, BEDROOM, HEATER])
+    assert shown == {
+        THERMOSTAT: {"state": "paused", "until": minutes(5) + timedelta(hours=4)},
+        BEDROOM: {"state": "suspended", "until": None},
+        HEATER: {"state": "suspended", "until": minutes(90)},
+    }
+
+
+def test_a_device_away_mode_switched_off_is_shown_so():
+    kept, _, in_rule = looked(Kept(), 8.0, 0, mode="off", off={THERMOSTAT, HEATER})
+    shown = device_states(SETUP, kept, in_rule, [THERMOSTAT, BEDROOM], off={THERMOSTAT, HEATER})
+    assert shown == {
+        THERMOSTAT: {"state": "off"},
+        BEDROOM: {"state": "rule", "action": heat(19)},
+    }
+
+
+def test_a_device_suspended_while_away_is_shown_as_suspended():
+    kept, _, in_rule = looked(Kept(), 8.0, 0, mode="off", off={THERMOSTAT})
+    kept = suspend(kept, THERMOSTAT, None)
+    shown = device_states(SETUP, kept, in_rule, [THERMOSTAT], off={THERMOSTAT})
+    assert shown == {THERMOSTAT: {"state": "suspended", "until": None}}

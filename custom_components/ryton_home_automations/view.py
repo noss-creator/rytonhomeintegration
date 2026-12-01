@@ -47,7 +47,7 @@ from .engine.describe import (
     describe_by_room,
     own_actions,
 )
-from .engine.scenes import schedule_scenes
+from .engine.scenes import describe_action, schedule_scenes
 from .engine.time_resolver import ScheduleError
 
 _LOGGER = logging.getLogger(__name__)
@@ -216,6 +216,39 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
     return await hass.async_add_executor_job(work)
 
 
+def _climate_shown(hass: HomeAssistant, scheduler: Any, rooms: Any, tz: Any) -> dict[str, Any] | None:
+    """What the client sees of climate: the rule in force and where each device stands."""
+    shown = scheduler.climate.shown()
+    if shown is None:
+        return None
+    where: dict[str, tuple[str, str, str | None]] = {}
+    for room in rooms:
+        for entity in room.get("entities") or ():
+            if isinstance(entity, dict) and isinstance(entity.get("entity_id"), str):
+                where[entity["entity_id"]] = (room["id"], room["name"], entity.get("name"))
+    devices = []
+    for entity_id, stands in shown["devices"].items():
+        room_id, room_name, name = where.get(entity_id, (None, None, None))
+        if not name:
+            state = hass.states.get(entity_id)
+            name = state.name if state else entity_id
+        until = stands.get("until")
+        action = stands.get("action")
+        devices.append(
+            {
+                "entity": entity_id,
+                "name": name,
+                "room": room_id,
+                "room_name": room_name,
+                "state": stands["state"],
+                "until": until.astimezone(tz).isoformat(timespec="minutes") if until else None,
+                # What the rule in force sets it to, in words.
+                "text": describe_action(action).lower() if isinstance(action, dict) else None,
+            }
+        )
+    return {**shown, "devices": devices}
+
+
 def _simcha_clock(settings: Any) -> str | None:
     """The schedule's simcha time as HH:MM, where it has one."""
     night_time = (settings.get("simcha") or {}).get("night_time")
@@ -373,6 +406,8 @@ async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> 
                 for entity_id, seconds in scheduler.auto_close_covers().items()
             ],
         },
+        # Climate: the rule in force and each device. None where no climate rule runs.
+        "climate": _climate_shown(hass, scheduler, rooms, tz),
         # What each automation that ran came to, newest first.
         "history": list(reversed(scheduler.history[-150:])),
         "changes": [change for change in scheduler.changes if not _ended(change, now)],

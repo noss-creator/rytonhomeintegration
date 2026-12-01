@@ -37,6 +37,7 @@ from .engine.climate import (
     Kept,
     Rule,
     changed_by_hand,
+    device_states,
     is_holy_at,
     look,
     mode_key,
@@ -75,6 +76,10 @@ class ClimateRunner:
         # The rule in force at the last look, for whatever shows it.
         self.rule: Rule | None = None
         self.reading: float | None = None
+        # The devices away mode switched off at the last look.
+        self.off: set[str] = set()
+        # Whether the schedule has a climate rule, so that climate runs at all.
+        self.active = False
         # Says each room of the house with every entity in it.
         self.house_entities: Callable[[], Mapping[str, Collection[str]]] | None = None
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.climate")
@@ -146,6 +151,7 @@ class ClimateRunner:
         """
         self.async_stop()
         self._calendar = calendar
+        self.active = False
         climate = self._climate()
         if climate is None or calendar is None:
             return
@@ -153,6 +159,7 @@ class ClimateRunner:
         if not any(lists):
             # No climate rule was made in the form: nothing is watched or set.
             return
+        self.active = True
 
         tz = ZoneInfo(self.hass.config.time_zone)
         now = dt_util.now()
@@ -170,19 +177,7 @@ class ClimateRunner:
         # Shabbos coming in and going out, and a new date.
         self._stops.append(async_track_time_change(self.hass, self._tick, second=0))
 
-        watched = {
-            entity_id
-            for entities in self._house().values()
-            for entity_id in entities
-            if climate.is_device(entity_id)
-        }
-        watched |= {
-            entity_id
-            for rules in lists
-            for rule in rules
-            for entity_id in rule.entities
-            if climate.is_device(entity_id)
-        }
+        watched = set(self._devices(climate, lists))
         if watched:
             self._stops.append(
                 async_track_state_change_event(self.hass, sorted(watched), self._device_changed)
@@ -193,6 +188,20 @@ class ClimateRunner:
             )
         # Not waited for: setting a device and checking it takes a while.
         self._tick()
+
+    def _devices(self, climate: Climate, lists: Collection[Collection[Rule]]) -> list[str]:
+        """Every climate device: those in the house's rooms, room by room, then any other a rule names."""
+        found: dict[str, None] = {}
+        for entities in self._house().values():
+            for entity_id in entities:
+                if climate.is_device(entity_id):
+                    found[entity_id] = None
+        for rules in lists:
+            for rule in rules:
+                for entity_id in rule.entities:
+                    if climate.is_device(entity_id):
+                        found[entity_id] = None
+        return list(found)
 
     @callback
     def _tick(self, _event: Any = None) -> None:
@@ -289,6 +298,7 @@ class ClimateRunner:
             # device, and away mode switches none off on climate's account.
             return
         off = switched_off_now(climate, run, rooms, self._house(), lists)
+        self.off = set(off)
         at = At(now, tz, calendar, self._holy(now, tz))
         self.reading = self._read_outdoor(climate)
         try:
@@ -385,13 +395,42 @@ class ClimateRunner:
 
     # --- the client ---------------------------------------------------------
 
+    def shown(self) -> dict[str, Any] | None:
+        """What the client is shown of climate, or None when no climate rule runs."""
+        if not self.active:
+            return None
+        climate = self._climate()
+        if climate is None:
+            return None
+        outdoor = self.kept.outdoor
+        return {
+            "rule": self.rule.name if self.rule is not None else None,
+            # No reading for so long that the backup rules run.
+            "backup": outdoor.backup,
+            "has_source": bool(climate.outdoor),
+            "outdoor": self.reading,
+            "unit": self.hass.config.units.temperature_unit,
+            "devices": device_states(
+                climate, self.kept, self.rule, self._devices(climate, self._rule_lists()), self.off
+            ),
+        }
+
+    def _check_device(self, entity_id: str) -> None:
+        climate = self._climate() if self.active else None
+        if climate is None:
+            raise ScheduleError("this house runs no climate rules")
+        if not climate.is_device(entity_id):
+            raise ScheduleError(f"{entity_id} is not a climate device of this house")
+
     async def async_suspend(self, entity_id: str, until: datetime | None) -> None:
         """The client suspends a device, until a time or until it is resumed."""
+        self._check_device(entity_id)
         self.kept = suspend(self.kept, entity_id, until)
         await self._async_changed()
 
     async def async_resume(self, entity_id: str) -> None:
         """The client resumes a device: it is set to the rule in force now."""
+        self._check_device(entity_id)
         self.kept = resume(self.kept, entity_id)
         await self._async_save()
         await self.async_look()

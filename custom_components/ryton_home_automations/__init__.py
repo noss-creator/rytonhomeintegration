@@ -54,6 +54,8 @@ SERVICE_DAYS_IN_DATES = "days_in_dates"
 SERVICE_START_AWAY = "start_away"
 SERVICE_SET_ROOM_NIGHT = "set_room_night"
 SERVICE_END_AWAY = "end_away"
+SERVICE_SUSPEND_CLIMATE = "suspend_climate"
+SERVICE_RESUME_CLIMATE = "resume_climate"
 
 ADD_CHANGE_SCHEMA = vol.Schema({vol.Required("change"): dict})
 REMOVE_CHANGE_SCHEMA = vol.Schema({vol.Required("id"): cv.string})
@@ -80,6 +82,14 @@ START_AWAY_SCHEMA = vol.Schema(
         vol.Optional("from"): cv.date,
     }
 )
+SUSPEND_CLIMATE_SCHEMA = vol.Schema(
+    {
+        vol.Required("entity_id"): cv.entity_id,
+        # With no hours it lasts until the device is resumed.
+        vol.Optional("hours"): vol.All(vol.Coerce(float), vol.Range(min=1, max=168)),
+    }
+)
+RESUME_CLIMATE_SCHEMA = vol.Schema({vol.Required("entity_id"): cv.entity_id})
 DAYS_IN_DATES_SCHEMA = vol.Schema(
     {vol.Required("from"): cv.date, vol.Required("until"): cv.date}
 )
@@ -337,6 +347,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         """End the client's away mode now."""
         return {"ended": await scheduler.async_end_away()}
 
+    async def handle_suspend_climate(call: ServiceCall) -> ServiceResponse:
+        """The climate rules leave one device alone, for some hours or until it is resumed."""
+        hours = call.data.get("hours")
+        until = dt_util.now() + timedelta(hours=hours) if hours else None
+        try:
+            await scheduler.climate.async_suspend(call.data["entity_id"], until)
+        except ScheduleError as err:
+            raise ServiceValidationError(f"It was not suspended: {err}") from err
+        return {"suspended": call.data["entity_id"], "until": until.isoformat() if until else None}
+
+    async def handle_resume_climate(call: ServiceCall) -> ServiceResponse:
+        """A suspended device, or one changed by hand, goes back to the rule in force now."""
+        try:
+            await scheduler.climate.async_resume(call.data["entity_id"])
+        except ScheduleError as err:
+            raise ServiceValidationError(f"It was not resumed: {err}") from err
+        return {"resumed": call.data["entity_id"]}
+
     async def handle_days_in_dates(call: ServiceCall) -> ServiceResponse:
         """Say which of the schedule's days occur in a span of dates.
 
@@ -380,6 +408,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         (SERVICE_START_AWAY, handle_start_away, START_AWAY_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_SET_ROOM_NIGHT, handle_set_room_night, ROOM_NIGHT_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_END_AWAY, handle_end_away, None, SupportsResponse.OPTIONAL),
+        (
+            SERVICE_SUSPEND_CLIMATE,
+            handle_suspend_climate,
+            SUSPEND_CLIMATE_SCHEMA,
+            SupportsResponse.OPTIONAL,
+        ),
+        (
+            SERVICE_RESUME_CLIMATE,
+            handle_resume_climate,
+            RESUME_CLIMATE_SCHEMA,
+            SupportsResponse.OPTIONAL,
+        ),
     ):
         hass.services.async_register(
             DOMAIN, name, handler, schema=schema, supports_response=response
@@ -436,7 +476,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     Otherwise the schedule it last ran would come back, and run, the next
     time the integration is added.
     """
-    for name in ("state", "sync", "changes"):
+    for name in ("state", "sync", "changes", "climate"):
         await Store(hass, 1, f"{DOMAIN}.{name}").async_remove()
 
 
@@ -460,6 +500,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         SERVICE_START_AWAY,
         SERVICE_END_AWAY,
         SERVICE_SET_ROOM_NIGHT,
+        SERVICE_SUSPEND_CLIMATE,
+        SERVICE_RESUME_CLIMATE,
     ):
         hass.services.async_remove(DOMAIN, name)
     return True

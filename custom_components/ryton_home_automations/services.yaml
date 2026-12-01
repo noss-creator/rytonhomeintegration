@@ -130,6 +130,27 @@ start_away:
 
 end_away:
 
+suspend_climate:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+    hours:
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 168
+          mode: box
+
+resume_climate:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+
 set_room_night:
   fields:
     room:

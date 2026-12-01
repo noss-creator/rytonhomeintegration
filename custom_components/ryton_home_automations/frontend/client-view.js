@@ -78,6 +78,8 @@ const STYLE = `
   .row.bottom { align-items: flex-end; }
   .overlay { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 16px; background: rgb(0 0 0 / 0.45); }
   .popup { width: min(520px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; background: var(--card-background-color, #fff); border-radius: 14px; padding: 18px; display: grid; gap: 14px; box-shadow: 0 10px 40px rgb(0 0 0 / 0.3); }
+  .climate-device { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-top: 1px solid var(--divider-color); }
+  .climate-device > div { flex: 1 1 220px; }
   .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 0.95rem; }
   .facts strong { font-variant-numeric: tabular-nums; }
   .month { display: grid; gap: 8px; }
@@ -188,7 +190,7 @@ class RytonClientView extends HTMLElement {
     this._night = {} // a night party's new time being entered, by the change's id
     this._until = {}
     this._away = { run: 'off', rooms: [], end: 'motzei', date: '' }
-    this._popup = null // a pop-up that is open: { kind: 'early', at } or { kind: 'away' }
+    this._popup = null // a pop-up that is open: { kind: 'early', at }, { kind: 'climate', entity, hours } or { kind: 'away' }
     this._at = { room: '', entity: '' } // where the Rooms tab is: the house, a room, or an entity
     this._child = {} // what is being filled in for a room's own Night (earlier, later or a clock time), by room
     this._dayOpen = {} // on a room's page, the days opened or closed by hand, by date
@@ -1199,6 +1201,80 @@ class RytonClientView extends HTMLElement {
       </section>`]]
   }
 
+  /** Climate: the rule in force and each device, with suspend and resume. Shown only where climate rules run. */
+  _climateSection() {
+    const c = this._data.climate
+    if (!c) return []
+    const off = this._busy ? 'disabled' : ''
+    const until = (iso) => (iso.slice(0, 10) === this._data.today ? this._t(iso.slice(11, 16)) : this._moment(iso))
+    const force = c.rule
+      ? `<p>In force now: <strong>${esc(c.rule)}</strong>${c.backup ? ', a backup rule' : ''}.</p>`
+      : '<p><strong>No rule fits now.</strong> The climate devices are left as they are.</p>'
+    const known = c.outdoor !== null && c.outdoor !== undefined
+    const outdoor = !c.has_source
+      ? ''
+      : known
+        ? `<p class="muted">Outdoors: ${esc(String(Math.round(c.outdoor * 10) / 10))} ${esc(c.unit || '')}.</p>`
+        : `<p class="muted">There is no reading of the outdoor temperature now.${c.backup ? ' The backup rules run until one comes back.' : ''}</p>`
+    const words = (d) => {
+      if (d.state === 'suspended') {
+        return d.until ? `Suspended until ${esc(until(d.until))}.` : 'Suspended until you resume it.'
+      }
+      if (d.state === 'paused') {
+        return `Changed by hand. The rules leave it alone until ${esc(until(d.until || ''))}.`
+      }
+      if (d.state === 'off') return 'Switched off while the house is away.'
+      if (d.state === 'rule') return `Set to ${esc(d.text || '')}.`
+      return 'Left as it is.'
+    }
+    const rooms = []
+    for (const d of c.devices || []) {
+      const name = d.room_name || 'Other'
+      let room = rooms.find((r) => r.name === name)
+      if (!room) rooms.push((room = { name, devices: [] }))
+      room.devices.push(d)
+    }
+    const device = (d) => {
+      const held = d.state === 'suspended' || d.state === 'paused'
+      return `<div class="climate-device">
+          <div><strong>${esc(d.name)}</strong><div class="muted">${words(d)}</div></div>
+          ${
+            held
+              ? `<button class="btn" data-do="climate-resume" data-id="${esc(d.entity)}" ${off}>Resume</button>`
+              : `<button class="btn ghost" data-do="climate-open" data-id="${esc(d.entity)}" ${off}>Suspend</button>`
+          }
+        </div>`
+    }
+    return [['q-climate', 'Climate', `<section class="card">
+        <h2>Climate</h2>
+        ${force}
+        ${outdoor}
+        ${rooms.map((room) => `<h3>${esc(room.name)}</h3>${room.devices.map(device).join('')}`).join('')}
+        <p class="muted">The rules set these by the outdoor temperature, the time of day and the time of year. To change a temperature, change it at the thermostat: the rules then leave that device alone for a while. Suspend makes them leave it alone for as long as you choose.</p>
+      </section>`]]
+  }
+
+  _climatePopup() {
+    const p = this._popup
+    const d = ((this._data.climate || {}).devices || []).find((other) => other.entity === p.entity)
+    const hours = [1, 2, 3, 4, 6, 8, 12, 24, 48, 72]
+    const label = (n) => (n < 24 ? `${n} hour${n === 1 ? '' : 's'}` : `${n / 24} day${n === 24 ? '' : 's'}`)
+    return `
+      <h2>Suspend ${esc(d ? d.name : '')}</h2>
+      <p>The climate rules leave it alone, and it stays as it is set at the device. Nothing else in the house changes.</p>
+      <label class="field">For how long
+        <select data-popup="hours">
+          <option value="" ${p.hours ? '' : 'selected'}>Until I resume it</option>
+          ${hours.map((n) => `<option value="${n}" ${String(p.hours) === String(n) ? 'selected' : ''}>${label(n)}</option>`).join('')}
+        </select>
+      </label>
+      <p class="muted">${p.hours ? 'Afterwards the rules set it again.' : 'This has no end date: the rules do not set it again until you resume it.'}</p>
+      <div class="row">
+        <button class="btn" data-do="climate-suspend" ${this._busy ? 'disabled' : ''}>Confirm</button>
+        <button class="btn ghost" data-do="popup-close">Cancel</button>
+      </div>`
+  }
+
   _quickTab() {
     const sections = [
       ['q-now', 'In place now', `<section class="card">
@@ -1210,6 +1286,7 @@ class RytonClientView extends HTMLElement {
       ['q-meal', 'Away for a meal', this._mealCard()],
       ['q-night', 'Night party', this._nightPartyCard()],
       ['q-day', 'Day party', this._partyCard()],
+      ...this._climateSection(),
       ...this._autoCloseSection(),
       ['q-clock', 'Clock', `<section class="card">
         <h2>Clock</h2>
@@ -1638,7 +1715,9 @@ class RytonClientView extends HTMLElement {
           ? this._roomEditPopup()
           : this._popup.kind === 'time'
             ? this._timePopup()
-            : this._awayPopup()
+            : this._popup.kind === 'climate'
+              ? this._climatePopup()
+              : this._awayPopup()
     return `<div class="overlay" data-overlay="1"><div class="popup" role="dialog" aria-modal="true">${inner}</div></div>`
   }
 
@@ -2308,6 +2387,24 @@ class RytonClientView extends HTMLElement {
         return this._do(() => this._add({ kind: 'meal_out', meal: target.dataset.to }, id, id), 'Saved for that meal.')
       case 'switch':
         return this._do(() => this._service('set_room_scheduling', { room: id, scheduling: target.dataset.to }))
+      case 'climate-open':
+        this._popup = { kind: 'climate', entity: id, hours: '' }
+        return this._render()
+      case 'climate-suspend': {
+        const p = this._popup
+        if (!p || p.kind !== 'climate') return undefined
+        const data = { entity_id: p.entity }
+        if (p.hours) data.hours = Number(p.hours)
+        return this._do(async () => {
+          await this._service('suspend_climate', data)
+          this._popup = null
+        }, 'Suspended. The climate rules leave it alone.')
+      }
+      case 'climate-resume':
+        return this._do(
+          () => this._service('resume_climate', { entity_id: id }),
+          'Resumed. It is set to the rule in force now.',
+        )
       case 'auto-close':
         return this._do(() => this._service('set_auto_close', { auto_close: target.dataset.to }))
       case 'until':

@@ -781,3 +781,51 @@ def resume(kept: Kept, entity_id: str) -> Kept:
     return replace(
         kept, marks=without(kept.marks), paused=without(kept.paused), suspended=without(kept.suspended)
     )
+
+
+# --- What is shown of climate ---------------------------------------------------------
+
+SUSPENDED = "suspended"
+PAUSED = "paused"
+SWITCHED_OFF = "off"
+BY_RULE = "rule"
+LEFT = "left"
+
+
+def device_states(
+    climate: Climate,
+    kept: Kept,
+    rule: Rule | None,
+    devices: Collection[str],
+    off: Collection[str] = (),
+) -> dict[str, dict[str, Any]]:
+    """Where each climate device stands now, for whatever shows it.
+
+    ``devices`` are the entities to say it of; one that is not a climate
+    device is left out. ``off`` are the devices away mode switches off. Each
+    device is one of:
+
+    - ``suspended`` by the client, with ``until`` (None is until resumed);
+    - ``paused`` after a change by hand, with ``until``;
+    - ``off``: switched off by away mode;
+    - ``rule``: set by the rule in force, with its ``action``;
+    - ``left``: the rule in force does not set it, or no rule is in force.
+
+    A suspension or a pause comes first: the rules leave such a device alone
+    whatever else holds.
+    """
+    found: dict[str, dict[str, Any]] = {}
+    for entity_id in devices:
+        if not climate.is_device(entity_id):
+            continue
+        if entity_id in kept.suspended:
+            found[entity_id] = {"state": SUSPENDED, "until": kept.suspended[entity_id]}
+        elif entity_id in kept.paused:
+            found[entity_id] = {"state": PAUSED, "until": kept.paused[entity_id]}
+        elif entity_id in off:
+            found[entity_id] = {"state": SWITCHED_OFF}
+        elif rule is not None and entity_id in rule.entities:
+            found[entity_id] = {"state": BY_RULE, "action": rule.entities[entity_id]}
+        else:
+            found[entity_id] = {"state": LEFT}
+    return found

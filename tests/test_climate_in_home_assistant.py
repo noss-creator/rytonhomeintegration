@@ -16,7 +16,12 @@ import pytest
 
 pytest.importorskip("pytest_homeassistant_custom_component.common")
 
-from custom_components.ryton_home_automations.view import DATA_VIEW  # noqa: E402
+from homeassistant.exceptions import ServiceValidationError  # noqa: E402
+
+from custom_components.ryton_home_automations.view import (  # noqa: E402
+    DATA_VIEW,
+    async_view_data,
+)
 
 from .test_day_list import make_schedule  # noqa: E402
 from .test_time_travel import (  # noqa: E402, F401
@@ -269,3 +274,94 @@ async def test_each_climate_change_is_in_the_history(house):
     scheduler = house.hass.data[DATA_VIEW]["scheduler"]
     assert [entry["name"] for entry in scheduler.history] == ["Climate: Cold"]
     assert scheduler.history[0]["failing"] == []
+
+
+# --- the client: see, suspend, resume ----------------------------------------
+
+
+async def _call(house, service: str, **data):
+    return await house.hass.services.async_call(
+        "ryton_home_automations", service, data, blocking=True, return_response=True
+    )
+
+
+async def _shown(house) -> dict:
+    return (await async_view_data(house.hass, 1))["climate"]
+
+
+async def test_the_client_sees_the_rule_in_force_and_each_device(house):
+    await _start(house, with_climate())
+    shown = await _shown(house)
+    assert shown["rule"] == "Cold" and shown["backup"] is False
+    assert shown["outdoor"] == 8 and shown["has_source"] is True
+    devices = {device["entity"]: device for device in shown["devices"]}
+    assert devices[THERMOSTAT]["state"] == "rule"
+    assert "heat" in devices[THERMOSTAT]["text"] and "21" in devices[THERMOSTAT]["text"]
+    assert devices[HEATER]["state"] == "rule" and devices[HEATER]["text"] == "on"
+
+
+async def test_with_no_climate_rule_the_client_sees_no_climate(house):
+    await _start(house, make_schedule())
+    assert await _shown(house) is None
+
+
+async def test_a_suspended_device_is_left_until_it_is_resumed(house):
+    await _start(house, with_climate())
+    answer = await _call(house, "suspend_climate", entity_id=THERMOSTAT)
+    assert answer == {"suspended": THERMOSTAT, "until": None}
+    # A new band comes in: the heater follows it, the thermostat is left.
+    outdoors(house, 14)
+    await _after(house, 30)
+    assert house.hass.states.get(HEATER).state == "off"
+    assert _thermostat(house) == ("heat", 21)
+    devices = {device["entity"]: device for device in (await _shown(house))["devices"]}
+    assert devices[THERMOSTAT]["state"] == "suspended" and devices[THERMOSTAT]["until"] is None
+    # Resumed, it is set to the rule in force now.
+    await _call(house, "resume_climate", entity_id=THERMOSTAT)
+    await house.hass.async_block_till_done()
+    assert _thermostat(house) == ("heat", 18)
+    assert _runner(house).kept.suspended == {}
+
+
+async def test_a_suspension_for_some_hours_ends_by_itself(house):
+    await _start(house, with_climate())
+    await _call(house, "suspend_climate", entity_id=THERMOSTAT, hours=2)
+    outdoors(house, 14)
+    await _after(house, 119)
+    assert _thermostat(house) == ("heat", 21)
+    await _after(house, 122)
+    assert _thermostat(house) == ("heat", 18)
+
+
+async def test_a_suspension_is_still_there_after_a_restart(house):
+    await _start(house, with_climate())
+    await _call(house, "suspend_climate", entity_id=THERMOSTAT)
+    await house.stop_integration()
+    await house.start_integration()
+    assert THERMOSTAT in _runner(house).kept.suspended
+
+
+async def test_resume_ends_a_pause_after_a_change_by_hand(house):
+    await _start(house, with_climate())
+    await _after(house, 5)
+    house.hass.states.async_set(THERMOSTAT, "heat", {"temperature": 25, "current_temperature": 17})
+    await house.hass.async_block_till_done()
+    devices = {device["entity"]: device for device in (await _shown(house))["devices"]}
+    assert devices[THERMOSTAT]["state"] == "paused" and devices[THERMOSTAT]["until"]
+    await _call(house, "resume_climate", entity_id=THERMOSTAT)
+    await house.hass.async_block_till_done()
+    assert _thermostat(house) == ("heat", 21)
+
+
+async def test_what_is_not_a_climate_device_cannot_be_suspended(house):
+    await _start(house, with_climate())
+    with pytest.raises(ServiceValidationError):
+        await _call(house, "suspend_climate", entity_id="light.hall")
+    with pytest.raises(ServiceValidationError):
+        await _call(house, "resume_climate", entity_id="light.hall")
+
+
+async def test_with_no_climate_rule_nothing_can_be_suspended(house):
+    await _start(house, make_schedule())
+    with pytest.raises(ServiceValidationError):
+        await _call(house, "suspend_climate", entity_id=THERMOSTAT)

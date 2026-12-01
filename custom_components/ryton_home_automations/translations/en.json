@@ -183,6 +183,30 @@
         }
       }
     },
+    "suspend_climate": {
+      "name": "Suspend a climate device",
+      "description": "The climate rules leave one device alone, for a number of hours or until it is resumed. It is kept in the house.",
+      "fields": {
+        "entity_id": {
+          "name": "Device",
+          "description": "A climate device of this house."
+        },
+        "hours": {
+          "name": "Hours",
+          "description": "How long, from 1 to 168. With none, it lasts until the device is resumed."
+        }
+      }
+    },
+    "resume_climate": {
+      "name": "Resume a climate device",
+      "description": "Ends a device's suspension, or its pause after a change by hand. It is set to the climate rule in force now.",
+      "fields": {
+        "entity_id": {
+          "name": "Device",
+          "description": "A climate device of this house."
+        }
+      }
+    },
     "end_away": {
       "name": "End away mode",
       "description": "Ends the client's away mode now. Each room goes to where the schedule has it."
