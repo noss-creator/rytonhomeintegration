@@ -137,6 +137,16 @@
         }
       }
     },
+    "set_auto_close": {
+      "name": "Set closing after opening",
+      "description": "Switches off, or back on, the closing of every gate and door the schedule says closes by itself after it is opened. It stays until it is set again.",
+      "fields": {
+        "auto_close": {
+          "name": "Closing after opening",
+          "description": "On or off."
+        }
+      }
+    },
     "days_in_dates": {
       "name": "Days in a span of dates",
       "description": "Returns which of the schedule's days occur between two dates, for choosing the days a temporary change touches.",

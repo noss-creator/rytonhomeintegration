@@ -49,6 +49,7 @@ SERVICE_ADD_CHANGE = "add_change"
 SERVICE_REMOVE_CHANGE = "remove_change"
 SERVICE_LIST_CHANGES = "list_changes"
 SERVICE_SET_ROOM_SCHEDULING = "set_room_scheduling"
+SERVICE_SET_AUTO_CLOSE = "set_auto_close"
 SERVICE_DAYS_IN_DATES = "days_in_dates"
 SERVICE_START_AWAY = "start_away"
 SERVICE_SET_ROOM_NIGHT = "set_room_night"
@@ -59,6 +60,7 @@ REMOVE_CHANGE_SCHEMA = vol.Schema({vol.Required("id"): cv.string})
 ROOM_SCHEDULING_SCHEMA = vol.Schema(
     {vol.Required("room"): cv.string, vol.Required("scheduling"): vol.In(["on", "off"])}
 )
+AUTO_CLOSE_SCHEMA = vol.Schema({vol.Required("auto_close"): vol.In(["on", "off"])})
 ROOM_NIGHT_SCHEMA = vol.Schema(
     {
         vol.Required("room"): cv.string,
@@ -300,6 +302,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         return {"rooms_off": list(scheduler.rooms_off)}
 
+    async def handle_set_auto_close(call: ServiceCall) -> ServiceResponse:
+        """The whole house's switch for covers that close by themselves."""
+        await scheduler.async_set_auto_close(call.data["auto_close"] == "on")
+        return {"auto_close": "on" if scheduler.auto_close_on else "off"}
+
     async def handle_set_room_night(call: ServiceCall) -> ServiceResponse:
         """Give a room its own Night, or take it away. It stays until it is set again."""
         how = {key: call.data[key] for key in ("minutes", "at") if key in call.data}
@@ -367,6 +374,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             ROOM_SCHEDULING_SCHEMA,
             SupportsResponse.OPTIONAL,
         ),
+        (SERVICE_SET_AUTO_CLOSE, handle_set_auto_close, AUTO_CLOSE_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_DAYS_IN_DATES, handle_days_in_dates, DAYS_IN_DATES_SCHEMA, SupportsResponse.ONLY),
         (SERVICE_START_AWAY, handle_start_away, START_AWAY_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_SET_ROOM_NIGHT, handle_set_room_night, ROOM_NIGHT_SCHEMA, SupportsResponse.OPTIONAL),
@@ -446,6 +454,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         SERVICE_REMOVE_CHANGE,
         SERVICE_LIST_CHANGES,
         SERVICE_SET_ROOM_SCHEDULING,
+        SERVICE_SET_AUTO_CLOSE,
         SERVICE_DAYS_IN_DATES,
         SERVICE_START_AWAY,
         SERVICE_END_AWAY,

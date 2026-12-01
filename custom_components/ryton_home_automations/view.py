@@ -361,6 +361,18 @@ async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> 
         "rooms": rooms,
         "rooms_off": list(scheduler.rooms_off),
         "room_night": dict(scheduler.room_night),
+        # The gates and doors that close by themselves after they are
+        # opened, and the client's one switch for all of them.
+        "auto_close": {
+            "on": scheduler.auto_close_on,
+            "covers": [
+                {
+                    "name": (state.name if (state := hass.states.get(entity_id)) else entity_id),
+                    "seconds": seconds,
+                }
+                for entity_id, seconds in scheduler.auto_close_covers().items()
+            ],
+        },
         # What each automation that ran came to, newest first.
         "history": list(reversed(scheduler.history[-150:])),
         "changes": [change for change in scheduler.changes if not _ended(change, now)],

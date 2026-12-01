@@ -87,6 +87,16 @@ set_room_scheduling:
             - "on"
             - "off"
 
+set_auto_close:
+  fields:
+    auto_close:
+      required: true
+      selector:
+        select:
+          options:
+            - "on"
+            - "off"
+
 days_in_dates:
   fields:
     from:

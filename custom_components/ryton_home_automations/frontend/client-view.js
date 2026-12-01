@@ -1176,6 +1176,29 @@ class RytonClientView extends HTMLElement {
       </section>`
   }
 
+  /** The one switch for every gate and door that closes by itself. Shown only where the schedule has one. */
+  _autoCloseSection() {
+    const set = this._data.auto_close || {}
+    const covers = set.covers || []
+    if (!covers.length) return []
+    const on = set.on !== false
+    const wait = (seconds) => {
+      const whole = Math.round(seconds)
+      return whole % 60 === 0 && whole >= 60
+        ? `${whole / 60} minute${whole === 60 ? '' : 's'}`
+        : `${whole} second${whole === 1 ? '' : 's'}`
+    }
+    return [['q-close', 'Close after opening', `<section class="card">
+        <h2>Close after opening</h2>
+        <p><strong>${on ? 'On' : 'Off'}.</strong> ${on ? 'Each of these is closed by itself after it is opened:' : 'None of these is closed by itself now:'}</p>
+        ${covers.map((c) => `<div class="muted">${esc(c.name)}, after ${esc(wait(c.seconds))}</div>`).join('')}
+        <div class="row">
+          <button class="btn" data-do="auto-close" data-to="${on ? 'off' : 'on'}" ${this._busy ? 'disabled' : ''}>Turn closing after opening ${on ? 'off' : 'on'}</button>
+        </div>
+        <p class="muted">This is one switch for the whole house, and it stays until it is changed here.</p>
+      </section>`]]
+  }
+
   _quickTab() {
     const sections = [
       ['q-now', 'In place now', `<section class="card">
@@ -1187,6 +1210,7 @@ class RytonClientView extends HTMLElement {
       ['q-meal', 'Away for a meal', this._mealCard()],
       ['q-night', 'Night party', this._nightPartyCard()],
       ['q-day', 'Day party', this._partyCard()],
+      ...this._autoCloseSection(),
       ['q-clock', 'Clock', `<section class="card">
         <h2>Clock</h2>
         <p class="muted">How times are shown on these pages. The house itself keeps time on a 24-hour clock either way.</p>
@@ -2284,6 +2308,8 @@ class RytonClientView extends HTMLElement {
         return this._do(() => this._add({ kind: 'meal_out', meal: target.dataset.to }, id, id), 'Saved for that meal.')
       case 'switch':
         return this._do(() => this._service('set_room_scheduling', { room: id, scheduling: target.dataset.to }))
+      case 'auto-close':
+        return this._do(() => this._service('set_auto_close', { auto_close: target.dataset.to }))
       case 'until':
         return this._do(
           () => this._add({ kind: 'room_switch', room: id, scheduling: target.dataset.to }, today, this._until[id]),

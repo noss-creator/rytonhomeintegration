@@ -23,7 +23,9 @@ from homeassistant.components import persistent_notification
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import (
+    async_call_later,
     async_track_point_in_time,
+    async_track_state_change_event,
     async_track_time_change,
 )
 from homeassistant.helpers.storage import Store
@@ -40,6 +42,7 @@ from .engine.actions import (
 )
 from .engine.calendar_settings import wanted_settings
 from .engine.calendar_snapshot import CalendarDataError
+from .engine.auto_close import auto_close
 from .engine.away import OFF, ROOMS, motzei_end, rollover_at, schedule_date, schedule_presets
 from .engine.changes import AWAY
 from .engine.changes import FORMAT_VERSION as CHANGES_FORMAT_VERSION
@@ -147,6 +150,12 @@ class Scheduler:
         # Nothing runs from it.
         self.next_day: DayList | None = None
         self._list_listeners: list[Callable[[], None]] = []
+        # Covers that close by themselves so long after they are opened.
+        self._auto_close: dict[str, float] = {}
+        # The client's one switch for all of them. It is kept in the house.
+        self.auto_close_on = True
+        self._cover_watch: CALLBACK_TYPE | None = None
+        self._cover_timers: dict[str, CALLBACK_TYPE] = {}
 
     def async_listen(self, listener: Callable[[], Awaitable[None]]) -> CALLBACK_TYPE:
         """Call ``listener`` each time the house takes a schedule."""
@@ -256,6 +265,8 @@ class Scheduler:
             if isinstance(room_night, dict)
             else {}
         )
+        self.auto_close_on = kept.get("auto_close_on") is not False
+        self._watch_covers()
 
     async def _async_save(self) -> None:
         await self._store.async_save(
@@ -273,6 +284,7 @@ class Scheduler:
                 "format_version": CHANGES_FORMAT_VERSION,
                 "rooms_off": self.rooms_off,
                 "room_night": self.room_night,
+                "auto_close_on": self.auto_close_on,
                 "changes": self.changes,
             }
         )
@@ -497,6 +509,7 @@ class Scheduler:
         self.last_run = dt_util.now()
         self._ran = set()
         await self._async_save()
+        self._watch_covers()
         for listener in list(self._listeners):
             await listener()
         await self.async_rebuild(recover=False)
@@ -935,7 +948,90 @@ class Scheduler:
             self._rollover()
             self._rollover = None
 
+    # --- covers that close by themselves ----------------------------------
+
+    @callback
+    def _stop_watching_covers(self) -> None:
+        if self._cover_watch is not None:
+            self._cover_watch()
+            self._cover_watch = None
+        for cancel in self._cover_timers.values():
+            cancel()
+        self._cover_timers = {}
+
+    @callback
+    def _watch_covers(self) -> None:
+        """Watch each cover the house settings say closes by itself.
+
+        This is no part of a day's list: it answers the cover being opened,
+        at any time and by anyone. One already open is closed after its wait.
+        """
+        self._stop_watching_covers()
+        self._auto_close = auto_close((self.schedule or {}).get("settings"))
+        if not self._auto_close or not self.auto_close_on:
+            return
+        self._cover_watch = async_track_state_change_event(
+            self.hass, list(self._auto_close), self._cover_changed
+        )
+        for entity_id in self._auto_close:
+            state = self.hass.states.get(entity_id)
+            if state is not None and state.state == "open":
+                self._close_later(entity_id)
+
+    def auto_close_covers(self) -> dict[str, float]:
+        """Each cover the schedule says closes by itself, with its wait."""
+        return dict(self._auto_close)
+
+    async def async_set_auto_close(self, on: bool) -> None:
+        """The client's switch for the whole house. It has no end date.
+
+        It is only for the covers the schedule says close by themselves.
+        """
+        self.auto_close_on = bool(on)
+        await self._async_save_changes()
+        self._watch_covers()
+        self._lists_changed()
+
+    @callback
+    def _cover_changed(self, event: Any) -> None:
+        entity_id = event.data["entity_id"]
+        new, old = event.data.get("new_state"), event.data.get("old_state")
+        if new is None or new.state != "open":
+            # Closed by hand, or on its way: nothing is left to do.
+            if new is None or new.state in ("closed", "closing"):
+                cancel = self._cover_timers.pop(entity_id, None)
+                if cancel is not None:
+                    cancel()
+            return
+        if old is not None and old.state == "open":
+            return
+        self._close_later(entity_id)
+
+    @callback
+    def _close_later(self, entity_id: str) -> None:
+        seconds = self._auto_close.get(entity_id)
+        if seconds is None:
+            return
+        cancel = self._cover_timers.pop(entity_id, None)
+        if cancel is not None:
+            cancel()
+
+        async def close(now: datetime) -> None:
+            self._cover_timers.pop(entity_id, None)
+            state = self.hass.states.get(entity_id)
+            if state is None or state.state != "open":
+                return
+            try:
+                await self.hass.services.async_call(
+                    "cover", "close_cover", {"entity_id": entity_id}, blocking=True
+                )
+            except Exception as err:  # noqa: BLE001 - never let it stop anything else
+                self.report(f"Could not close {entity_id} after it was opened: {err}")
+
+        self._cover_timers[entity_id] = async_call_later(self.hass, seconds, close)
+
     @callback
     def async_stop(self) -> None:
+        self._stop_watching_covers()
         self._cancel_timers()
         self.async_stop_run_through()

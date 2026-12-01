@@ -183,7 +183,8 @@ class Syncer:
         devices = dr.async_get(self.hass)
         entities = []
         for entry in er.async_get(self.hass).entities.values():
-            if entry.disabled_by is not None:
+            # One disabled, or hidden in Home Assistant, is not shown in the form.
+            if entry.disabled_by is not None or entry.hidden_by is not None:
                 continue
             area_id = entry.area_id
             if area_id is None and entry.device_id:
