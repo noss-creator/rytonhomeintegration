@@ -142,3 +142,46 @@ def test_what_a_scene_sets_is_sent_with_it():
         {"entity_id": "light.kitchen_spots", "name": "Spots"},
         {"entity_id": "scene.kitchen_day", "name": "Kitchen Day", "sets": sets},
     ]
+
+
+# --- climate ---------------------------------------------------------------
+
+
+def test_the_kinds_that_start_in_climate_are_marked():
+    entities = [
+        {"entity_id": "climate.den", "name": "Thermostat", "area_id": AREAS[0]["id"], "controls": [{"key": "x"}]},
+        {"entity_id": "fan.den", "name": "Fan", "area_id": AREAS[0]["id"]},
+        {"entity_id": "humidifier.den", "name": "Humidifier", "area_id": AREAS[0]["id"], "controls": [{"key": "x"}]},
+        {"entity_id": "water_heater.den", "name": "Boiler", "area_id": AREAS[0]["id"], "controls": [{"key": "x"}]},
+        {"entity_id": "light.den", "name": "Lamp", "area_id": AREAS[0]["id"]},
+    ]
+    inventory = build_inventory(FLOORS, AREAS, entities)
+    rooms = [room for floor in inventory["floors"] for room in floor["rooms"]]
+    rooms += inventory["rooms_with_no_floor"]
+    marked = {
+        entity["entity_id"]: entity.get("climate")
+        for room in rooms
+        for entity in room["entities"]
+    }
+    assert marked == {
+        "climate.den": True, "fan.den": True, "humidifier.den": True,
+        "water_heater.den": None, "light.den": None,
+    }
+
+
+def test_the_outdoor_sources_and_the_unit_are_sent():
+    sources = [
+        {"entity_id": "weather.home", "name": "Home"},
+        {"entity_id": "sensor.porch_temperature", "name": None},
+    ]
+    inventory = build_inventory(FLOORS, AREAS, ENTITIES, outdoor_sources=sources, temperature_unit="°F")
+    assert inventory["outdoor_sources"] == [
+        {"entity_id": "sensor.porch_temperature", "name": "sensor.porch_temperature"},
+        {"entity_id": "weather.home", "name": "Home"},
+    ]
+    assert inventory["temperature_unit"] == "°F"
+
+
+def test_with_no_outdoor_source_nothing_is_added():
+    inventory = build_inventory(FLOORS, AREAS, ENTITIES)
+    assert "outdoor_sources" not in inventory and "temperature_unit" not in inventory

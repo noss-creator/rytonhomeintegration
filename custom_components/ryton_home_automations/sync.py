@@ -182,10 +182,26 @@ class Syncer:
         ]
         devices = dr.async_get(self.hass)
         entities = []
+        # The sensors and weather services the outdoor temperature can be read from.
+        sources = []
         for entry in er.async_get(self.hass).entities.values():
             # One disabled, or hidden in Home Assistant, is not shown in the form.
             if entry.disabled_by is not None or entry.hidden_by is not None:
                 continue
+            if entry.domain == "weather" or (
+                entry.domain == "sensor"
+                and (entry.device_class or entry.original_device_class) == "temperature"
+            ):
+                reported = self.hass.states.get(entry.entity_id)
+                sources.append(
+                    {
+                        "entity_id": entry.entity_id,
+                        "name": (reported.name if reported else None)
+                        or entry.name
+                        or entry.original_name
+                        or entry.entity_id,
+                    }
+                )
             area_id = entry.area_id
             if area_id is None and entry.device_id:
                 device = devices.async_get(entry.device_id)
@@ -218,7 +234,11 @@ class Syncer:
                     ),
                 }
             )
-        return build_inventory(floors, areas, entities)
+        return build_inventory(
+            floors, areas, entities,
+            outdoor_sources=sources,
+            temperature_unit=self.hass.config.units.temperature_unit,
+        )
 
     def _scene_sets(self, entity_id: str) -> dict[str, str]:
         """What a scene made in Home Assistant sets each of its entities to, in words.

@@ -11,6 +11,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from .climate import STARTS_IN_CLIMATE
 from .day_list import check_schedule
 from .time_resolver import ScheduleError
 
@@ -91,6 +92,8 @@ def build_inventory(
     floors: Iterable[Mapping[str, Any]],
     areas: Iterable[Mapping[str, Any]],
     entities: Iterable[Mapping[str, Any]],
+    outdoor_sources: Iterable[Mapping[str, Any]] = (),
+    temperature_unit: str | None = None,
 ) -> dict[str, Any]:
     """Arrange the house's floors, rooms and schedulable entities for the website.
 
@@ -101,6 +104,11 @@ def build_inventory(
     to, in words, and ``controls``: its other settings, as the form draws
     them. An entity of another kind with nothing to set, as a sensor, is left
     out. Everything is sorted, so the same house always gives the same result.
+
+    An entity of a kind that starts in Climate is marked ``climate``.
+    ``outdoor_sources`` are the sensors and weather services the outdoor
+    temperature can be read from, each with ``entity_id`` and ``name``, and
+    ``temperature_unit`` is the house's own unit.
     """
     by_room: dict[str | None, list[dict[str, Any]]] = {}
     for entity in entities:
@@ -111,6 +119,8 @@ def build_inventory(
         for key in ("options", "dimmable", "position", "sets", "controls"):
             if entity.get(key):
                 record[key] = entity[key]
+        if entity_id.split(".", 1)[0] in STARTS_IN_CLIMATE:
+            record["climate"] = True
         by_room.setdefault(entity.get("area_id"), []).append(record)
 
     def room(area: Mapping[str, Any]) -> dict[str, Any]:
@@ -138,7 +148,17 @@ def build_inventory(
         )
 
     known_area_ids = {a["id"] for a in known_areas}
+    climate: dict[str, Any] = {}
+    sources = sorted(
+        ({"entity_id": s["entity_id"], "name": s.get("name") or s["entity_id"]} for s in outdoor_sources),
+        key=lambda s: s["entity_id"],
+    )
+    if sources:
+        climate["outdoor_sources"] = sources
+    if temperature_unit:
+        climate["temperature_unit"] = temperature_unit
     return {
+        **climate,
         "floors": result_floors,
         "rooms_with_no_floor": sorted(
             (room(a) for a in known_areas if a.get("floor_id") not in known_floor_ids),
