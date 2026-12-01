@@ -44,7 +44,7 @@ def test_an_air_conditioner():
             387,
         )
     )
-    assert list(found) == ["hvac_mode", "temperature"]
+    assert list(found) == ["hvac_mode", "temperature", "temperature_range"]
     assert labels(found["hvac_mode"]) == ["Off", "Cool", "Heat", "Fan only"]
     cool = found["hvac_mode"]["options"][1]
     assert (cool["service"], cool["data"], cool["expect"]) == (
@@ -62,7 +62,7 @@ def test_an_alarm_panel_arms_and_disarms_only_without_a_code():
     free = by_key(
         controls_for("alarm_control_panel.odd", {"code_arm_required": False, "code_format": None}, 47)
     )
-    assert labels(free["state"]) == ["Arm home", "Arm away", "Arm night", "Arm vacation", "Disarm"]
+    assert labels(free["state"]) == ["Arm home", "Arm away", "Arm night", "Arm vacation", "Disarm", "Trigger"]
     assert free["state"]["options"][0]["service"] == "alarm_arm_home"
     coded = by_key(
         controls_for("alarm_control_panel.odd", {"code_arm_required": False, "code_format": "number"}, 3)
@@ -87,7 +87,9 @@ def test_the_other_kinds_of_the_odd_room():
     assert number["value"]["expect"] == {"state": True, "tolerance": 5}
     assert labels(by_key(controls_for("siren.odd", {}, 3))["state"]) == ["On", "Off"]
     vacuum = by_key(controls_for("vacuum.odd", {"fan_speed_list": ["Quiet", "Max"]}, 13884))
-    assert labels(vacuum["command"]) == ["Start cleaning", "Pause", "Stop", "Return to dock"]
+    assert labels(vacuum["command"]) == [
+        "Start cleaning", "Pause", "Stop", "Return to dock", "Clean spot", "Locate",
+    ]
     assert labels(vacuum["fan_speed"]) == ["Quiet", "Max"]
     assert labels(by_key(controls_for("valve.odd", {}, 3))["state"]) == ["Open", "Closed"]
     boiler = by_key(
@@ -233,3 +235,84 @@ def test_a_press_is_not_done_again_when_the_house_catches_up():
     assert caught_up == ["set_hvac_mode"]
     assert by_key(controls_for("button.x", {}, 0))["press"]["options"][0]["once"] is True
     assert "once" not in by_key(controls_for("lock.x", {}, 0))["state"]["options"][0]
+
+
+def test_a_light_gets_its_colour_white_and_effects():
+    bulb = by_key(
+        controls_for(
+            "light.odd_color_bulb",
+            {
+                "supported_color_modes": ["color_temp", "rgb"],
+                "min_color_temp_kelvin": 2200, "max_color_temp_kelvin": 6500,
+                "effect_list": ["Colorloop", "Candle"],
+            },
+            44,
+        )
+    )
+    assert list(bulb) == ["color", "color_temp", "effect"]
+    assert bulb["color"]["type"] == "color" and bulb["color"]["field"] == "rgb_color"
+    assert bulb["color"]["group"] == bulb["color_temp"]["group"] == "color"
+    assert (bulb["color_temp"]["min"], bulb["color_temp"]["max"]) == (2200, 6500)
+    assert labels(bulb["effect"]) == ["Colorloop", "Candle"]
+    lamp = by_key(controls_for("light.lamp", {"supported_color_modes": ["color_temp"]}, 40))
+    assert list(lamp) == ["color_temp"]
+    assert controls_for("light.plain", {"supported_color_modes": ["onoff"]}, 0) == []
+
+
+def test_a_lights_colour_goes_in_the_call_that_switches_it_on():
+    colour = {"key": "color", "service": "turn_on", "data": {"rgb_color": [255, 0, 0]}, "says": "Colour: red"}
+    effect = {
+        "key": "effect", "service": "turn_on", "data": {"effect": "Candle"}, "says": "Effect: Candle",
+        "expect": {"attribute": "effect", "text": "Candle"},
+    }
+    action = {"state": "on", "brightness_pct": 50, "fade_seconds": 3, "set": [colour, effect]}
+    got = calls({"odd": {"entities": {"light.bulb": action}}})
+    assert len(got) == 1 and got[0].service == "turn_on"
+    assert dict(got[0].data) == {
+        "brightness_pct": 50, "transition": 3, "rgb_color": [255, 0, 0], "effect": "Candle",
+    }
+    assert got[0].expected.is_met("on", {"brightness": 128, "effect": "Candle"})
+    assert not got[0].expected.is_met("on", {"brightness": 128, "effect": None})
+    assert not got[0].expected.is_met("off", {"brightness": 128, "effect": "Candle"})
+    # Two colours are never sent together: the last one wins.
+    white = {"service": "turn_on", "data": {"color_temp_kelvin": 3000}}
+    both = calls({"odd": {"entities": {"light.bulb": {"state": "on", "set": [colour, white]}}}})
+    assert dict(both[0].data) == {"color_temp_kelvin": 3000}
+    # With no setting of its own, the light is still switched on by it.
+    alone = calls({"odd": {"entities": {"light.bulb": {"set": [white]}}}})
+    assert [(c.service, dict(c.data)) for c in alone] == [("turn_on", {"color_temp_kelvin": 3000})]
+    assert describe_action(action) == "On, 50%, Colour: red, Effect: Candle"
+
+
+def test_a_thermostats_low_and_high_are_sent_together():
+    found = by_key(
+        controls_for(
+            "climate.t",
+            {"hvac_modes": ["heat_cool"], "min_temp": 45, "max_temp": 86, "swing_horizontal_modes": ["on", "off"]},
+            1 | 2 | 512,
+        )
+    )
+    assert list(found) == ["hvac_mode", "temperature", "temperature_range", "swing_horizontal_mode"]
+    both = found["temperature_range"]
+    assert both["type"] == "range" and both["fields"] == ["target_temp_low", "target_temp_high"]
+    assert both["group"] == found["temperature"]["group"] == "temperature"
+    command = {
+        "service": "set_temperature", "data": {"target_temp_low": 68, "target_temp_high": 74},
+        "expect": {"all": [
+            {"attribute": "target_temp_low", "value": 68, "tolerance": 0.5},
+            {"attribute": "target_temp_high", "value": 74, "tolerance": 0.5},
+        ]},
+    }
+    got = calls({"odd": {"entities": {"climate.t": {"set": [command]}}}})
+    assert got[0].expected.is_met("heat_cool", {"target_temp_low": 68, "target_temp_high": 74})
+    assert not got[0].expected.is_met("heat_cool", {"target_temp_low": 68, "target_temp_high": 80})
+
+
+def test_a_vacuum_spot_and_an_alarm_trigger():
+    vacuum = by_key(controls_for("vacuum.odd", {}, 13884))
+    assert labels(vacuum["command"])[-2:] == ["Clean spot", "Locate"]
+    panel = by_key(controls_for("alarm_control_panel.odd", {"code_format": None}, 47))
+    trigger = panel["state"]["options"][-1]
+    assert trigger["label"] == "Trigger" and trigger["once"] is True
+    coded = controls_for("alarm_control_panel.odd", {"code_arm_required": True, "code_format": "number"}, 63)
+    assert coded == []

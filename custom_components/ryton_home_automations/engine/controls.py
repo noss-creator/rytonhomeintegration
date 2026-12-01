@@ -108,6 +108,32 @@ def _number(
     return control
 
 
+def _range(
+    key: str,
+    label: str,
+    service: str,
+    fields: tuple[str, str],
+    low: Any,
+    high: Any,
+    step: Any = 1,
+    unit: str = "",
+    *,
+    tolerance: float = 0.5,
+) -> dict[str, Any] | None:
+    """A low and a high number sent together, each checked on its own attribute."""
+    control = _number(key, label, service, fields[0], low, high, step, unit)
+    if control is None:
+        return None
+    del control["field"]
+    control.update(
+        type="range",
+        fields=list(fields),
+        labels=["Low", "High"],
+        expect={"all": [{"attribute": name, "tolerance": tolerance} for name in fields]},
+    )
+    return control
+
+
 def _from_list(
     key: str, label: str, service: str, field: str, values: Any, attribute: str | None = None
 ) -> dict[str, Any] | None:
@@ -168,6 +194,10 @@ def known_controls(
                     )
         if not attributes.get("code_format"):
             options.append(_option("Disarm", "alarm_disarm", states=["disarmed"]))
+            if has(8):
+                options.append(
+                    _option("Trigger", "alarm_trigger", once=True, states=["triggered", "pending"])
+                )
         found = [_choice("state", "Alarm", options)]
 
     elif domain in ("button", "input_button"):
@@ -185,6 +215,14 @@ def known_controls(
             )
             if has(1)
             else None,
+            _range(
+                "temperature_range", "Low and high temperature", "set_temperature",
+                ("target_temp_low", "target_temp_high"),
+                attributes.get("min_temp"), attributes.get("max_temp"),
+                attributes.get("target_temp_step") or 1, unit, tolerance=0.5,
+            )
+            if has(2)
+            else None,
             _number(
                 "humidity", "Target humidity", "set_humidity", "humidity",
                 attributes.get("min_humidity", 30), attributes.get("max_humidity", 99), 1, "%",
@@ -201,7 +239,17 @@ def known_controls(
             _from_list("swing_mode", "Swing", "set_swing_mode", "swing_mode", attributes.get("swing_modes"), "swing_mode")
             if has(32)
             else None,
+            _from_list(
+                "swing_horizontal_mode", "Sideways swing", "set_swing_horizontal_mode",
+                "swing_horizontal_mode", attributes.get("swing_horizontal_modes"), "swing_horizontal_mode",
+            )
+            if has(512)
+            else None,
         ]
+        # One target temperature or a low and a high, never both.
+        for control in found:
+            if control and control["key"] in ("temperature", "temperature_range"):
+                control["group"] = "temperature"
 
     elif domain == "cover":
         # Open, closed and a position are settings of the schedule's own.
@@ -252,6 +300,36 @@ def known_controls(
             ),
             _from_list("mode", "Mode", "set_mode", "mode", attributes.get("available_modes"), "mode")
             if has(1)
+            else None,
+        ]
+
+    elif domain == "light":
+        # On, off and a brightness are settings of the schedule's own. These
+        # go with switching the light on, in the same call.
+        modes = attributes.get("supported_color_modes")
+        modes = set(modes) if isinstance(modes, (list, tuple)) else set()
+        white = _number(
+            "color_temp", "White temperature", "turn_on", "color_temp_kelvin",
+            attributes.get("min_color_temp_kelvin") or 2000,
+            attributes.get("max_color_temp_kelvin") or 6500,
+            50, "K", expect={"attribute": "color_temp_kelvin", "tolerance": 100},
+        ) if modes & {"color_temp", "rgbww"} else None
+        # A colour is sent and not checked: a light reports it back rounded,
+        # and scaled to its brightness.
+        colour = (
+            {"key": "color", "label": "Colour", "type": "color", "service": "turn_on", "field": "rgb_color"}
+            if modes & {"hs", "xy", "rgb", "rgbw", "rgbww"}
+            else None
+        )
+        # One or the other, never both.
+        for control in (white, colour):
+            if control:
+                control["group"] = "color"
+        found = [
+            colour,
+            white,
+            _from_list("effect", "Effect", "turn_on", "effect", attributes.get("effect_list"), "effect")
+            if has(4)
             else None,
         ]
 
@@ -347,6 +425,8 @@ def known_controls(
                     *([_option("Pause", "pause", once=True, states=["paused", "idle", "docked"])] if has(4) else []),
                     *([_option("Stop", "stop", once=True)] if has(8) else []),
                     *([_option("Return to dock", "return_to_base", once=True, states=["returning", "docked"])] if has(16) else []),
+                    *([_option("Clean spot", "clean_spot", once=True, states=["cleaning"])] if has(1024) else []),
+                    *([_option("Locate", "locate", once=True)] if has(512) else []),
                 ],
             ),
             _from_list("fan_speed", "Suction", "set_fan_speed", "fan_speed", attributes.get("fan_speed_list"), "fan_speed")
@@ -546,6 +626,18 @@ def _number_of(value: Any) -> float | None:
         return None
 
 
+def _plain(value: Any) -> bool:
+    """A value a command may carry: text, a number, yes or no, or a short
+    list of numbers, as a colour."""
+    if isinstance(value, (str, int, float, bool)):
+        return True
+    return (
+        isinstance(value, list)
+        and 1 <= len(value) <= 5
+        and all(isinstance(part, (int, float)) and not isinstance(part, bool) for part in value)
+    )
+
+
 def check_commands(entity_id: str, commands: Any) -> list[Mapping[str, Any]]:
     """Return an action's ``set`` as a list of commands, or raise ScheduleError."""
     if not isinstance(commands, list) or not commands:
@@ -560,7 +652,7 @@ def check_commands(entity_id: str, commands: Any) -> list[Mapping[str, Any]]:
             raise ScheduleError(f"{entity_id}: {service!r} is not a command")
         data = command.get("data", {})
         if not isinstance(data, Mapping) or any(
-            not isinstance(key, str) or key == "entity_id" or not isinstance(value, (str, int, float, bool))
+            not isinstance(key, str) or key == "entity_id" or not _plain(value)
             for key, value in data.items()
         ):
             raise ScheduleError(f"{entity_id}: the values of {service} are not understood")
@@ -572,6 +664,9 @@ def check_commands(entity_id: str, commands: Any) -> list[Mapping[str, Any]]:
 
 def is_met(expect: Mapping[str, Any], state: str | None, attributes: Mapping[str, Any]) -> bool:
     """Whether an entity reports what a command expects of it."""
+    every = expect.get("all")
+    if isinstance(every, list):
+        return all(isinstance(part, Mapping) and is_met(part, state, attributes) for part in every)
     states = expect.get("states")
     if isinstance(states, list) and states and state not in states:
         return False

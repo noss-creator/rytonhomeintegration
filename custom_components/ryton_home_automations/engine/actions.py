@@ -11,7 +11,7 @@ Nothing here talks to Home Assistant. It only decides what to ask for.
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta
 from typing import Any
 
@@ -22,6 +22,14 @@ from .time_resolver import ScheduleError
 _COVER = "cover"
 _SELECTS = ("select", "input_select")
 _SCENE = "scene"
+
+# The ways a light is given a colour. One call can hold only one of them.
+_COLOURS = frozenset(
+    {
+        "rgb_color", "rgbw_color", "rgbww_color", "hs_color", "xy_color",
+        "color_name", "color_temp_kelvin", "white",
+    }
+)
 
 # How far a reported brightness or position may be from the one asked for.
 _BRIGHTNESS_TOLERANCE = 3  # out of 255
@@ -38,8 +46,12 @@ class Expected:
     tolerance: float = 0
     # For a command of ``set``: what the schedule says the entity should report.
     expect: Mapping[str, Any] | None = None
+    # For commands sent in the same call as the entity's own setting.
+    also: tuple[Mapping[str, Any], ...] = ()
 
     def is_met(self, state: str | None, attributes: Mapping[str, Any]) -> bool:
+        if any(not command_is_met(part, state, attributes) for part in self.also):
+            return False
         if self.expect is not None:
             return command_is_met(self.expect, state, attributes)
         if self.states and state not in self.states:
@@ -245,6 +257,29 @@ def _entity_calls(
         if catching_up and command.get("once") is True:
             continue
         expect = command.get("expect")
+        if domain == "light" and command["service"] == "turn_on":
+            # A light's colour, white temperature and effect go in the call
+            # that switches it on, so a fade covers them too.
+            first = calls[0] if calls and calls[0].service == "turn_on" else None
+            if first is None:
+                fade = own.get("fade_seconds", automation_fade)
+                first = Call(
+                    room, entity_id, domain, "turn_on",
+                    {"transition": fade} if fade else {}, Expected(("on",)),
+                )
+                calls.insert(0, first)
+            data = dict(first.data)
+            added = dict(command.get("data") or {})
+            if _COLOURS & set(added):
+                # Home Assistant refuses two colours in one call: the last wins.
+                for key in _COLOURS:
+                    data.pop(key, None)
+            data.update(added)
+            calls[0] = replace(
+                first, data=data,
+                expected=replace(first.expected, also=(*first.expected.also, *([expect] if expect else []))),
+            )
+            continue
         calls.append(
             Call(
                 room, entity_id, domain, command["service"], dict(command.get("data") or {}),
