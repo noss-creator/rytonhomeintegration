@@ -59,6 +59,7 @@ from .time_resolver import (
 
 FORMAT_VERSION = 1
 NIGHT = "night"
+MORNING = "morning"
 
 
 @dataclass(frozen=True)
@@ -119,6 +120,10 @@ class DayList:
     # The rooms the schedule gives a Night time of their own, each with that
     # time: what the client's child or adult night mode is counted from.
     night_rooms: Mapping[str, datetime] = field(default_factory=dict)
+    # When Morning runs on this date, and the rooms the schedule gives a
+    # Morning time of their own, each with that time.
+    morning_usual: datetime | None = None
+    morning_rooms: Mapping[str, datetime] = field(default_factory=dict)
 
     @property
     def moments(self) -> tuple[ScheduledAutomation, ...]:
@@ -677,6 +682,9 @@ def _base_list(
     night_usual: datetime | None = None
     room_times: Any = None
     night_rooms: dict[str, datetime] = {}
+    morning_usual: datetime | None = None
+    morning_times: Any = None
+    morning_rooms: dict[str, datetime] = {}
     simcha_at: datetime | None = None
     simcha_rooms: set[str] = set()
     seen: set[str] = set()
@@ -701,6 +709,9 @@ def _base_list(
         rooms_scheduled = out_for_meal(automation)
         rooms_now = changed_rooms(automation_id, rooms_scheduled)
 
+        if automation_id == MORNING:
+            morning_usual = when
+            morning_times = automation.get("room_times")
         if automation_id == NIGHT:
             night_usual = when
             room_times = automation.get("room_times")
@@ -850,6 +861,10 @@ def _base_list(
                 if room not in late_rooms
             },
         )
+    if morning_usual is not None and isinstance(morning_times, Mapping) and morning_times:
+        automations, morning_rooms = _with_room_mornings(
+            automations, morning_times, day, day_start, tz, night_usual
+        )
     automations.sort(key=lambda a: a.time)
     automations = _cycles_win(automations)
     cycle_steps = [step for automation in automations for step in _cycle_steps(automation)]
@@ -863,6 +878,8 @@ def _base_list(
         tuple(sorted(cycle_steps, key=lambda a: a.time)),
         night_usual=night_usual,
         night_rooms=night_rooms,
+        morning_usual=morning_usual,
+        morning_rooms=morning_rooms,
     )
 
 
@@ -1110,3 +1127,83 @@ def _with_room_nights(
             )
         )
     return automations, bases
+
+
+ROOM_MORNING = "morning#own:"
+
+
+def room_morning_time(
+    room_time: Any,
+    morning: datetime,
+    day: date,
+    day_start: datetime,
+    tz: tzinfo,
+    night: datetime | None = None,
+) -> datetime | None:
+    """When a room has its own Morning on ``day``, or None where it runs with the house.
+
+    The schedule gives the room a time: so many minutes from Morning, or a
+    clock time. It has to fall after the day's start and before Night
+    (before the day starts over, on a date with no Night). A time that
+    does not fit, or one that is Morning's own, is dropped.
+    """
+    try:
+        check_room_time(room_time)
+    except ScheduleError:
+        return None
+    if "minutes" in room_time:
+        moment = morning + timedelta(minutes=room_time["minutes"])
+    else:
+        moment = _clock_on(day, room_time["at"], day_start, tz)
+    end = night
+    if end is None or end <= morning:
+        end = datetime.combine(day + timedelta(days=1), day_start.timetz().replace(tzinfo=None), tz)
+    if not day_start < moment < end or moment == morning:
+        return None
+    return moment
+
+
+def _with_room_mornings(
+    automations: list[ScheduledAutomation],
+    room_times: Mapping[str, Any],
+    day: date,
+    day_start: datetime,
+    tz: tzinfo,
+    night: datetime | None = None,
+) -> tuple[list[ScheduledAutomation], dict[str, datetime]]:
+    """Give each room that has one its own Morning. Also each such room's time.
+
+    The room's Morning settings run at its own time, and the house's
+    Morning no longer runs in that room. Where its own Morning is later:
+    from the house's Morning until then, automations skip the room, so it
+    stays as the night left it. Where it is earlier, nothing else changes.
+
+    A room Morning sets nothing in still has its time returned: its
+    climate goes by it.
+    """
+    times: dict[str, datetime] = {}
+    morning = next((a for a in automations if a.id == MORNING and not a.alongside), None)
+    if morning is None:
+        return automations, times
+    for room in sorted(room for room in room_times if isinstance(room, str)):
+        moment = room_morning_time(room_times[room], morning.time, day, day_start, tz, night)
+        if moment is None:
+            continue
+        times[room] = moment
+        body = morning.rooms.get(room)
+        if body is None:
+            continue
+        automations = [
+            replace(a, rooms={r: b for r, b in a.rooms.items() if r != room})
+            if room in a.rooms and (a is morning or morning.time <= a.time <= moment)
+            else a
+            for a in automations
+        ]
+        morning = next(a for a in automations if a.id == MORNING and not a.alongside)
+        automations.append(
+            ScheduledAutomation(
+                f"{ROOM_MORNING}{room}", "Morning, the room's own time", moment,
+                morning.fade_seconds, {room: body}, part_of=MORNING,
+            )
+        )
+    return automations, times
