@@ -166,10 +166,13 @@ def test_a_morning_switched_off_has_no_room_times():
     assert [a.id for a in got.automations] == ["sunset", "night"]
 
 
-def test_other_automations_do_not_have_room_times():
+def test_a_rooms_time_on_another_automation_is_not_its_morning():
+    """Since 0.37.0 any automation can have room_times (test_room_own_time)."""
     schedule = make_schedule()
     automation(schedule, "sunset")["room_times"] = {"hall": {"minutes": 60}}
-    assert build(schedule, TUESDAY) == build(make_schedule(), TUESDAY)
+    got = build(schedule, TUESDAY)
+    assert got.morning_rooms == {}
+    assert got.night_rooms == {}
 
 
 def test_a_rooms_own_night_and_morning_together():

@@ -685,6 +685,8 @@ def _base_list(
     morning_usual: datetime | None = None
     morning_times: Any = None
     morning_rooms: dict[str, datetime] = {}
+    # The rooms' own times on every other automation, by the automation.
+    own_times: dict[str, Mapping[str, Any]] = {}
     simcha_at: datetime | None = None
     simcha_rooms: set[str] = set()
     seen: set[str] = set()
@@ -715,6 +717,10 @@ def _base_list(
         if automation_id == NIGHT:
             night_usual = when
             room_times = automation.get("room_times")
+        if automation_id not in (MORNING, NIGHT) and isinstance(
+            automation.get("room_times"), Mapping
+        ):
+            own_times[automation_id] = automation["room_times"]
         if automation_id == NIGHT and (simcha or simcha_changes):
             simcha_set = settings.get("simcha") or {}
             night_time = simcha_set.get("night_time")
@@ -785,6 +791,8 @@ def _base_list(
         when = changed_time(applies.id, scheduled, allow)
         rooms_scheduled = out_for_meal(automation)
         rooms_now = changed_rooms(applies.id, rooms_scheduled)
+        if isinstance(automation.get("room_times"), Mapping):
+            own_times[applies.id] = automation["room_times"]
         automations.append(
             ScheduledAutomation(
                 applies.id,
@@ -825,6 +833,11 @@ def _base_list(
                 {room: found.rooms[room]}, part_of=found.id, alongside=found.alongside,
             )
         )
+
+    # A room the schedule gives a time of its own on an automation runs it
+    # then. The client's time for the room, just above, comes first.
+    if own_times:
+        automations = _with_own_times(automations, own_times, day, day_start, tz)
 
     # A change that names an automation this date does not have is skipped.
     for change in (*time_changes, *room_changes, *simcha_changes):
@@ -884,6 +897,61 @@ def _base_list(
 
 
 ROOM_TIME = "#room:"
+
+
+def _with_own_times(
+    automations: list[ScheduledAutomation],
+    own_times: Mapping[str, Mapping[str, Any]],
+    day: date,
+    day_start: datetime,
+    tz: tzinfo,
+) -> list[ScheduledAutomation]:
+    """Move an automation in each room the schedule gives a time of its own.
+
+    This is every automation but Night and Morning, which have rules of
+    their own. What the automation has for the room runs at the room's
+    time, and the automation no longer runs in that room. Nothing else
+    changes: every other automation sets the room at its own time.
+
+    The room's time is so many minutes from the automation as it runs that
+    date, or a clock time. It has to fall after the day's start and before
+    the day starts over. A time that does not fit, or a room the
+    automation sets nothing in, is ignored: the room runs with the house.
+    """
+    day_end = datetime.combine(day + timedelta(days=1), day_start.timetz().replace(tzinfo=None), tz)
+    for automation_id in sorted(own_times):
+        for room in sorted(r for r in own_times[automation_id] if isinstance(r, str)):
+            found = next(
+                (a for a in automations if a.id == automation_id and a.part_of is None), None
+            )
+            if found is None or room not in found.rooms:
+                continue
+            how = own_times[automation_id][room]
+            try:
+                check_room_time(how)
+            except ScheduleError:
+                continue
+            if "minutes" in how:
+                moment = found.time + timedelta(minutes=how["minutes"])
+            else:
+                moment = _clock_on(day, how["at"], day_start, tz)
+            if not day_start < moment < day_end or moment == found.time:
+                continue
+            automations = [
+                replace(a, rooms={r: b for r, b in a.rooms.items() if r != room})
+                if a is found
+                else a
+                for a in automations
+            ]
+            automations.append(
+                ScheduledAutomation(
+                    f"{found.id}{ROOM_TIME}{room}", found.name, moment, found.fade_seconds,
+                    {room: found.rooms[room]}, part_of=found.id, alongside=found.alongside,
+                )
+            )
+    return automations
+
+
 AFTER_DAY_SEUDA = "after_day_seuda"
 PARTY_AFTER = "after_day_seuda#party"
 
