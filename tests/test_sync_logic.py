@@ -189,6 +189,20 @@ def test_with_no_outdoor_source_nothing_is_added():
     assert "climate_options" not in inventory and "climate_sensors" not in inventory
 
 
+def test_a_dehumidifier_is_marked_as_one():
+    entities = [
+        {"entity_id": "humidifier.cellar", "name": "Cellar", "area_id": None, "climate_kind": "dehumidifier",
+         "controls": [{"key": "x"}]},
+        {"entity_id": "humidifier.nursery", "name": "Nursery", "area_id": None, "controls": [{"key": "x"}]},
+        # A kind its sort of entity cannot be is not passed on.
+        {"entity_id": "fan.hall", "name": "Hall", "area_id": None, "climate_kind": "dehumidifier"},
+    ]
+    loose = {e["entity_id"]: e for e in build_inventory([], [], entities)["entities_with_no_room"]}
+    assert loose["humidifier.cellar"]["climate_kind"] == "dehumidifier"
+    assert "climate_kind" not in loose["humidifier.nursery"]
+    assert "climate_kind" not in loose["fan.hall"]
+
+
 def test_the_calculators_presets_types_and_kinds_are_sent():
     options = build_inventory(FLOORS, AREAS, ENTITIES, temperature_unit="°F")["climate_options"]
     assert options["version"] == 2 and options["unit"] == "°F"
@@ -201,6 +215,15 @@ def test_the_calculators_presets_types_and_kinds_are_sent():
         "split", "zone", "floor", "floor_helper", "radiator",
     ]
     assert [kind["id"] for kind in options["kinds"]["fan"]] == ["fan"]
+    # Each kind says which settings it takes and which sensors it cannot run without.
+    kinds = {domain: {kind["id"]: kind for kind in listed} for domain, listed in options["kinds"].items()}
+    assert "system" in kinds["climate"]["zone"]["fields"]
+    assert kinds["climate"]["zone"]["needs"] == []
+    assert kinds["switch"]["switch_heat"]["needs"] == ["temperature_sensor"]
+    assert kinds["switch"]["dehumidifier"]["needs"] == ["temperature_sensor", "humidity_sensor"]
+    assert kinds["humidifier"]["dehumidifier"]["needs"] == ["temperature_sensor"]
+    assert kinds["humidifier"]["humidifier"]["needs"] == []
+    assert kinds["fan"]["fan"]["needs"] == ["temperature_sensor"]
     assert options["defaults"]["heat_cutoff"] == 65.0 and options["defaults"]["gap"] == 3.0
 
 

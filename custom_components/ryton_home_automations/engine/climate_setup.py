@@ -61,6 +61,34 @@ KINDS_OF: Mapping[str, tuple[str, ...]] = {
     "switch": (SWITCH_HEAT, SWITCH_COOL, DEHUMIDIFIER, HUMIDIFIER),
     "input_boolean": (SWITCH_HEAT, SWITCH_COOL, DEHUMIDIFIER, HUMIDIFIER),
 }
+# The settings each kind of device takes, which the form draws, and no others.
+_HEATS_AND_COOLS = (
+    "type", "presets", "weather", "night", "moments", "head_start",
+    "temperature_sensor", "humidity_sensor", "pause",
+)
+FIELDS_OF: Mapping[str, tuple[str, ...]] = {
+    **{kind: (*_HEATS_AND_COOLS, "system") for kind in THERMOSTATS},
+    **{kind: _HEATS_AND_COOLS for kind in SWITCHES},
+    DEHUMIDIFIER: ("temperature_sensor", "humidity_sensor", "pause"),
+    HUMIDIFIER: ("humidity_target", "humidity_sensor", "pause"),
+    FAN: ("type", "presets", "night", "moments", "temperature_sensor", "pause"),
+}
+
+
+def needs_of(domain: str, kind: str) -> tuple[str, ...]:
+    """The sensors a device of this kind cannot run without.
+
+    A thermostat reads its own temperature, and a humidifier or dehumidifier
+    that is one in Home Assistant its own humidity. A plain switch reads nothing.
+    """
+    needs: list[str] = []
+    if kind in SWITCHES or kind in (FAN, DEHUMIDIFIER):
+        needs.append("temperature_sensor")
+    if kind in (DEHUMIDIFIER, HUMIDIFIER) and domain != "humidifier":
+        needs.append("humidity_sensor")
+    return tuple(needs)
+
+
 # The sorts of entity that start in Climate. A fan and a switch are moved in.
 STARTS_IN_CLIMATE = frozenset({"climate", "humidifier"})
 
@@ -383,7 +411,15 @@ def climate_options(temperature_unit: str) -> dict[str, Any]:
             for type_, (name, heat, cool) in TYPES.items()
         ],
         "kinds": {
-            domain: [{"id": kind, "name": ALL_KINDS[kind]} for kind in kinds]
+            domain: [
+                {
+                    "id": kind,
+                    "name": ALL_KINDS[kind],
+                    "fields": list(FIELDS_OF[kind]),
+                    "needs": list(needs_of(domain, kind)),
+                }
+                for kind in kinds
+            ]
             for domain, kinds in KINDS_OF.items()
         },
         "strengths": list(STRENGTHS),

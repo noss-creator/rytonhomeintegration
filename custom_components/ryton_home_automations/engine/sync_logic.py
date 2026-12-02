@@ -11,7 +11,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from .climate_setup import STARTS_IN_CLIMATE, climate_options
+from .climate_setup import KINDS_OF, STARTS_IN_CLIMATE, climate_options
 from .day_list import check_schedule
 from .time_resolver import ScheduleError
 
@@ -106,7 +106,8 @@ def build_inventory(
     them. An entity of another kind with nothing to set, as a sensor, is left
     out. Everything is sorted, so the same house always gives the same result.
 
-    An entity of a kind that starts in Climate is marked ``climate``.
+    An entity of a kind that starts in Climate is marked ``climate``, and
+    ``climate_kind`` where the house can tell which kind of climate device it is.
     ``climate_sensors`` are the temperature and humidity sensors a climate
     device can go by, each with ``entity_id``, ``name``, ``area_id`` and
     ``measures``. ``climate_options`` are the calculator's presets, types
@@ -126,6 +127,11 @@ def build_inventory(
                 record[key] = entity[key]
         if entity_id.split(".", 1)[0] in STARTS_IN_CLIMATE:
             record["climate"] = True
+        # The kind of climate device it is, where the house can tell: a
+        # dehumidifier is not a humidifier.
+        kind = entity.get("climate_kind")
+        if kind and kind in KINDS_OF.get(entity_id.split(".", 1)[0], ()):
+            record["climate_kind"] = kind
         by_room.setdefault(entity.get("area_id"), []).append(record)
 
     def room(area: Mapping[str, Any]) -> dict[str, Any]:

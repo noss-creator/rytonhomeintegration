@@ -236,6 +236,12 @@ class Syncer:
                         self._services.get(entry.domain),
                     ),
                     "sets": self._scene_sets(entry.entity_id),
+                    # A dehumidifier is not a humidifier, though both are one kind of entity.
+                    "climate_kind": "dehumidifier"
+                    if entry.domain == "humidifier"
+                    and (attributes.get("device_class") or entry.device_class or entry.original_device_class)
+                    == "dehumidifier"
+                    else None,
                     "entity_id": entry.entity_id,
                     "name": (state.name if state else None)
                     or entry.name
