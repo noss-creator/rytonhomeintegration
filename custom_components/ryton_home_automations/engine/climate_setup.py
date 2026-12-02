@@ -62,8 +62,9 @@ KINDS_OF: Mapping[str, tuple[str, ...]] = {
     "input_boolean": (SWITCH_HEAT, SWITCH_COOL, DEHUMIDIFIER, HUMIDIFIER),
 }
 # The settings each kind of device takes, which the form draws, and no others.
+# Cold walls and wind are the house's alone: no device is offered its own.
 _HEATS_AND_COOLS = (
-    "type", "presets", "weather", "night", "moments", "head_start",
+    "type", "presets", "night", "moments", "head_start",
     "temperature_sensor", "humidity_sensor", "pause",
 )
 FIELDS_OF: Mapping[str, tuple[str, ...]] = {
