@@ -2083,7 +2083,6 @@ class RytonClientView extends HTMLElement {
             ? `<div class="indent">${detail}</div>
         <div class="row">
           <button class="btn" data-do="child-save" data-id="${esc(room.id)}" ${valid && !same && !this._busy ? '' : 'disabled'}>${saved ? 'Save the change' : 'Turn on'}</button>
-          ${saved && same ? '<span class="state on">On</span>' : ''}
         </div>`
             : ''
         }
