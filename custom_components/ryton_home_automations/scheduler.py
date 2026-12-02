@@ -157,7 +157,7 @@ class Scheduler:
         self.auto_close_on = True
         self._cover_watch: CALLBACK_TYPE | None = None
         self._cover_timers: dict[str, CALLBACK_TYPE] = {}
-        # The climate rules, which are no part of a day's list.
+        # Climate, which is no part of a day's list.
         self.climate = ClimateRunner(hass, self)
 
     def async_listen(self, listener: Callable[[], Awaitable[None]]) -> CALLBACK_TYPE:
@@ -545,7 +545,7 @@ class Scheduler:
             try:
                 await self.climate.async_fix(calendar)
             except Exception:  # noqa: BLE001 - climate must never stop the schedule
-                _LOGGER.exception("The climate rules could not be started")
+                _LOGGER.exception("Climate could not be started")
             self._lists_changed()
 
     async def _async_rebuild(self, *, recover: bool) -> Any:

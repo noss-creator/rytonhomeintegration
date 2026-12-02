@@ -185,7 +185,7 @@
     },
     "suspend_climate": {
       "name": "Suspend a climate device",
-      "description": "The climate rules leave one device alone, for a number of hours or until it is resumed. It is kept in the house.",
+      "description": "Climate leaves one device alone, for a number of hours or until it is resumed. It is kept in the house.",
       "fields": {
         "entity_id": {
           "name": "Device",
@@ -199,7 +199,7 @@
     },
     "resume_climate": {
       "name": "Resume a climate device",
-      "description": "Ends a device's suspension, or its pause after a change by hand. It is set to the climate rule in force now.",
+      "description": "Ends a device's suspension, or its pause after a change by hand. Climate sets it again now.",
       "fields": {
         "entity_id": {
           "name": "Device",

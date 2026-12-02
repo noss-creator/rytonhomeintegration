@@ -184,6 +184,8 @@ class Syncer:
         entities = []
         # The sensors and weather services the outdoor temperature can be read from.
         sources = []
+        # The temperature and humidity sensors a climate device can go by.
+        sensors = []
         for entry in er.async_get(self.hass).entities.values():
             # One disabled, or hidden in Home Assistant, is not shown in the form.
             if entry.disabled_by is not None or entry.hidden_by is not None:
@@ -206,6 +208,20 @@ class Syncer:
             if area_id is None and entry.device_id:
                 device = devices.async_get(entry.device_id)
                 area_id = device.area_id if device else None
+            measures = entry.device_class or entry.original_device_class
+            if entry.domain == "sensor" and measures in ("temperature", "humidity"):
+                reported = self.hass.states.get(entry.entity_id)
+                sensors.append(
+                    {
+                        "entity_id": entry.entity_id,
+                        "name": (reported.name if reported else None)
+                        or entry.name
+                        or entry.original_name
+                        or entry.entity_id,
+                        "area_id": area_id,
+                        "measures": measures,
+                    }
+                )
             state = self.hass.states.get(entry.entity_id)
             # What the entity can do is kept with its registration too, for
             # one that is not reachable just now.
@@ -238,6 +254,7 @@ class Syncer:
             floors, areas, entities,
             outdoor_sources=sources,
             temperature_unit=self.hass.config.units.temperature_unit,
+            climate_sensors=sensors,
         )
 
     def _scene_sets(self, entity_id: str) -> dict[str, str]:

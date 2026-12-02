@@ -11,7 +11,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from .climate import STARTS_IN_CLIMATE
+from .climate_setup import STARTS_IN_CLIMATE, climate_options
 from .day_list import check_schedule
 from .time_resolver import ScheduleError
 
@@ -94,6 +94,7 @@ def build_inventory(
     entities: Iterable[Mapping[str, Any]],
     outdoor_sources: Iterable[Mapping[str, Any]] = (),
     temperature_unit: str | None = None,
+    climate_sensors: Iterable[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Arrange the house's floors, rooms and schedulable entities for the website.
 
@@ -106,6 +107,10 @@ def build_inventory(
     out. Everything is sorted, so the same house always gives the same result.
 
     An entity of a kind that starts in Climate is marked ``climate``.
+    ``climate_sensors`` are the temperature and humidity sensors a climate
+    device can go by, each with ``entity_id``, ``name``, ``area_id`` and
+    ``measures``. ``climate_options`` are the calculator's presets, types
+    and kinds, which the form draws as they are sent.
     ``outdoor_sources`` are the sensors and weather services the outdoor
     temperature can be read from, each with ``entity_id`` and ``name``, and
     ``temperature_unit`` is the house's own unit.
@@ -157,6 +162,20 @@ def build_inventory(
         climate["outdoor_sources"] = sources
     if temperature_unit:
         climate["temperature_unit"] = temperature_unit
+        climate["climate_options"] = climate_options(temperature_unit)
+    sensors = sorted(
+        (
+            {
+                "entity_id": s["entity_id"], "name": s.get("name") or s["entity_id"],
+                "area_id": s.get("area_id"), "measures": s["measures"],
+            }
+            for s in climate_sensors
+            if s.get("measures") in ("temperature", "humidity")
+        ),
+        key=lambda s: s["entity_id"],
+    )
+    if sensors:
+        climate["climate_sensors"] = sensors
     return {
         **climate,
         "floors": result_floors,

@@ -32,7 +32,7 @@ from .engine.preview import (
 from .engine.changes import ChangeError, dates_between
 from .engine.day_list import build_day_list, resolve_schedule_day
 from .engine.run_through import automations_of_dates, every_automation
-from .engine.sync_logic import on_off_rooms, rooms_entities
+from .engine.sync_logic import on_off_rooms
 from .engine.time_resolver import ScheduleError
 from .scheduler import ENGINE_ERRORS, Scheduler
 from .sync import Syncer
@@ -160,7 +160,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     syncer = Syncer(hass, entry, scheduler)
     await syncer.async_load()
     scheduler.house_rooms = lambda: on_off_rooms(syncer.inventory())
-    scheduler.climate.house_entities = lambda: rooms_entities(syncer.inventory())
     # The schedule's own scenes are offered from the stored schedule.
     entry.runtime_data = scheduler
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -348,7 +347,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return {"ended": await scheduler.async_end_away()}
 
     async def handle_suspend_climate(call: ServiceCall) -> ServiceResponse:
-        """The climate rules leave one device alone, for some hours or until it is resumed."""
+        """Climate leaves one device alone, for some hours or until it is resumed."""
         hours = call.data.get("hours")
         until = dt_util.now() + timedelta(hours=hours) if hours else None
         try:
@@ -358,7 +357,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return {"suspended": call.data["entity_id"], "until": until.isoformat() if until else None}
 
     async def handle_resume_climate(call: ServiceCall) -> ServiceResponse:
-        """A suspended device, or one changed by hand, goes back to the rule in force now."""
+        """A suspended device, or one changed by hand, is set by climate again now."""
         try:
             await scheduler.climate.async_resume(call.data["entity_id"])
         except ScheduleError as err:

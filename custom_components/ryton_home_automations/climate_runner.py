@@ -1,22 +1,26 @@
-"""Keeps the house's climate devices at what the climate rule in force says.
+"""Keeps the house's climate devices at what the climate calculator says.
 
-Climate is not scheduling: it answers the outdoor temperature, so it is no
-part of a day's list. Every decision is made by the engine; this file reads
-the temperature, watches the devices and sends what the engine says.
+Climate is not scheduling: it answers the weather and each room's
+temperature, so it is no part of a day's list. Every decision is made by
+the engine; this file reads the sensors, the weather and the devices, and
+sends what the engine says.
 
-Nothing here uses the network. With no reading of the outdoor temperature,
-the backup rules run.
+The house's own outdoor sensor needs no network. The weather service is
+whichever one Home Assistant has; with none to be had, the calculator
+carries on without wind and forecast.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Collection, Mapping
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT
+from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, UnitOfSpeed, UnitOfTemperature
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import (
     async_track_point_in_time,
@@ -25,29 +29,43 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
-from homeassistant.util.unit_conversion import TemperatureConverter
+from homeassistant.util.unit_conversion import SpeedConverter, TemperatureConverter
 
 from .const import DOMAIN
-from .engine.actions import _entity_calls
-from .engine.away import OFF, ROOMS, away_changes, is_holy, mode_at, schedule_presets
+from .engine.away import ROOMS, away_changes, mode_at
 from .engine.calendar_snapshot import CalendarDataError
-from .engine.climate import (
-    At,
-    Climate,
+from .engine.climate_calc import (
+    COOL,
+    DRY,
+    FLOOR,
+    HEAT,
+    HIGH,
+    IDLE,
+    MEDIUM,
+    Weather,
+    floor_weather,
+    head_start,
+    season_over,
+)
+from .engine.climate_look import (
+    AWAY,
+    IN_USE,
     Kept,
-    Rule,
+    Order,
+    Seen,
+    as_stored,
+    away_units,
     changed_by_hand,
-    device_states,
-    is_holy_at,
+    client_sets,
+    from_stored,
     look,
-    mode_key,
-    read_climate,
+    next_moment,
     resume,
     settings_changed,
     suspend,
-    switched_off_now,
-    time_edges,
+    unit_moments,
 )
+from .engine.climate_setup import FAN, THERMOSTATS, Setup, Unit, read_setup
 from .engine.day_resolver import UnresolvedDayError
 from .engine.time_resolver import ScheduleError, ZmanUnavailableError
 
@@ -56,84 +74,95 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-STORAGE_VERSION = 1
+# Version 2 is the calculator's. What version 1 kept, of the climate rules, is dropped.
+STORAGE_VERSION = 2
 # A device reporting within this long of being set is reporting what the
 # house set, however it words it.
 OWN_CHANGE = timedelta(minutes=2)
-# The room the house's own sending goes by. It is no room of the house.
-_ROOM = "climate"
+# How long today's forecast, and a radiant floor's, are gone by before being read again.
+FORECAST_EVERY = timedelta(hours=1)
+FLOOR_EVERY = timedelta(hours=6)
+FORECAST_WAIT = 20  # seconds
+# How many past days a new house reads of its own recorded outdoor readings.
+SEED_DAYS = 7
 
 _ERRORS = (CalendarDataError, ScheduleError, UnresolvedDayError, ZmanUnavailableError)
+_NOT_REPORTING = ("unavailable", "unknown")
+_FAN_PERCENT = {HIGH: 100, MEDIUM: 66}
+_MODE_WORDS = {HEAT: "Heating", COOL: "Cooling", DRY: "Drying", IDLE: "Off"}
+
+
+class _Store(Store[dict[str, Any]]):
+    async def _async_migrate_func(self, old_major: int, old_minor: int, old: Any) -> dict[str, Any]:
+        # What was kept of the climate rules has no place with the calculator.
+        return {}
+
+
+def _float(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
 
 
 class ClimateRunner:
-    """The house's running climate rules."""
+    """The house's running climate calculator."""
 
     def __init__(self, hass: HomeAssistant, scheduler: Scheduler) -> None:
         self.hass = hass
         self.scheduler = scheduler
         self.kept = Kept()
-        # The rule in force at the last look, for whatever shows it.
-        self.rule: Rule | None = None
-        self.reading: float | None = None
-        # The devices away mode switched off at the last look.
-        self.off: set[str] = set()
-        # Whether the schedule has a climate rule, so that climate runs at all.
+        # Where each device stood at the last look, for whatever shows it.
+        self.lines: Mapping[str, Mapping[str, Any]] = {}
+        # Whether the schedule has a climate device, so that climate runs at all.
         self.active = False
-        # Says each room of the house with every entity in it.
-        self.house_entities: Callable[[], Mapping[str, Collection[str]]] | None = None
-        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.climate")
-        self._calendar: Any = None
+        self._store = _Store(hass, STORAGE_VERSION, f"{DOMAIN}.climate")
         self._stops: list[CALLBACK_TYPE] = []
+        self._next: CALLBACK_TYPE | None = None
         self._looking = False
         self._again = False
         self._sending: set[str] = set()
-        # For each device the house set: when, and what it should then report.
-        self._sent: dict[str, tuple[datetime, list[Any]]] = {}
+        self._sent_at: dict[str, datetime] = {}
         self._problem: str | None = None
+        self._high: tuple[datetime, date, float | None] | None = None
+        self._floor: tuple[datetime, Weather] | None = None
+        self._seeded = False
 
     async def async_load(self) -> None:
-        self.kept = Kept.from_stored(await self._store.async_load())
+        self.kept = from_stored(await self._store.async_load())
 
     async def _async_save(self) -> None:
-        await self._store.async_save(self.kept.as_stored())
+        await self._store.async_save(as_stored(self.kept))
 
     # --- reading the schedule ---------------------------------------------
 
-    def _climate(self, preset: str | None = None) -> Climate | None:
-        """The schedule's climate setup, or None when it has none or it is not understood."""
+    def _report(self, message: str | None) -> None:
+        if message is not None and message != self._problem:
+            self.scheduler.report(message)
+        self._problem = message
+
+    def _setup(self) -> Setup | None:
+        """The schedule's climate setup, or None when it has none or it cannot run."""
         try:
-            climate = read_climate(self.scheduler.schedule, preset)
+            setup = read_setup(self.scheduler.schedule)
         except ScheduleError as err:
-            message = f"The climate rules are not understood, so none of them runs: {err}"
-            if message != self._problem:
-                self._problem = message
-                self.scheduler.report(message)
+            self._report(f"Climate is not understood, so no climate device is set: {err}")
+            return None
+        if setup is None or not setup.units:
+            self._problem = None
+            return None
+        own = self.hass.config.units.temperature_unit
+        if setup.celsius != (own == UnitOfTemperature.CELSIUS):
+            self._report(
+                "Climate was set up in another unit of temperature than this house uses, "
+                "so no climate device is set. Open the Climate tab in the form and publish again."
+            )
             return None
         self._problem = None
-        return climate
-
-    def _house(self) -> Mapping[str, Collection[str]]:
-        if self.house_entities is None:
-            return {}
-        try:
-            return self.house_entities()
-        except Exception:  # noqa: BLE001 - climate must still run
-            _LOGGER.exception("The house's rooms could not be read")
-            return {}
-
-    def _rule_lists(self) -> list[tuple[Rule, ...]]:
-        """Every list of rules the schedule has: its own and each preset's."""
-        lists: list[tuple[Rule, ...]] = []
-        try:
-            presets = list(schedule_presets(self.scheduler.schedule))
-        except ScheduleError:
-            presets = []
-        for preset in (None, *presets):
-            climate = self._climate(preset)
-            if climate is not None:
-                lists += [climate.rules, climate.backup]
-        return lists
+        return setup
 
     # --- watching -----------------------------------------------------------
 
@@ -142,122 +171,218 @@ class ClimateRunner:
         for stop in self._stops:
             stop()
         self._stops = []
+        if self._next is not None:
+            self._next()
+            self._next = None
 
     async def async_fix(self, calendar: Any) -> None:
-        """Take the calendar read with the day's lists, and watch from now.
+        """Watch from now. Called each time the day's lists are fixed.
 
-        Called each time the lists are fixed. The moments a rule's time of
-        day starts or ends are fixed here, with the day's list.
+        The moments each device goes to night and to day come from those
+        lists, so they are fixed with them.
         """
         self.async_stop()
-        self._calendar = calendar
-        self.active = False
-        climate = self._climate()
-        if climate is None or calendar is None:
+        setup = self._setup()
+        self.active = setup is not None
+        if setup is None:
+            self.lines = {}
             return
-        lists = self._rule_lists()
-        if not any(lists):
-            # No climate rule was made in the form: nothing is watched or set.
-            return
-        self.active = True
-
-        tz = ZoneInfo(self.hass.config.time_zone)
-        now = dt_util.now()
-        today = now.astimezone(tz).date()
-        edges: set[datetime] = set()
-        for rules in lists:
-            for day in (today - timedelta(days=1), today):
-                try:
-                    edges.update(time_edges(rules, day, calendar, tz))
-                except _ERRORS:
-                    continue
-        for edge in sorted(edge for edge in edges if edge > now):
-            self._stops.append(async_track_point_in_time(self.hass, self._tick, edge))
-        # Each minute, for the waits: a new band, no reading, a pause ending,
-        # Shabbos coming in and going out, and a new date.
-        self._stops.append(async_track_time_change(self.hass, self._tick, second=0))
-
-        watched = set(self._devices(climate, lists))
-        if watched:
-            self._stops.append(
-                async_track_state_change_event(self.hass, sorted(watched), self._device_changed)
-            )
-        if climate.outdoor:
-            self._stops.append(
-                async_track_state_change_event(self.hass, [climate.outdoor], self._tick)
-            )
-        # Not waited for: setting a device and checking it takes a while.
+        # Every 15 minutes. Night, Morning and the head start have a timer of their own.
+        self._stops.append(
+            async_track_time_change(self.hass, self._tick, minute=(0, 15, 30, 45), second=0)
+        )
+        self._stops.append(
+            async_track_state_change_event(self.hass, sorted(setup.units), self._device_changed)
+        )
+        # Not waited for: setting a device takes a while.
         self._tick()
-
-    def _devices(self, climate: Climate, lists: Collection[Collection[Rule]]) -> list[str]:
-        """Every climate device: those in the house's rooms, room by room, then any other a rule names."""
-        found: dict[str, None] = {}
-        for entities in self._house().values():
-            for entity_id in entities:
-                if climate.is_device(entity_id):
-                    found[entity_id] = None
-        for rules in lists:
-            for rule in rules:
-                for entity_id in rule.entities:
-                    if climate.is_device(entity_id):
-                        found[entity_id] = None
-        return list(found)
 
     @callback
     def _tick(self, _event: Any = None) -> None:
         self.hass.async_create_task(self.async_look())
 
-    # --- the outdoor temperature --------------------------------------------
+    # --- what the house reads -----------------------------------------------
 
-    def _read_outdoor(self, climate: Climate) -> float | None:
-        """The outdoor temperature in the house's own unit, or None when there is none."""
-        if not climate.outdoor:
-            return None
-        state = self.hass.states.get(climate.outdoor)
-        if state is None:
-            return None
-        if climate.outdoor.startswith("weather."):
-            value = state.attributes.get("temperature")
-            unit = state.attributes.get("temperature_unit")
-        else:
-            value = state.state
-            unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            return None
-        if number != number or number in (float("inf"), float("-inf")):
+    def _temperature(self, entity_id: str | None, attribute: str | None = None) -> float | None:
+        """A temperature in °F, from a sensor's state or an entity's attribute."""
+        state = self.hass.states.get(entity_id) if entity_id else None
+        if state is None or state.state in _NOT_REPORTING:
             return None
         own = self.hass.config.units.temperature_unit
-        if unit and unit != own:
+        if attribute is None:
+            value, unit = state.state, state.attributes.get(ATTR_UNIT_OF_MEASUREMENT) or own
+        else:
+            value = state.attributes.get(attribute)
+            unit = state.attributes.get("temperature_unit") or own
+            if state.domain == "climate":
+                unit = own  # a thermostat reports in the house's unit
+        number = _float(value)
+        if number is None:
+            return None
+        try:
+            return TemperatureConverter.convert(number, unit, UnitOfTemperature.FAHRENHEIT)
+        except Exception:  # noqa: BLE001 - a unit that is not a temperature
+            return None
+
+    def _humidity(self, unit: Unit) -> float | None:
+        if unit.humidity_sensor:
+            state = self.hass.states.get(unit.humidity_sensor)
+            return _float(state.state) if state is not None else None
+        state = self.hass.states.get(unit.entity_id)
+        return _float(state.attributes.get("current_humidity")) if state is not None else None
+
+    def _seen(self, unit: Unit) -> Seen:
+        state = self.hass.states.get(unit.entity_id)
+        if state is None or state.state == "unavailable":
+            return Seen(there=False)
+        room = self._temperature(unit.temperature_sensor)
+        if unit.kind not in THERMOSTATS:
+            return Seen(room=room, humidity=self._humidity(unit))
+        modes = state.attributes.get("hvac_modes") or ()
+        step = _float(state.attributes.get("target_temp_step"))
+        return Seen(
+            own=self._temperature(unit.entity_id, "current_temperature"),
+            room=room,
+            humidity=self._humidity(unit),
+            has_dry="dry" in modes,
+            can_heat="heat" in modes,
+            can_cool="cool" in modes,
+            step=step if step and step > 0 else 1.0,
+        )
+
+    def _wind(self, setup: Setup) -> float | None:
+        """The weather service's wind, in miles an hour."""
+        state = self.hass.states.get(setup.weather) if setup.weather else None
+        if state is None or state.state in _NOT_REPORTING:
+            return None
+        number = _float(state.attributes.get("wind_speed"))
+        if number is None:
+            return None
+        unit = state.attributes.get("wind_speed_unit") or UnitOfSpeed.MILES_PER_HOUR
+        try:
+            return SpeedConverter.convert(number, unit, UnitOfSpeed.MILES_PER_HOUR)
+        except Exception:  # noqa: BLE001 - a unit that is not a speed
+            return None
+
+    async def _async_forecast(self, setup: Setup, kind: str) -> list[Mapping[str, Any]]:
+        """The weather service's forecast, or nothing when it cannot be had."""
+        if not setup.weather or self.hass.states.get(setup.weather) is None:
+            return []
+        try:
+            async with asyncio.timeout(FORECAST_WAIT):
+                answer = await self.hass.services.async_call(
+                    "weather", "get_forecasts", {"entity_id": setup.weather, "type": kind},
+                    blocking=True, return_response=True,
+                )
+        except Exception:  # noqa: BLE001 - with no forecast the calculator carries on
+            return []
+        found = ((answer or {}).get(setup.weather) or {}).get("forecast")
+        return [one for one in found if isinstance(one, Mapping)] if isinstance(found, list) else []
+
+    def _forecast_temperature(self, setup: Setup, value: Any) -> float | None:
+        number = _float(value)
+        state = self.hass.states.get(setup.weather) if setup.weather else None
+        if number is None or state is None:
+            return None
+        unit = state.attributes.get("temperature_unit") or self.hass.config.units.temperature_unit
+        try:
+            return TemperatureConverter.convert(number, unit, UnitOfTemperature.FAHRENHEIT)
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def _async_high(self, setup: Setup, now: datetime, today: date) -> float | None:
+        """Today's forecast high, read at most once an hour."""
+        if self._high is not None and self._high[1] == today and now - self._high[0] < FORECAST_EVERY:
+            return self._high[2]
+        high: float | None = None
+        for one in await self._async_forecast(setup, "daily"):
+            when = dt_util.parse_datetime(str(one.get("datetime")))
+            if when is not None and dt_util.as_local(when).date() == today:
+                high = self._forecast_temperature(setup, one.get("temperature"))
+                break
+        self._high = (now, today, high)
+        return high
+
+    async def _async_floor(self, setup: Setup, now: datetime) -> Weather | None:
+        """The next 12 hours' forecast, for a radiant floor alone. Read every 6 hours."""
+        if not any(unit.kind == FLOOR for unit in setup.units.values()):
+            return None
+        if self._floor is not None and now - self._floor[0] < FLOOR_EVERY:
+            return self._floor[1]
+        temperatures: list[float] = []
+        winds: list[float] = []
+        state = self.hass.states.get(setup.weather) if setup.weather else None
+        wind_unit = (state.attributes.get("wind_speed_unit") if state else None) or UnitOfSpeed.MILES_PER_HOUR
+        for one in (await self._async_forecast(setup, "hourly"))[:12]:
+            temperature = self._forecast_temperature(setup, one.get("temperature"))
+            if temperature is not None:
+                temperatures.append(temperature)
+            wind = _float(one.get("wind_speed"))
+            if wind is not None:
+                try:
+                    winds.append(SpeedConverter.convert(wind, wind_unit, UnitOfSpeed.MILES_PER_HOUR))
+                except Exception:  # noqa: BLE001
+                    pass
+        found = floor_weather(temperatures, winds)
+        self._floor = (now, found)
+        return found
+
+    async def _async_seed(self, setup: Setup, now: datetime) -> None:
+        """A new house starts its season from its own recorded outdoor readings."""
+        if self._seeded or self.kept.average is not None or not setup.outdoor:
+            return
+        self._seeded = True
+        try:
+            from homeassistant.components.recorder import get_instance, history  # noqa: PLC0415
+
+            start = dt_util.start_of_local_day(now) - timedelta(days=SEED_DAYS)
+            end = dt_util.start_of_local_day(now)
+            found = await get_instance(self.hass).async_add_executor_job(
+                lambda: history.state_changes_during_period(
+                    self.hass, start, end, setup.outdoor, no_attributes=False
+                )
+            )
+        except Exception:  # noqa: BLE001 - a house with nothing recorded starts from today
+            return
+        own = self.hass.config.units.temperature_unit
+        by_day: dict[date, list[float]] = {}
+        for state in found.get(setup.outdoor, ()):
+            number = _float(state.state)
+            if number is None:
+                continue
+            unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT) or own
             try:
-                number = TemperatureConverter.convert(number, unit, own)
-            except Exception:  # noqa: BLE001 - a unit that is not a temperature
-                return None
-        return number
+                number = TemperatureConverter.convert(number, unit, UnitOfTemperature.FAHRENHEIT)
+            except Exception:  # noqa: BLE001
+                continue
+            by_day.setdefault(dt_util.as_local(state.last_updated).date(), []).append(number)
+        days = [sum(by_day[day]) / len(by_day[day]) for day in sorted(by_day)]
+        average = season_over(None, days)
+        if average is not None and self.kept.average is None:
+            self.kept = replace(self.kept, average=average)
 
     # --- one look -----------------------------------------------------------
 
-    def _holy(self, now: datetime, tz: ZoneInfo) -> bool:
-        """Whether it is Shabbos or Yom Tov now, from when it comes in to havdalah."""
-        schedule, calendar = self.scheduler.schedule, self._calendar
+    def _lists(self) -> list[Any]:
         lists = [*self.scheduler.day_lists]
         if self.scheduler.next_day is not None:
             lists.append(self.scheduler.next_day)
-        starts = {day_list.date: day_list.shabbos_start for day_list in lists}
+        return lists
 
-        def comes_in(day: date) -> datetime | None:
-            return starts.get(day) or calendar.zman(day, "candle_lighting")
-
+    def _away(self, setup: Setup, now: datetime, tz: ZoneInfo) -> set[str]:
+        schedule = self.scheduler.schedule
         try:
-            return is_holy_at(
-                now, tz,
-                lambda day: is_holy(schedule, day, calendar),
-                comes_in,
-                lambda day: calendar.zman(day, "havdalah"),
-            )
-        except (*_ERRORS, KeyError, TypeError):
-            return False
+            mode = mode_at(schedule, away_changes(schedule, self.scheduler.changes), now, tz)
+        except (*_ERRORS, KeyError, TypeError, ValueError):
+            mode = None
+        lists = self.scheduler.day_lists
+        rooms_off = lists[-1].rooms_off if lists else frozenset()
+        if mode is None:
+            return away_units(setup, None, (), rooms_off)
+        # With some rooms, those ticked run climate. With a preset, those the
+        # client ticked for climate; until the client's view asks, none.
+        kept_rooms = mode.rooms if mode.run == ROOMS else getattr(mode, "climate_rooms", frozenset())
+        return away_units(setup, mode.run, kept_rooms, rooms_off)
 
     async def async_look(self) -> None:
         """Look at climate now and set what the engine says. One look at a time."""
@@ -277,81 +402,134 @@ class ClimateRunner:
             self._looking = False
 
     async def _async_look(self) -> None:
-        schedule, calendar = self.scheduler.schedule, self._calendar
-        if schedule is None or calendar is None:
+        if self.scheduler.schedule is None or not self.active:
+            return
+        setup = self._setup()
+        if setup is None:
             return
         tz = ZoneInfo(self.hass.config.time_zone)
         now = dt_util.now()
-        try:
-            away = mode_at(schedule, away_changes(schedule, self.scheduler.changes), now, tz)
-        except (*_ERRORS, KeyError, TypeError, ValueError):
-            away = None
-        run = away.run if away is not None else None
-        rooms = away.rooms if away is not None else frozenset()
-        climate = self._climate(run if run not in (None, OFF, ROOMS) else None)
-        if climate is None:
-            return
+        local = now.astimezone(tz)
+        today = local.date()
+        await self._async_seed(setup, now)
 
-        lists = self._rule_lists()
-        if not any(lists):
-            # With no climate rule made in the form, the house sets no climate
-            # device, and away mode switches none off on climate's account.
-            return
-        off = switched_off_now(climate, run, rooms, self._house(), lists)
-        self.off = set(off)
-        at = At(now, tz, calendar, self._holy(now, tz))
-        self.reading = self._read_outdoor(climate)
-        try:
-            kept, actions, rule = look(
-                self.kept, climate, at, self.reading, mode=mode_key(run, rooms), off=off
-            )
-        except _ERRORS as err:
-            _LOGGER.warning("Climate could not be worked out: %s", err)
-            return
-
-        def shown(of: Kept, its_rule: Rule | None) -> tuple[Any, ...]:
-            return (
-                of.marks, of.paused, of.suspended, of.mode, of.outdoor.backup,
-                its_rule.id if its_rule else None,
-            )
-
-        differs = shown(kept, rule) != shown(self.kept, self.rule)
-        if kept != self.kept:
-            # A reading in the same band changes only the temperature kept.
-            self._store.async_delay_save(lambda: self.kept.as_stored(), 30)
-        self.kept, self.rule = kept, rule
-        if actions:
-            await self._async_set(actions, rule, off)
-            # The result went into the house's history.
-            await self.scheduler._async_save()  # noqa: SLF001
-        if differs or actions:
-            await self._async_save()
-            self.scheduler._lists_changed()  # noqa: SLF001 - whatever shows climate
-
-    async def _async_set(
-        self, actions: Mapping[str, Any], rule: Rule | None, off: Collection[str]
-    ) -> None:
-        if all(entity_id in off for entity_id in actions):
-            name = "Climate: away, switched off"
-        else:
-            name = f"Climate: {rule.name}" if rule is not None else "Climate"
-        expected: dict[str, list[Any]] = {}
-        for entity_id, action in actions.items():
+        lists = self._lists()
+        nights: dict[str, tuple[datetime, ...]] = {}
+        mornings: dict[str, tuple[datetime, ...]] = {}
+        for entity_id, unit in setup.units.items():
             try:
-                calls = _entity_calls(_ROOM, entity_id, action, 0)
-            except ScheduleError:
-                calls = []
-            expected[entity_id] = [call.expected for call in calls if call.expected is not None]
-        self._sending |= set(actions)
-        try:
-            await self.scheduler._async_carry_out(  # noqa: SLF001
-                {_ROOM: {"entities": dict(actions)}}, name
+                nights[entity_id], mornings[entity_id] = unit_moments(lists, unit, tz, setup)
+            except (*_ERRORS, KeyError, TypeError, ValueError):
+                nights[entity_id], mornings[entity_id] = (), ()
+
+        weather = Weather(
+            wind=self._wind(setup),
+            forecast_high=await self._async_high(setup, now, today),
+            morning=local.hour < 12,
+        )
+        was = self.kept
+        looked = look(
+            setup, was, now, today,
+            sensor=self._temperature(setup.outdoor),
+            service=self._temperature(setup.weather, "temperature"),
+            weather=weather,
+            floor=await self._async_floor(setup, now),
+            seen={entity_id: self._seen(unit) for entity_id, unit in setup.units.items()},
+            nights=nights,
+            mornings=mornings,
+            away=self._away(setup, now, tz),
+        )
+        differs = looked.shown != self.lines
+        self.kept, self.lines = looked.kept, looked.shown
+        failing = await self._async_send(setup, looked.orders) if looked.orders else {}
+        self._note(setup, looked.notes, failing)
+        if looked.orders or looked.notes or failing:
+            await self.scheduler._async_save()  # noqa: SLF001 - the history
+            await self._async_save()
+        elif looked.kept != was:
+            self._store.async_delay_save(lambda: as_stored(self.kept), 60)
+        if differs or looked.orders:
+            self.scheduler._lists_changed()  # noqa: SLF001 - whatever shows climate
+        self._time_next(setup, now, nights, mornings)
+
+    def _time_next(
+        self, setup: Setup, now: datetime,
+        nights: Mapping[str, Collection[datetime]], mornings: Mapping[str, Collection[datetime]],
+    ) -> None:
+        """Set a timer for the next moment a device goes to night or to day."""
+        if self._next is not None:
+            self._next()
+            self._next = None
+        outdoor = self.kept.outdoors.value
+        coming: list[datetime] = []
+        for entity_id, unit in setup.units.items():
+            for heating in (True, False):
+                lead = head_start(outdoor, heating=heating, least=unit.head_start)
+                found = next_moment(now, nights.get(entity_id, ()), mornings.get(entity_id, ()), lead)
+                if found is not None:
+                    coming.append(found)
+        if coming:
+            self._next = async_track_point_in_time(self.hass, self._tick, min(coming))
+
+    # --- sending ------------------------------------------------------------
+
+    def _calls(self, order: Order) -> list[tuple[str, str, dict[str, Any]]]:
+        entity = {"entity_id": order.entity_id}
+        if order.kind in THERMOSTATS:
+            calls = [("climate", "set_hvac_mode", {**entity, "hvac_mode": order.mode})]
+            if order.target is not None:
+                calls.append(("climate", "set_temperature", {**entity, "temperature": order.target}))
+            return calls
+        domain = order.entity_id.split(".", 1)[0]
+        if order.kind == FAN and order.on and domain == "fan":
+            state = self.hass.states.get(order.entity_id)
+            features = (state.attributes.get("supported_features") or 0) if state else 0
+            if features & 1:  # it can be given a speed
+                percent = _FAN_PERCENT.get(order.speed or "", 33)
+                return [("fan", "turn_on", {**entity, "percentage": percent})]
+        return [(domain, "turn_on" if order.on else "turn_off", entity)]
+
+    async def _async_send(self, setup: Setup, orders: Collection[Order]) -> dict[str, str]:
+        """Send each order, one device at a time. Return each device that did not take it."""
+        failing: dict[str, str] = {}
+        first = True
+        for order in orders:
+            if not first and setup.command_pause > 0:
+                await asyncio.sleep(setup.command_pause)
+            first = False
+            self._sending.add(order.entity_id)
+            try:
+                for domain, service, data in self._calls(order):
+                    await self.hass.services.async_call(domain, service, data, blocking=True)
+            except Exception as err:  # noqa: BLE001 - one device must not stop the others
+                failing[order.entity_id] = str(err) or type(err).__name__
+                # Not remembered as sent, so the next look tries again.
+                self.kept = replace(
+                    self.kept,
+                    sent={e: mark for e, mark in self.kept.sent.items() if e != order.entity_id},
+                )
+            finally:
+                self._sent_at[order.entity_id] = dt_util.now()
+                self._sending.discard(order.entity_id)
+        return failing
+
+    def _name(self, entity_id: str) -> str:
+        state = self.hass.states.get(entity_id)
+        return state.name if state is not None else entity_id
+
+    def _note(
+        self, setup: Setup, notes: Collection[tuple[str, str]], failing: Mapping[str, str]
+    ) -> None:
+        """Write what matters into the house's history."""
+        for entity_id, words in notes:
+            self.scheduler._note_history(  # noqa: SLF001
+                f"Climate: {self._name(entity_id)} {words}", 1, []
             )
-        finally:
-            done = dt_util.now()
-            for entity_id in actions:
-                self._sent[entity_id] = (done, expected[entity_id])
-            self._sending -= set(actions)
+        if failing:
+            lines = [f"{entity_id}: {reason}" for entity_id, reason in failing.items()]
+            self.scheduler._note_history("Climate", len(failing), lines)  # noqa: SLF001
+            listed = "\n".join(f"- {line}" for line in lines)
+            self.scheduler.report(f"Climate: {len(lines)} did not take what was sent.\n{listed}")
 
     # --- a change by hand ---------------------------------------------------
 
@@ -359,15 +537,21 @@ class ClimateRunner:
         """Whether a device's report is of what the house itself set."""
         if entity_id in self._sending:
             return True
-        sent = self._sent.get(entity_id)
-        if sent is None:
-            return False
-        when, expected = sent
-        if dt_util.now() - when < OWN_CHANGE:
+        sent_at = self._sent_at.get(entity_id)
+        if sent_at is not None and dt_util.now() - sent_at < OWN_CHANGE:
             return True
-        return bool(expected) and all(
-            check.is_met(new.state, new.attributes) for check in expected
-        )
+        mark = self.kept.sent.get(entity_id)
+        if mark is None:
+            return False
+        mode, target, on, _speed = mark
+        if on is not None:
+            return (new.state != "off") == on
+        if new.state != mode:
+            return False
+        if target is None:
+            return True
+        reported = _float(new.attributes.get("temperature"))
+        return reported is not None and abs(reported - target) < 0.26
 
     @callback
     def _device_changed(self, event: Any) -> None:
@@ -379,59 +563,120 @@ class ClimateRunner:
             return
         if self._is_own(entity_id, new):
             return
-        climate = self._climate()
-        if climate is None or not climate.is_device(entity_id):
+        setup = self._setup() if self.active else None
+        if setup is None or entity_id not in setup.units:
             return
-        self.kept = changed_by_hand(self.kept, climate, entity_id, dt_util.now())
-        _LOGGER.info(
-            "%s was changed by hand; the climate rules leave it until %s",
-            entity_id, self.kept.paused[entity_id].isoformat(timespec="minutes"),
-        )
+        if entity_id in self.kept.suspended:
+            return
+        self.kept = changed_by_hand(self.kept, setup, entity_id, dt_util.now())
+        until = self.kept.paused.get(entity_id)
+        if until is not None:
+            self.scheduler._note_history(  # noqa: SLF001
+                f"Climate: {self._name(entity_id)} was changed by hand, and is left until "
+                f"{dt_util.as_local(until).strftime('%H:%M')}", 1, [],
+            )
         self.hass.async_create_task(self._async_changed())
 
     async def _async_changed(self) -> None:
         await self._async_save()
+        await self.scheduler._async_save()  # noqa: SLF001
         self.scheduler._lists_changed()  # noqa: SLF001
 
     # --- the client ---------------------------------------------------------
 
+    def _text(self, line: Mapping[str, Any], unit: str) -> str | None:
+        """Where a device stands, in words."""
+        if line.get("state") not in (IN_USE, AWAY):
+            return None
+        mode = line.get("mode")
+        if mode is not None:
+            words = _MODE_WORDS.get(mode, mode)
+            target = line.get("heat") if mode == HEAT else line.get("cool") if mode == COOL else None
+            return f"{words}, to {target:g} {unit}" if target is not None else words
+        if line.get("on") is not None:
+            return "On" if line["on"] else "Off"
+        return None
+
     def shown(self) -> dict[str, Any] | None:
-        """What the client is shown of climate, or None when no climate rule runs."""
+        """What the client is shown of climate, or None when no climate runs."""
         if not self.active:
             return None
-        climate = self._climate()
-        if climate is None:
+        setup = self._setup()
+        if setup is None:
             return None
-        outdoor = self.kept.outdoor
+        unit = self.hass.config.units.temperature_unit
+        outdoors = self.kept.outdoors
+        outdoor = outdoors.value
+        if outdoor is not None and setup.celsius:
+            outdoor = (outdoor - 32) * 5 / 9
+        devices: dict[str, dict[str, Any]] = {}
+        for entity_id in setup.units:
+            line = dict(self.lines.get(entity_id) or {"state": IN_USE})
+            # The words the view of before knows: set by climate, or switched off while away.
+            line["stands"] = line["state"]
+            line["state"] = {IN_USE: "rule", AWAY: "off"}.get(line["state"], line["state"])
+            line["text"] = self._text({**line, "state": line["stands"]}, unit)
+            devices[entity_id] = line
+        client = self.kept.client
         return {
-            "rule": self.rule.name if self.rule is not None else None,
-            # No reading for so long that the backup rules run.
-            "backup": outdoor.backup,
-            "has_source": bool(climate.outdoor),
-            "outdoor": self.reading,
-            "unit": self.hass.config.units.temperature_unit,
-            "devices": device_states(
-                climate, self.kept, self.rule, self._devices(climate, self._rule_lists()), self.off
-            ),
+            "rule": None,
+            "backup": False,
+            "calculator": True,
+            "has_source": bool(setup.outdoor or setup.weather),
+            "outdoor": outdoor,
+            "outdoor_from": outdoors.source or None,
+            "unit": unit,
+            "devices": devices,
+            "client": {
+                "house_button": client.house_button,
+                "house_heat": client.house_heat,
+                "house_cool": client.house_cool,
+                "rooms": {room: dict(own) for room, own in client.rooms.items()},
+            },
         }
 
-    def _check_device(self, entity_id: str) -> None:
-        climate = self._climate() if self.active else None
-        if climate is None:
-            raise ScheduleError("this house runs no climate rules")
-        if not climate.is_device(entity_id):
+    def _check_device(self, entity_id: str) -> Setup:
+        setup = self._setup() if self.active else None
+        if setup is None:
+            raise ScheduleError("this house runs no climate")
+        if entity_id not in setup.units:
             raise ScheduleError(f"{entity_id} is not a climate device of this house")
+        return setup
 
     async def async_suspend(self, entity_id: str, until: datetime | None) -> None:
         """The client suspends a device, until a time or until it is resumed."""
         self._check_device(entity_id)
         self.kept = suspend(self.kept, entity_id, until)
+        self.scheduler._note_history(  # noqa: SLF001
+            f"Climate: {self._name(entity_id)} was suspended", 1, []
+        )
         await self._async_changed()
+        await self.async_look()
 
     async def async_resume(self, entity_id: str) -> None:
-        """The client resumes a device: it is set to the rule in force now."""
+        """The client resumes a device: it is set by the calculator now."""
         self._check_device(entity_id)
         self.kept = resume(self.kept, entity_id)
+        self.scheduler._note_history(  # noqa: SLF001
+            f"Climate: {self._name(entity_id)} was resumed", 1, []
+        )
+        await self._async_save()
+        await self.async_look()
+        self.scheduler._lists_changed()  # noqa: SLF001
+
+    async def async_client_sets(
+        self, room: str | None, *, button: Any = None, heat: Any = ..., cool: Any = ...
+    ) -> None:
+        """The client moves a warmer/cooler button or chooses a preset.
+
+        Raises ValueError for one that is not understood, and ScheduleError
+        in a house that runs no climate.
+        """
+        if not self.active or self._setup() is None:
+            raise ScheduleError("this house runs no climate")
+        self.kept = replace(
+            self.kept, client=client_sets(self.kept.client, room, button=button, heat=heat, cool=cool)
+        )
         await self._async_save()
         await self.async_look()
         self.scheduler._lists_changed()  # noqa: SLF001

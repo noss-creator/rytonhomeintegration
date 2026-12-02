@@ -47,7 +47,7 @@ from .engine.describe import (
     describe_by_room,
     own_actions,
 )
-from .engine.scenes import describe_action, schedule_scenes
+from .engine.scenes import schedule_scenes
 from .engine.time_resolver import ScheduleError
 
 _LOGGER = logging.getLogger(__name__)
@@ -217,7 +217,7 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
 
 
 def _climate_shown(hass: HomeAssistant, scheduler: Any, rooms: Any, tz: Any) -> dict[str, Any] | None:
-    """What the client sees of climate: the rule in force and where each device stands."""
+    """What the client sees of climate: the outdoor temperature and where each device stands."""
     shown = scheduler.climate.shown()
     if shown is None:
         return None
@@ -233,7 +233,6 @@ def _climate_shown(hass: HomeAssistant, scheduler: Any, rooms: Any, tz: Any) -> 
             state = hass.states.get(entity_id)
             name = state.name if state else entity_id
         until = stands.get("until")
-        action = stands.get("action")
         devices.append(
             {
                 "entity": entity_id,
@@ -242,8 +241,16 @@ def _climate_shown(hass: HomeAssistant, scheduler: Any, rooms: Any, tz: Any) -> 
                 "room_name": room_name,
                 "state": stands["state"],
                 "until": until.astimezone(tz).isoformat(timespec="minutes") if until else None,
-                # What the rule in force sets it to, in words.
-                "text": describe_action(action).lower() if isinstance(action, dict) else None,
+                # What climate has it doing, in words.
+                "text": stands.get("text"),
+                # The calculator's own: its targets, whether it is at night, and
+                # whether it runs on its own sensor because the room's is offline.
+                "stands": stands.get("stands"),
+                "kind": stands.get("kind"),
+                "heat": stands.get("heat"),
+                "cool": stands.get("cool"),
+                "night": stands.get("night"),
+                "own_sensor": stands.get("own_sensor"),
             }
         )
     return {**shown, "devices": devices}
@@ -406,7 +413,7 @@ async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> 
                 for entity_id, seconds in scheduler.auto_close_covers().items()
             ],
         },
-        # Climate: the rule in force and each device. None where no climate rule runs.
+        # Climate: the outdoor temperature and each device. None where no climate runs.
         "climate": _climate_shown(hass, scheduler, rooms, tz),
         # What each automation that ran came to, newest first.
         "history": list(reversed(scheduler.history[-150:])),

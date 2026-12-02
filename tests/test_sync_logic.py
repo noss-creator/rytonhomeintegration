@@ -164,7 +164,8 @@ def test_the_kinds_that_start_in_climate_are_marked():
         for entity in room["entities"]
     }
     assert marked == {
-        "climate.den": True, "fan.den": True, "humidifier.den": True,
+        # A fan starts under Schedules; it is moved to Climate in the form.
+        "climate.den": True, "fan.den": None, "humidifier.den": True,
         "water_heater.den": None, "light.den": None,
     }
 
@@ -185,3 +186,41 @@ def test_the_outdoor_sources_and_the_unit_are_sent():
 def test_with_no_outdoor_source_nothing_is_added():
     inventory = build_inventory(FLOORS, AREAS, ENTITIES)
     assert "outdoor_sources" not in inventory and "temperature_unit" not in inventory
+    assert "climate_options" not in inventory and "climate_sensors" not in inventory
+
+
+def test_the_calculators_presets_types_and_kinds_are_sent():
+    options = build_inventory(FLOORS, AREAS, ENTITIES, temperature_unit="°F")["climate_options"]
+    assert options["version"] == 2 and options["unit"] == "°F"
+    assert options["presets"][0] == {"id": "standard", "name": "Standard", "heat": [68, 71], "cool": [74, 77]}
+    assert [preset["id"] for preset in options["presets"]] == [
+        "standard", "warmer", "extra_warm", "cooler", "extra_cool",
+    ]
+    assert {"id": "bedroom", "name": "Bedroom", "night_heat": -2.0, "night_cool": -1.0} in options["types"]
+    assert [kind["id"] for kind in options["kinds"]["climate"]] == [
+        "split", "zone", "floor", "floor_helper", "radiator",
+    ]
+    assert [kind["id"] for kind in options["kinds"]["fan"]] == ["fan"]
+    assert options["defaults"]["heat_cutoff"] == 65.0 and options["defaults"]["gap"] == 3.0
+
+
+def test_the_calculators_numbers_are_sent_in_the_houses_unit():
+    options = build_inventory(FLOORS, AREAS, ENTITIES, temperature_unit="°C")["climate_options"]
+    assert options["unit"] == "°C"
+    assert options["presets"][0]["heat"] == [20.0, 21.7]
+    assert options["defaults"]["heat_cutoff"] == 18.3
+    assert options["defaults"]["gap"] == 1.7
+    assert {"id": "bedroom", "name": "Bedroom", "night_heat": -1.1, "night_cool": -0.6} in options["types"]
+
+
+def test_the_sensors_a_climate_device_can_go_by_are_sent():
+    sensors = [
+        {"entity_id": "sensor.den_temperature", "name": "Den", "area_id": "den", "measures": "temperature"},
+        {"entity_id": "sensor.den_humidity", "name": None, "area_id": "den", "measures": "humidity"},
+        {"entity_id": "sensor.power", "name": "Power", "area_id": "den", "measures": "power"},
+    ]
+    inventory = build_inventory(FLOORS, AREAS, ENTITIES, climate_sensors=sensors)
+    assert inventory["climate_sensors"] == [
+        {"entity_id": "sensor.den_humidity", "name": "sensor.den_humidity", "area_id": "den", "measures": "humidity"},
+        {"entity_id": "sensor.den_temperature", "name": "Den", "area_id": "den", "measures": "temperature"},
+    ]
