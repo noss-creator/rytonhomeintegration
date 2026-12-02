@@ -582,8 +582,10 @@ class ClimateRunner:
         self.hass.async_create_task(self._async_changed())
 
     async def _async_changed(self) -> None:
+        """Save, and look again at once so that what is shown is where each device stands now."""
         await self._async_save()
         await self.scheduler._async_save()  # noqa: SLF001
+        await self.async_look()
         self.scheduler._lists_changed()  # noqa: SLF001
 
     # --- the client ---------------------------------------------------------
@@ -647,7 +649,6 @@ class ClimateRunner:
             f"Climate: {self._name(entity_id)} was suspended", 1, []
         )
         await self._async_changed()
-        await self.async_look()
 
     async def async_resume(self, entity_id: str) -> None:
         """The client resumes a device: it is set by the calculator now."""
@@ -710,4 +711,3 @@ class ClimateRunner:
                 f"Climate: {who}, the {which} preset {words}", 1, []
             )
         await self._async_changed()
-        await self.async_look()
