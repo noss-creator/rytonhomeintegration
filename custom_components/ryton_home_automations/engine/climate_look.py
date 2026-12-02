@@ -305,6 +305,8 @@ class Kept:
     # The devices that were away, and those at night, at the last look.
     away: frozenset[str] = frozenset()
     night: frozenset[str] = frozenset()
+    # The client's button and preset changes, the latest last, for the website.
+    log: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def season(self) -> float | None:
@@ -357,6 +359,55 @@ def _running_in(stored: Any) -> Running:
     )
 
 
+# How many of the client's changes the house keeps to send. The website keeps them all.
+LOG_KEPT = 200
+BUTTON = "button"
+LOG_WHAT = (BUTTON, HEAT, COOL)
+
+
+def _log_in(stored: Any) -> tuple[Mapping[str, Any], ...]:
+    found = []
+    for entry in stored if isinstance(stored, list) else ():
+        if (
+            isinstance(entry, Mapping)
+            and _moment(entry.get("at")) is not None
+            and entry.get("what") in LOG_WHAT
+            and (entry.get("room") is None or isinstance(entry.get("room"), str))
+        ):
+            found.append(dict(entry))
+    return tuple(found[-LOG_KEPT:])
+
+
+def logged(
+    kept: Kept, now: datetime, room: str | None, what: str, to: Any, *, celsius: bool = False
+) -> Kept:
+    """Note a button or preset change of the client's, for the website.
+
+    ``what`` is ``button``, ``heat`` or ``cool``; ``to`` the button's whole
+    setting, or the preset's name, None for back to what was set up. With
+    it go the running average and the outdoor temperature then, in the
+    house's unit.
+    """
+    if what not in LOG_WHAT:
+        raise ValueError(f"{what!r} is not a change of the client's")
+
+    def out(fahrenheit: float | None) -> float | None:
+        if fahrenheit is None:
+            return None
+        return round((fahrenheit - 32) * 5 / 9 if celsius else fahrenheit, 1)
+
+    entry = {
+        "at": now.isoformat(timespec="seconds"),
+        "room": room,
+        "what": what,
+        "to": to,
+        "average": out(kept.season),
+        "outdoor": out(kept.outdoors.value),
+        "unit": "°C" if celsius else "°F",
+    }
+    return replace(kept, log=(*kept.log, entry)[-LOG_KEPT:])
+
+
 def as_stored(kept: Kept) -> dict[str, Any]:
     """What is kept, as it is written to the house's storage."""
     return {
@@ -383,6 +434,7 @@ def as_stored(kept: Kept) -> dict[str, Any]:
         },
         "away": sorted(kept.away),
         "night": sorted(kept.night),
+        "log": [dict(entry) for entry in kept.log],
     }
 
 
@@ -457,6 +509,7 @@ def from_stored(stored: Any) -> Kept:
         client=replace(of_house, rooms=rooms),
         away=names(stored.get("away")),
         night=names(stored.get("night")),
+        log=_log_in(stored.get("log")),
     )
 
 

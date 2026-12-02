@@ -61,6 +61,7 @@ from .engine.climate_look import (
     changed_by_hand,
     client_sets,
     from_stored,
+    logged,
     look,
     next_moment,
     resume,
@@ -681,6 +682,15 @@ class ClimateRunner:
         if now == was:
             return
         self.kept = replace(self.kept, client=now)
+        # Each change goes into the log the website is sent.
+        moment = dt_util.now()
+        for what, given in (("button", button), ("heat", heat), ("cool", cool)):
+            if given is ... or (what == "button" and given is None):
+                continue
+            self.kept = logged(
+                self.kept, moment, room, what,
+                int(given) if what == "button" else given or None, celsius=setup.celsius,
+            )
         who = "the house" if room is None else self._room_name(room)
         if button is not None:
             amount = int(button)

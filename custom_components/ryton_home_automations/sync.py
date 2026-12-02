@@ -112,6 +112,7 @@ class Syncer:
             await self._async_send_inventory()
             await self._async_send_preview()
             await self._async_send_report()
+            await self._async_send_climate_log()
         except WebsiteRefused as err:
             # The key no longer works, or the website refused something.
             self.last_result = f"the website refused: {err}"
@@ -338,6 +339,22 @@ class Syncer:
         await self._async_send(
             "report", "automations_put_report", fingerprint(problems), report={"problems": problems}
         )
+
+    async def _async_send_climate_log(self) -> None:
+        """Send the client's button and preset changes of climate, where there are new ones.
+
+        The website keeps each one once, so sending the same again is harmless.
+        A website that does not take the log yet must not make the sync fail.
+        """
+        entries = [dict(entry) for entry in self.scheduler.climate.kept.log]
+        if not entries:
+            return
+        try:
+            await self._async_send(
+                "climate_log", "automations_put_climate_log", fingerprint(entries), entries=entries
+            )
+        except WebsiteError as err:
+            _LOGGER.debug("Sync: the climate log was not sent: %s", err)
 
 
 def _days_before(schedule: Any, today: Any) -> dict[str, list[str]]:

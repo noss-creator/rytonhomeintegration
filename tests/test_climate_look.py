@@ -8,6 +8,7 @@ on one scene in the hall. The rollover is 04:00.
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
+from dataclasses import replace
 
 import pytest
 
@@ -27,6 +28,7 @@ from engine.climate_look import (
     client_sets,
     from_stored,
     gather,
+    logged,
     look,
     next_moment,
     resume,
@@ -725,3 +727,32 @@ def test_settings_changed() -> None:
     assert not settings_changed("heat", {"current_temperature": 66}, "heat", {"current_temperature": 67})
     assert not settings_changed("unavailable", {}, "heat", {})
     assert not settings_changed(None, {}, "heat", {})
+
+
+def test_the_clients_changes_are_logged_for_the_website() -> None:
+    kept = replace(Kept(), average=50.0)
+    kept = logged(kept, NOW, None, "button", 2)
+    kept = logged(kept, NOW + timedelta(minutes=1), "hall", "heat", "warmer", celsius=True)
+    kept = logged(kept, NOW + timedelta(minutes=2), "hall", "cool", None)
+    first, second, third = kept.log
+    assert first == {
+        "at": NOW.isoformat(timespec="seconds"), "room": None, "what": "button", "to": 2,
+        "average": 50.0, "outdoor": None, "unit": "°F",
+    }
+    assert second["room"] == "hall" and second["to"] == "warmer"
+    assert second["average"] == 10.0 and second["unit"] == "°C"
+    assert third["what"] == "cool" and third["to"] is None
+    with pytest.raises(ValueError):
+        logged(kept, NOW, None, "fan", 1)
+    # It is kept through the house's storage, and only what is understood.
+    stored = as_stored(kept)
+    stored["log"].append({"at": "not a time", "what": "button"})
+    assert from_stored(stored).log == kept.log
+
+
+def test_the_house_keeps_only_the_latest_changes() -> None:
+    kept = Kept()
+    for minute in range(250):
+        kept = logged(kept, NOW + timedelta(minutes=minute), None, "button", minute % 3)
+    assert len(kept.log) == 200
+    assert kept.log[-1]["at"] == (NOW + timedelta(minutes=249)).isoformat(timespec="seconds")
