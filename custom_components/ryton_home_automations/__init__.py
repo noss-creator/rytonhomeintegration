@@ -82,7 +82,8 @@ START_AWAY_SCHEMA = vol.Schema(
         # A later first date; with none it starts now.
         vol.Optional("from"): cv.date,
         # With a preset: the rooms that run climate. The rest have the away setting.
-        vol.Optional("climate_rooms", default=list): [cv.string],
+        # Left out, they are the rooms ticked for that preset in the form.
+        vol.Optional("climate_rooms"): [cv.string],
     }
 )
 SUSPEND_CLIMATE_SCHEMA = vol.Schema(
@@ -95,8 +96,9 @@ SUSPEND_CLIMATE_SCHEMA = vol.Schema(
 RESUME_CLIMATE_SCHEMA = vol.Schema({vol.Required("entity_id"): cv.entity_id})
 SET_CLIMATE_SCHEMA = vol.Schema(
     {
-        # With no room it is the house's.
-        vol.Optional("room"): cv.string,
+        # With neither it is the house's. A device is one tied to no room.
+        vol.Exclusive("room", "where"): cv.string,
+        vol.Exclusive("device", "where"): cv.entity_id,
         # The whole setting in whole degrees, not a step: 0 puts it back.
         vol.Optional("button"): vol.All(vol.Coerce(int), vol.Range(min=-3, max=3)),
         # A preset's name, or "" to go back to what the form has.
@@ -349,7 +351,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         try:
             made = await scheduler.async_start_away(
                 call.data["run"], call.data["rooms"], end, call.data.get("from"),
-                call.data["climate_rooms"],
+                call.data.get("climate_rooms"),
             )
         except ChangeError as err:
             raise ServiceValidationError(f"Away mode was not turned on: {err}") from err
@@ -391,7 +393,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if not given:
             raise ServiceValidationError("Nothing was given to set")
         try:
-            await scheduler.climate.async_client_sets(call.data.get("room"), **given)
+            await scheduler.climate.async_client_sets(
+                call.data.get("room"), device=call.data.get("device"), **given
+            )
         except (ScheduleError, ValueError) as err:
             raise ServiceValidationError(f"Climate was not changed: {err}") from err
         return {"set": dict(call.data)}

@@ -82,6 +82,9 @@ const STYLE = `
   .climate-device > div { flex: 1 1 220px; }
   .climate-set { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; padding: 4px 0 10px; }
   .climate-set .field { margin: 0; }
+  .climate-room { padding: 10px 0; border-top: 1px solid var(--divider-color); }
+  .climate-room:first-child { border-top: 0; padding-top: 0; }
+  .climate-room h3 { margin: 0 0 6px; }
   .climate-step { display: flex; align-items: center; gap: 8px; }
   .climate-step strong { min-width: 7.5em; text-align: center; }
   .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 0.95rem; }
@@ -531,6 +534,8 @@ class RytonClientView extends HTMLElement {
     const tabs = [
       ['quick', 'Settings'],
       ['rooms', 'Room Settings'],
+      // Only in a house that runs climate.
+      ...(this._data && this._data.climate ? [['climate', 'Climate']] : []),
       ['upcoming', 'Upcoming'],
       ['history', 'History'],
     ]
@@ -538,8 +543,9 @@ class RytonClientView extends HTMLElement {
     if (this._data && !this._data.ready) {
       body = '<div class="card"><p>This house has no schedule yet.</p></div>'
     } else if (this._data) {
-      body = { upcoming: () => this._upcoming(), changes: () => this._changes(), quick: () => this._quickTab(), rooms: () => this._rooms(), history: () => this._history() }[this._tab]()
-      if (this._tab === 'quick' || this._tab === 'rooms' || this._tab === 'upcoming') body += this._popupHtml()
+      if (this._tab === 'climate' && !this._data.climate) this._tab = 'quick'
+      body = { upcoming: () => this._upcoming(), changes: () => this._changes(), quick: () => this._quickTab(), rooms: () => this._rooms(), climate: () => this._climateTab(), history: () => this._history() }[this._tab]()
+      if (['quick', 'rooms', 'climate', 'upcoming'].includes(this._tab)) body += this._popupHtml()
     }
     const message = this._message
       ? `<p class="${this._message.error ? 'error' : 'notice'}" role="status">${esc(this._message.error || this._message.notice)}</p>`
@@ -1249,25 +1255,30 @@ class RytonClientView extends HTMLElement {
       </section>`]]
   }
 
-  /** The presets and the warmer/cooler button of the house (no room) or of one room. */
-  _climateSet(c, room) {
+  /**
+   * The presets and the warmer/cooler button of the house (neither given), of
+   * one room, or of a device tied to no room, as a central zone.
+   */
+  _climateSet(c, room, device = '') {
     const off = this._busy ? 'disabled' : ''
     const client = c.client || {}
-    const own = room ? (client.rooms || {})[room] || {} : {}
-    const heat = (room ? own.heat : client.house_heat) || ''
-    const cool = (room ? own.cool : client.house_cool) || ''
-    const button = Math.round(Number(room ? own.button : client.house_button) || 0)
+    const key = room || device
+    const own = key ? (client.rooms || {})[key] || {} : {}
+    const heat = (key ? own.heat : client.house_heat) || ''
+    const cool = (key ? own.cool : client.house_cool) || ''
+    const button = Math.round(Number(key ? own.button : client.house_button) || 0)
     const most = Number(c.button_most) || 3
+    const where = `data-room="${esc(room || '')}" data-device="${esc(device)}"`
     const preset = (which, label, chosen) => `
       <label class="field">${label}
-        <select data-climate-preset="${which}" data-room="${esc(room || '')}" ${off}>
+        <select data-climate-preset="${which}" ${where} ${off}>
           <option value="" ${chosen ? '' : 'selected'}>As set up</option>
           ${(c.presets || []).map((p) => `<option value="${esc(p.id)}" ${chosen === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select>
       </label>`
     const stands = button === 0 ? 'As usual' : `${Math.abs(button)}° ${button > 0 ? 'warmer' : 'cooler'}`
     const step = (to, label) =>
-      `<button class="btn ghost" data-do="climate-button" data-id="${esc(room || '')}" data-to="${to}" ${this._busy || Math.abs(to) > most ? 'disabled' : ''}>${label}</button>`
+      `<button class="btn ghost" data-do="climate-button" ${where} data-to="${to}" ${this._busy || Math.abs(to) > most ? 'disabled' : ''}>${label}</button>`
     return `<div class="climate-set">
         ${preset('heat', 'Heating', heat)}
         ${preset('cool', 'Cooling', cool)}
@@ -1275,12 +1286,42 @@ class RytonClientView extends HTMLElement {
       </div>`
   }
 
-  /** Climate: presets and buttons for the house and each room, and where each device stands. */
-  _climateSection() {
-    const c = this._data.climate
-    if (!c) return []
+  /** One climate device: where it stands, and Suspend or Resume. */
+  _climateDevice(c, d) {
     const off = this._busy ? 'disabled' : ''
     const until = (iso) => (iso.slice(0, 10) === this._data.today ? this._t(iso.slice(11, 16)) : this._moment(iso))
+    const degrees = (n) => `${Math.round(n * 10) / 10} ${c.unit || ''}`
+    const has = (n) => n !== null && n !== undefined
+    let words
+    if (d.state === 'suspended') {
+      words = d.until ? `Suspended until ${esc(until(d.until))}.` : 'Suspended until you resume it.'
+    } else if (d.state === 'paused') {
+      words = `Changed by hand. It is left alone until ${esc(until(d.until || ''))}.`
+    } else if (d.state === 'unavailable') {
+      words = 'It is not answering.'
+    } else {
+      const parts = []
+      if (d.state === 'away') parts.push('Away or not in use.')
+      else if (has(d.heat) && has(d.cool) && !['fan', 'humidifier', 'dehumidifier'].includes(d.kind)) parts.push(`Heats to ${esc(degrees(d.heat))}, cools to ${esc(degrees(d.cool))}.`)
+      if (d.text) parts.push(`Now: ${esc(d.text)}.`)
+      if (d.night && d.state !== 'away') parts.push('At night.')
+      if (d.own_sensor) parts.push("Running on its own sensor: the room's is not answering.")
+      words = parts.join(' ') || 'Waiting for its first reading.'
+    }
+    const held = d.state === 'suspended' || d.state === 'paused'
+    return `<div class="climate-device">
+        <div><strong>${esc(d.name)}</strong><div class="muted">${words}</div></div>
+        ${
+          held
+            ? `<button class="btn" data-do="climate-resume" data-id="${esc(d.entity)}" ${off}>Resume</button>`
+            : `<button class="btn ghost" data-do="climate-open" data-id="${esc(d.entity)}" ${off}>Suspend</button>`
+        }
+      </div>`
+  }
+
+  /** The Climate tab: the house's presets and buttons, then every room with climate, floor by floor. */
+  _climateTab() {
+    const c = this._data.climate
     const degrees = (n) => `${Math.round(n * 10) / 10} ${c.unit || ''}`
     const known = c.outdoor !== null && c.outdoor !== undefined
     const outdoor = !c.has_source
@@ -1288,49 +1329,75 @@ class RytonClientView extends HTMLElement {
       : known
         ? `<p class="muted">Outdoors: ${esc(degrees(c.outdoor))}.</p>`
         : '<p class="muted">There is no reading of the outdoor temperature now.</p>'
-    const has = (n) => n !== null && n !== undefined
-    const words = (d) => {
-      if (d.state === 'suspended') {
-        return d.until ? `Suspended until ${esc(until(d.until))}.` : 'Suspended until you resume it.'
-      }
-      if (d.state === 'paused') {
-        return `Changed by hand. It is left alone until ${esc(until(d.until || ''))}.`
-      }
-      if (d.state === 'unavailable') return 'It is not answering.'
-      const parts = []
-      if (d.state === 'away') parts.push('Away or not in use.')
-      else if (has(d.heat) && has(d.cool) && !['fan', 'humidifier', 'dehumidifier'].includes(d.kind)) parts.push(`Heats to ${esc(degrees(d.heat))}, cools to ${esc(degrees(d.cool))}.`)
-      if (d.text) parts.push(`Now: ${esc(d.text)}.`)
-      if (d.night && d.state !== 'away') parts.push('At night.')
-      if (d.own_sensor) parts.push("Running on its own sensor: the room's is not answering.")
-      return parts.join(' ') || 'Waiting for its first reading.'
+    const devices = c.devices || []
+    // The floors and rooms in the order of the Room Settings page.
+    const floors = []
+    for (const room of this._data.rooms || []) {
+      const own = devices.filter((d) => d.room === room.id)
+      if (!own.length) continue
+      const name = room.floor || 'Other rooms'
+      let floor = floors.find((f) => f.name === name)
+      if (!floor) floors.push((floor = { name, rooms: [] }))
+      floor.rooms.push({ id: room.id, name: room.name, devices: own })
     }
-    const rooms = []
-    for (const d of c.devices || []) {
-      let room = rooms.find((r) => r.id === (d.room || ''))
-      if (!room) rooms.push((room = { id: d.room || '', name: d.room_name || 'Whole house', devices: [] }))
+    // A room the house's room list does not have, as one with nothing scheduled in it.
+    const listed = new Set(floors.flatMap((f) => f.rooms.map((r) => r.id)))
+    const others = []
+    for (const d of devices) {
+      if (!d.room || listed.has(d.room)) continue
+      let room = others.find((r) => r.id === d.room)
+      if (!room) others.push((room = { id: d.room, name: d.room_name || d.room, devices: [] }))
       room.devices.push(d)
     }
-    const device = (d) => {
-      const held = d.state === 'suspended' || d.state === 'paused'
-      return `<div class="climate-device">
-          <div><strong>${esc(d.name)}</strong><div class="muted">${words(d)}</div></div>
-          ${
-            held
-              ? `<button class="btn" data-do="climate-resume" data-id="${esc(d.entity)}" ${off}>Resume</button>`
-              : `<button class="btn ghost" data-do="climate-open" data-id="${esc(d.entity)}" ${off}>Suspend</button>`
-          }
-        </div>`
+    if (others.length) {
+      let floor = floors.find((f) => f.name === 'Other rooms')
+      if (!floor) floors.push((floor = { name: 'Other rooms', rooms: [] }))
+      floor.rooms.push(...others)
     }
-    return [['q-climate', 'Climate', `<section class="card">
-        <h2>Climate</h2>
+    const loose = devices.filter((d) => !d.room)
+    const off = this._data.rooms_off || []
+    const room = (r) => `
+      <div class="climate-room">
+        <div class="row between">
+          <h3>${esc(r.name)}</h3>
+          ${off.includes(r.id) ? '<span class="state off">Scheduling off</span>' : ''}
+        </div>
+        ${this._climateSet(c, r.id)}
+        ${r.devices.map((d) => this._climateDevice(c, d)).join('')}
+      </div>`
+    const sections = [
+      ['c-house', 'The house', `<section class="card">
+        <h2>The house</h2>
         ${outdoor}
-        <h3>The house</h3>
         ${this._climateSet(c, '')}
         <p class="muted">The house's choices move every room that has none of its own. Each one stays until you change it back here: it has no end date.</p>
-        ${rooms.map((room) => `<h3>${esc(room.name)}</h3>${room.id ? this._climateSet(c, room.id) : ''}${room.devices.map(device).join('')}`).join('')}
         <p class="muted">The temperatures are worked out from the weather and the time of day. A room given a preset of its own is moved only by its own Warmer and Cooler. A change at the thermostat is left alone for a while, and Suspend leaves a device alone for as long as you choose.</p>
-      </section>`]]
+      </section>`],
+      ...loose.map((d, n) => [`c-zone-${n}`, d.name, `<section class="card">
+        <h2>${esc(d.name)}</h2>
+        <p class="muted">It is in no one room. Its Warmer and Cooler move it besides the house's.</p>
+        ${this._climateSet(c, '', d.entity)}
+        ${this._climateDevice(c, d)}
+      </section>`]),
+      ...floors.map((floor, n) => [`c-floor-${n}`, floor.name, `<section class="card">
+        <h2>${esc(floor.name)}</h2>
+        <div class="climate-rooms">${floor.rooms.map(room).join('')}</div>
+      </section>`]),
+    ]
+    return this._withNav('Climate', sections)
+  }
+
+  /** A room's own page: its presets, its Warmer and Cooler, and its climate devices. */
+  _roomClimate(room) {
+    const c = this._data.climate
+    const devices = c ? (c.devices || []).filter((d) => d.room === room.id) : []
+    if (!devices.length) return ''
+    return `<section class="card" id="sec-climate">
+        <h2>Climate</h2>
+        <p class="muted">For this room only. Each choice stays until you change it back here: it has no end date.</p>
+        ${this._climateSet(c, room.id)}
+        ${devices.map((d) => this._climateDevice(c, d)).join('')}
+      </section>`
   }
 
   _climatePopup() {
@@ -1365,7 +1432,6 @@ class RytonClientView extends HTMLElement {
       ['q-meal', 'Away for a meal', this._mealCard()],
       ['q-night', 'Night party', this._nightPartyCard()],
       ['q-day', 'Day party', this._partyCard()],
-      ...this._climateSection(),
       ...this._autoCloseSection(),
       ['q-clock', 'Clock', `<section class="card">
         <h2>Clock</h2>
@@ -1450,6 +1516,15 @@ class RytonClientView extends HTMLElement {
     return floors
   }
 
+  /** With a preset: the rooms ticked to run climate. The client's ticks, or the preset's own. */
+  _awayClimate() {
+    const a = this._away
+    if (a.climateRooms) return a.climateRooms
+    const preset = (this._data.presets || []).find((p) => p.id === a.run)
+    const has = new Set(((this._data.climate || {}).devices || []).map((d) => d.room))
+    return ((preset && preset.climate_rooms) || []).filter((room) => has.has(room))
+  }
+
   _awayPopup() {
     const data = this._data
     const a = this._away
@@ -1481,7 +1556,8 @@ class RytonClientView extends HTMLElement {
     for (const d of (data.climate || {}).devices || []) {
       if (d.room && !climateRooms.some((r) => r.id === d.room)) climateRooms.push({ id: d.room, name: d.room_name || d.room })
     }
-    const climateTicked = a.climateRooms || []
+    // Until the client ticks or unticks one, the ticks are the preset's own from the form.
+    const climateTicked = this._awayClimate()
     const climateChecks =
       a.run !== 'off' && a.run !== 'rooms' && climateRooms.length
         ? `<div class="field"><span class="muted">Tick the rooms where climate keeps running as usual. In the others heating and cooling go to the away setting.</span>
@@ -2159,9 +2235,11 @@ class RytonClientView extends HTMLElement {
           </button>`
       })
       .join('')
+    const climate = this._roomClimate(room)
     const sections = [
       ['sec-scheduling', 'Schedules On/Off'],
       ['sec-night', `Adjust ${room.name} night-time`],
+      ...(climate ? [['sec-climate', 'Climate']] : []),
       ['sec-schedule', "This room's schedule"],
       ['sec-entities', "This room's entities"],
     ]
@@ -2197,6 +2275,7 @@ class RytonClientView extends HTMLElement {
         </div>
       </section>
       <div id="sec-night">${this._childCard(room)}</div>
+      ${climate}
       <section class="card" id="sec-schedule">
         <h2>This room's schedule</h2>
         <p class="muted">What the automations do in this room in the next two weeks. Edit a line to change it for that date only.</p>
@@ -2467,7 +2546,7 @@ class RytonClientView extends HTMLElement {
         const data = { run: a.run, until: a.end === 'motzei' ? 'motzei' : a.date }
         if (a.end === 'date' && a.from && a.from > this._data.today) data.from = a.from
         if (a.run === 'rooms') data.rooms = a.rooms || []
-        else if (a.run !== 'off' && (a.climateRooms || []).length) data.climate_rooms = a.climateRooms
+        else if (a.run !== 'off' && this._data.climate) data.climate_rooms = this._awayClimate()
         return this._do(async () => {
           await this._service('start_away', data)
           this._popup = null
@@ -2523,7 +2602,8 @@ class RytonClientView extends HTMLElement {
         )
       case 'climate-button': {
         const data = { button: Number(target.dataset.to) }
-        if (id) data.room = id
+        if (target.dataset.room) data.room = target.dataset.room
+        else if (target.dataset.device) data.device = target.dataset.device
         return this._do(() => this._service('set_climate', data))
       }
       case 'auto-close':
@@ -2584,15 +2664,18 @@ class RytonClientView extends HTMLElement {
     }
     if (el.dataset.away) {
       this._away[el.dataset.away] = el.value
+      // Another preset starts with its own ticks for climate.
+      if (el.dataset.away === 'run') delete this._away.climateRooms
       return this._render()
     }
     if (el.dataset.climatePreset) {
       const data = { [`${el.dataset.climatePreset}_preset`]: el.value }
       if (el.dataset.room) data.room = el.dataset.room
+      else if (el.dataset.device) data.device = el.dataset.device
       return this._do(() => this._service('set_climate', data), el.value ? 'Saved. It stays until you change it back.' : 'Back to as it was set up.')
     }
     if (el.dataset.awayClimate) {
-      const ticked = new Set(this._away.climateRooms || [])
+      const ticked = new Set(this._awayClimate())
       if (el.checked) ticked.add(el.dataset.awayClimate)
       else ticked.delete(el.dataset.awayClimate)
       this._away.climateRooms = [...ticked]

@@ -60,6 +60,7 @@ from .engine.climate_look import (
     away_units,
     changed_by_hand,
     client_sets,
+    combined_mode,
     from_stored,
     logged,
     look,
@@ -67,6 +68,7 @@ from .engine.climate_look import (
     resume,
     settings_changed,
     suspend,
+    thermostat_sets,
     unit_moments,
 )
 from .engine.climate_setup import FAN, THERMOSTATS, Setup, Unit, read_setup
@@ -249,8 +251,9 @@ class ClimateRunner:
             room=room,
             humidity=self._humidity(unit),
             has_dry="dry" in modes,
-            can_heat="heat" in modes,
-            can_cool="cool" in modes,
+            # One with only a combined mode heats and cools through it.
+            can_heat="heat" in modes or combined_mode(modes) is not None,
+            can_cool="cool" in modes or combined_mode(modes) is not None,
             step=step if step and step > 0 else 1.0,
         )
 
@@ -480,9 +483,10 @@ class ClimateRunner:
     def _calls(self, order: Order) -> list[tuple[str, str, dict[str, Any]]]:
         entity = {"entity_id": order.entity_id}
         if order.kind in THERMOSTATS:
-            calls = [("climate", "set_hvac_mode", {**entity, "hvac_mode": order.mode})]
-            if order.target is not None:
-                calls.append(("climate", "set_temperature", {**entity, "temperature": order.target}))
+            mode, temperatures = self._thermostat(order.entity_id, order.mode, order.target)
+            calls = [("climate", "set_hvac_mode", {**entity, "hvac_mode": mode})]
+            if temperatures:
+                calls.append(("climate", "set_temperature", {**entity, **temperatures}))
             return calls
         domain = order.entity_id.split(".", 1)[0]
         if order.kind == FAN and order.on and domain == "fan":
@@ -492,6 +496,19 @@ class ClimateRunner:
                 percent = _FAN_PERCENT.get(order.speed or "", 33)
                 return [("fan", "turn_on", {**entity, "percentage": percent})]
         return [(domain, "turn_on" if order.on else "turn_off", entity)]
+
+    def _thermostat(
+        self, entity_id: str, mode: str | None, target: float | None, state: Any = None
+    ) -> tuple[str | None, dict[str, float]]:
+        """The mode and temperatures a thermostat is sent, by the modes it has."""
+        state = state or self.hass.states.get(entity_id)
+        attributes = state.attributes if state is not None else {}
+        return thermostat_sets(
+            mode, target, attributes.get("hvac_modes") or (),
+            ranged=bool((attributes.get("supported_features") or 0) & 2),
+            lowest=_float(attributes.get("min_temp")),
+            highest=_float(attributes.get("max_temp")),
+        )
 
     async def _async_send(self, setup: Setup, orders: Collection[Order]) -> dict[str, str]:
         """Send each order, one device at a time. Return each device that did not take it."""
@@ -550,12 +567,14 @@ class ClimateRunner:
         mode, target, on, _speed = mark
         if on is not None:
             return (new.state != "off") == on
-        if new.state != mode:
+        sent_mode, temperatures = self._thermostat(entity_id, mode, target, new)
+        if new.state != sent_mode:
             return False
-        if target is None:
-            return True
-        reported = _float(new.attributes.get("temperature"))
-        return reported is not None and abs(reported - target) < 0.26
+        for key, value in temperatures.items():
+            reported = _float(new.attributes.get(key))
+            if reported is None or abs(reported - value) >= 0.26:
+                return False
+        return True
 
     @callback
     def _device_changed(self, event: Any) -> None:
@@ -666,18 +685,29 @@ class ClimateRunner:
         return area.name if area is not None else room
 
     async def async_client_sets(
-        self, room: str | None, *, button: Any = None, heat: Any = ..., cool: Any = ...
+        self, room: str | None, *, device: str | None = None,
+        button: Any = None, heat: Any = ..., cool: Any = ...,
     ) -> None:
         """The client moves a warmer/cooler button or chooses a preset.
 
+        For the house, for one room, or for ``device``: a climate device
+        tied to no room, as a central zone, which is kept by its entity.
         Raises ValueError for one that is not understood, and ScheduleError
-        in a house that runs no climate or for a room with no climate device.
+        in a house that runs no climate, for a room with no climate device
+        or for a device that is not one tied to no room.
         """
         setup = self._setup() if self.active else None
         if setup is None:
             raise ScheduleError("this house runs no climate")
         if room is not None and not any(unit.room == room for unit in setup.units.values()):
             raise ScheduleError(f"{room} has no climate device")
+        if device is not None:
+            unit = setup.units.get(device)
+            if room is not None or unit is None:
+                raise ScheduleError(f"{device} is not a climate device of this house")
+            if unit.room is not None:
+                raise ScheduleError(f"{device} is tied to a room, and goes by that room's")
+            room = device
         was = self.kept.client
         now = client_sets(was, room, button=button, heat=heat, cool=cool)
         if now == was:
@@ -692,7 +722,11 @@ class ClimateRunner:
                 self.kept, moment, room, what,
                 int(given) if what == "button" else given or None, celsius=setup.celsius,
             )
-        who = "the house" if room is None else self._room_name(room)
+        who = (
+            "the house" if room is None
+            else self._name(device) if device is not None
+            else self._room_name(room)
+        )
         if button is not None:
             amount = int(button)
             words = (

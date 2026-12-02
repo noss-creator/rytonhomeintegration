@@ -162,6 +162,10 @@ set_climate:
       required: false
       selector:
         area:
+    device:
+      required: false
+      selector:
+        entity:
     button:
       required: false
       selector:

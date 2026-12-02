@@ -206,7 +206,12 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
             "away": away,
             "away_planned": planned,
             "presets": [
-                {"id": preset_id, "name": preset.get("name") or preset_id}
+                {
+                    "id": preset_id,
+                    "name": preset.get("name") or preset_id,
+                    # The rooms ticked in the form to run climate with it.
+                    "climate_rooms": list(preset.get("climate_rooms") or ()),
+                }
                 for preset_id, preset in presets.items()
             ],
             "motzei": motzei,

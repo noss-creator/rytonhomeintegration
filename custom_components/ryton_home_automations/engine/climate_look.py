@@ -213,9 +213,54 @@ class Order:
         return [self.mode, self.target, self.on, self.speed]
 
 
+# A thermostat with no heating and no cooling mode of its own is set through
+# its combined mode: one that keeps a range, or failing that one that chooses
+# by itself around one temperature.
+COMBINED_MODES = ("heat_cool", "auto")
+
+
+def combined_mode(modes: Collection[str]) -> str | None:
+    """The mode a thermostat heats and cools through, where it has neither of its own."""
+    if HEAT in modes or COOL in modes:
+        return None
+    return next((mode for mode in COMBINED_MODES if mode in modes), None)
+
+
+def thermostat_sets(
+    mode: str | None,
+    target: float | None,
+    modes: Collection[str],
+    *,
+    ranged: bool = False,
+    lowest: float | None = None,
+    highest: float | None = None,
+) -> tuple[str | None, dict[str, float]]:
+    """The mode and temperatures a thermostat is sent for what the calculator says.
+
+    One with a heating or cooling mode of its own is sent just that. One
+    with only a combined mode is sent it: with a range, the side the
+    calculator wants is the target and the other side is put at the
+    device's own limit, so that only that side runs; with one temperature,
+    the target. ``lowest`` and ``highest`` are the device's limits, in the
+    house's unit, as ``target`` is.
+    """
+    sent = mode
+    combined = combined_mode(modes) if mode in (HEAT, COOL) else None
+    if combined is not None:
+        sent = combined
+    if target is None:
+        return sent, {}
+    if combined is not None and ranged and lowest is not None and highest is not None:
+        if mode == HEAT:
+            return sent, {"target_temp_low": target, "target_temp_high": max(highest, target)}
+        return sent, {"target_temp_low": min(lowest, target), "target_temp_high": target}
+    return sent, {"temperature": target}
+
+
 @dataclass(frozen=True)
 class ClientKept:
-    """What the client set: buttons and presets, for the house and by room."""
+    """What the client set: buttons and presets, for the house, by room, and for
+    a device tied to no room by its entity."""
 
     house_button: float = 0.0
     house_heat: str | None = None
@@ -661,7 +706,8 @@ def look(
                 floor if unit.kind == FLOOR and floor is not None and floor.outdoor is not None else weather,
                 room_dew_point=dews[entity_id],
                 heat_night=heat_night, cool_night=cool_night,
-                client=kept.client.of(unit.room),
+                # A device tied to no room has buttons and presets of its own.
+                client=kept.client.of(unit.room or entity_id),
             )
 
     # Each shared-mode system: its rooms in use vote.

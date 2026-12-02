@@ -193,7 +193,11 @@
       "fields": {
         "room": {
           "name": "Room",
-          "description": "The room. Left out, it is the house's."
+          "description": "The room. With no room and no device, it is the house's."
+        },
+        "device": {
+          "name": "Device",
+          "description": "A climate device tied to no room, as a central zone, in place of a room."
         },
         "button": {
           "name": "Warmer or cooler",

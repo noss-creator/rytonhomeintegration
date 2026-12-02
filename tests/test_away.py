@@ -129,11 +129,33 @@ def test_with_a_preset_the_client_ticks_the_rooms_that_run_climate():
     assert mode_at(schedule, client, at(TUESDAY, "09:00"), TZ) == Mode(
         "summer", climate_rooms=frozenset({"hall"})
     )
-    # The yearly dates tick none.
+    # The yearly dates go by the rooms ticked for the preset in the form: here none.
     assert mode_at(schedule, client, at(TUESDAY, "11:00"), TZ) == Mode("summer")
     # Ticks that are not understood: the change is not used.
     broken = away("summer", at(TUESDAY, "08:00"), at(TUESDAY, "10:00"), climate_rooms="hall")
     assert away_changes(schedule, [broken]) == []
+
+
+def test_a_preset_has_rooms_ticked_for_climate_in_the_form():
+    schedule = with_summer(("06-01", "06-30", "summer"))
+    schedule["presets"][0]["climate_rooms"] = ["study"]
+    form = Mode("summer", climate_rooms=frozenset({"study"}))
+    # The yearly dates run climate in the rooms ticked in the form.
+    assert mode_at(schedule, [], at(TUESDAY, "11:00"), TZ) == form
+    # So does the client turning the preset on with no ticks of their own.
+    plain = away_changes(schedule, [away("summer", at(TUESDAY, "08:00"), at(TUESDAY, "10:00"))])
+    assert mode_at(schedule, plain, at(TUESDAY, "09:00"), TZ) == form
+    # The client's own ticks win, and so does ticking none.
+    for ticked in (["hall"], []):
+        change = away("summer", at(TUESDAY, "08:00"), at(TUESDAY, "10:00"), climate_rooms=ticked)
+        own = away_changes(schedule, [change])
+        assert mode_at(schedule, own, at(TUESDAY, "09:00"), TZ) == Mode(
+            "summer", climate_rooms=frozenset(ticked)
+        )
+    # Ticks that are not understood: the schedule is refused.
+    schedule["presets"][0]["climate_rooms"] = "study"
+    with pytest.raises(ScheduleError):
+        schedule_presets(schedule)
 
 
 def test_the_later_of_two_client_choices_wins():

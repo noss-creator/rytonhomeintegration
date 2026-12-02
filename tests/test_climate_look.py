@@ -26,6 +26,7 @@ from engine.climate_look import (
     away_units,
     changed_by_hand,
     client_sets,
+    combined_mode,
     from_stored,
     gather,
     logged,
@@ -35,6 +36,7 @@ from engine.climate_look import (
     room_moments,
     settings_changed,
     suspend,
+    thermostat_sets,
     unit_moments,
 )
 from engine.climate_setup import is_climate_device, read_setup
@@ -590,6 +592,54 @@ def test_the_clients_presets() -> None:
     looked = look(setup, kept, NOW, TUESDAY, sensor=45, seen={"climate.hall": Seen(own=60), "climate.study": Seen(own=60)})
     assert orders_of(looked)["climate.hall"].target == 66
     assert orders_of(looked)["climate.study"].target == 69
+
+
+def test_a_device_tied_to_no_room_has_buttons_of_its_own() -> None:
+    setup = setup_of({"climate.zone": {"type": "central"}, "climate.study": {"room": "study"}})
+    client = client_sets(ClientKept(), None, button=1)
+    client = client_sets(client, "climate.zone", button=2)
+    kept = Kept(average=30, season_day=TUESDAY.isoformat(), client=client)
+    seen = {"climate.zone": Seen(own=60), "climate.study": Seen(own=60)}
+    looked = look(setup, kept, NOW, TUESDAY, sensor=45, seen=seen)
+    plain = look(setup, replace(kept, client=ClientKept()), NOW, TUESDAY, sensor=45, seen=seen)
+    moved = lambda found, entity: orders_of(found)[entity].target  # noqa: E731
+    # The zone moves by the house's button and its own; the room only by the house's.
+    assert moved(looked, "climate.zone") - moved(plain, "climate.zone") == 3
+    assert moved(looked, "climate.study") - moved(plain, "climate.study") == 1
+
+
+def test_a_thermostat_with_its_own_modes_is_sent_them() -> None:
+    modes = ("off", "heat", "cool", "heat_cool")
+    assert combined_mode(modes) is None
+    assert thermostat_sets(HEAT, 68, modes, ranged=True, lowest=45, highest=95) == (
+        HEAT, {"temperature": 68}
+    )
+    assert thermostat_sets(IDLE, None, modes) == (IDLE, {})
+    assert thermostat_sets(DRY, None, ("off", "dry", "heat_cool")) == (DRY, {})
+    # One that only heats is not sent its combined mode for cooling.
+    assert combined_mode(("off", "heat", "auto")) is None
+
+
+def test_a_thermostat_with_only_a_range_mode() -> None:
+    modes = ("off", "heat_cool")
+    assert combined_mode(modes) == "heat_cool"
+    # Only the side the calculator wants runs: the other is put at the device's limit.
+    assert thermostat_sets(HEAT, 68, modes, ranged=True, lowest=45, highest=95) == (
+        "heat_cool", {"target_temp_low": 68, "target_temp_high": 95}
+    )
+    assert thermostat_sets(COOL, 75, modes, ranged=True, lowest=45, highest=95) == (
+        "heat_cool", {"target_temp_low": 45, "target_temp_high": 75}
+    )
+    assert thermostat_sets(IDLE, None, modes, ranged=True, lowest=45, highest=95) == (IDLE, {})
+
+
+def test_a_thermostat_that_chooses_by_itself_around_one_temperature() -> None:
+    modes = ("off", "auto")
+    assert combined_mode(modes) == "auto"
+    assert thermostat_sets(HEAT, 68, modes) == ("auto", {"temperature": 68})
+    assert thermostat_sets(COOL, 75, modes) == ("auto", {"temperature": 75})
+    # A range mode comes before it.
+    assert combined_mode(("off", "auto", "heat_cool")) == "heat_cool"
 
 
 def test_what_the_client_can_set() -> None:

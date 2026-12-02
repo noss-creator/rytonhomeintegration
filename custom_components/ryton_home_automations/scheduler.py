@@ -334,7 +334,7 @@ class Scheduler:
         rooms: Collection[str],
         end: Mapping[str, Any],
         start: date | None = None,
-        climate_rooms: Collection[str] = (),
+        climate_rooms: Collection[str] | None = None,
     ) -> dict[str, Any]:
         """Turn away mode on, until the end asked for. Return the change stored.
 
@@ -344,7 +344,8 @@ class Scheduler:
         for the end of that date. ``start`` is a later date to start on,
         at that date's rollover; with none, or today, it starts now.
         ``climate_rooms`` is, with a preset, the rooms that run climate; the
-        rest have the away setting.
+        rest have the away setting. With None, they are the preset's own
+        from the form.
         """
         if self.schedule is None:
             raise HomeAssistantError("There is no schedule yet")
@@ -396,7 +397,7 @@ class Scheduler:
         }
         if run == ROOMS:
             change["rooms"] = sorted(set(rooms))
-        elif run != OFF and climate_rooms:
+        elif run != OFF and climate_rooms is not None:
             change["climate_rooms"] = sorted(set(climate_rooms))
         return await self.async_add_change(change)
 

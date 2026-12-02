@@ -59,7 +59,8 @@ class Mode:
     run: str
     # With ``rooms``: the rooms that keep running.
     rooms: frozenset[str] = frozenset()
-    # With a preset the client turned on: the rooms ticked to run climate.
+    # With a preset: the rooms that run climate. Those ticked in the form
+    # for that preset, or the client's own ticks when the client turned it on.
     climate_rooms: frozenset[str] = frozenset()
 
 
@@ -85,8 +86,21 @@ def schedule_presets(schedule: Mapping[str, Any] | None) -> dict[str, Mapping[st
             raise ScheduleError(f"The preset {preset_id} has days that are not understood")
         if not isinstance(preset.get("alongside", []), list):
             raise ScheduleError(f"The preset {preset_id} has alongside automations that are not understood")
+        ticked = preset.get("climate_rooms", [])
+        if not isinstance(ticked, list) or not all(isinstance(r, str) and r for r in ticked):
+            raise ScheduleError(f"The preset {preset_id} has climate rooms that are not understood")
         presets[preset_id] = preset
     return presets
+
+
+def preset_climate_rooms(schedule: Mapping[str, Any], preset_id: str) -> frozenset[str]:
+    """The rooms ticked in the form to run climate while a preset runs."""
+    for preset in schedule.get("presets") or ():
+        if isinstance(preset, Mapping) and preset.get("id") == preset_id:
+            ticked = preset.get("climate_rooms")
+            if isinstance(ticked, list):
+                return frozenset(room for room in ticked if isinstance(room, str))
+    return frozenset()
 
 
 def check_away_dates(schedule: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -181,11 +195,20 @@ def mode_at(
                 return Mode(ROOMS, frozenset(change["rooms"]))
             if change["run"] == OFF:
                 return Mode(OFF)
-            return Mode(change["run"], climate_rooms=frozenset(change.get("climate_rooms") or ()))
+            # The client's own ticks win; with none given, the preset's from the form.
+            if "climate_rooms" in change:
+                return Mode(change["run"], climate_rooms=frozenset(change["climate_rooms"]))
+            return Mode(
+                change["run"], climate_rooms=preset_climate_rooms(schedule, change["run"])
+            )
     day = schedule_date(moment, schedule, tz)
     for entry in schedule.get("away_dates") or ():
         if _in_date_range(day, entry.get("from"), entry.get("to")):
-            return Mode(entry["run"])
+            if entry["run"] == OFF:
+                return Mode(OFF)
+            return Mode(
+                entry["run"], climate_rooms=preset_climate_rooms(schedule, entry["run"])
+            )
     return None
 
 
