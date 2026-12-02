@@ -80,6 +80,10 @@ const STYLE = `
   .popup { width: min(520px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; background: var(--card-background-color, #fff); border-radius: 14px; padding: 18px; display: grid; gap: 14px; box-shadow: 0 10px 40px rgb(0 0 0 / 0.3); }
   .climate-device { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-top: 1px solid var(--divider-color); }
   .climate-device > div { flex: 1 1 220px; }
+  .climate-set { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; padding: 4px 0 10px; }
+  .climate-set .field { margin: 0; }
+  .climate-step { display: flex; align-items: center; gap: 8px; }
+  .climate-step strong { min-width: 7.5em; text-align: center; }
   .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 0.95rem; }
   .facts strong { font-variant-numeric: tabular-nums; }
   .month { display: grid; gap: 8px; }
@@ -1245,37 +1249,66 @@ class RytonClientView extends HTMLElement {
       </section>`]]
   }
 
-  /** Climate: the rule in force and each device, with suspend and resume. Shown only where climate rules run. */
+  /** The presets and the warmer/cooler button of the house (no room) or of one room. */
+  _climateSet(c, room) {
+    const off = this._busy ? 'disabled' : ''
+    const client = c.client || {}
+    const own = room ? (client.rooms || {})[room] || {} : {}
+    const heat = (room ? own.heat : client.house_heat) || ''
+    const cool = (room ? own.cool : client.house_cool) || ''
+    const button = Math.round(Number(room ? own.button : client.house_button) || 0)
+    const most = Number(c.button_most) || 3
+    const preset = (which, label, chosen) => `
+      <label class="field">${label}
+        <select data-climate-preset="${which}" data-room="${esc(room || '')}" ${off}>
+          <option value="" ${chosen ? '' : 'selected'}>As set up</option>
+          ${(c.presets || []).map((p) => `<option value="${esc(p.id)}" ${chosen === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+        </select>
+      </label>`
+    const stands = button === 0 ? 'As usual' : `${Math.abs(button)}° ${button > 0 ? 'warmer' : 'cooler'}`
+    const step = (to, label) =>
+      `<button class="btn ghost" data-do="climate-button" data-id="${esc(room || '')}" data-to="${to}" ${this._busy || Math.abs(to) > most ? 'disabled' : ''}>${label}</button>`
+    return `<div class="climate-set">
+        ${preset('heat', 'Heating', heat)}
+        ${preset('cool', 'Cooling', cool)}
+        <div class="climate-step">${step(button - 1, 'Cooler')}<strong>${stands}</strong>${step(button + 1, 'Warmer')}</div>
+      </div>`
+  }
+
+  /** Climate: presets and buttons for the house and each room, and where each device stands. */
   _climateSection() {
     const c = this._data.climate
     if (!c) return []
     const off = this._busy ? 'disabled' : ''
     const until = (iso) => (iso.slice(0, 10) === this._data.today ? this._t(iso.slice(11, 16)) : this._moment(iso))
-    const force = c.rule
-      ? `<p>In force now: <strong>${esc(c.rule)}</strong>${c.backup ? ', a backup rule' : ''}.</p>`
-      : '<p><strong>No rule fits now.</strong> The climate devices are left as they are.</p>'
+    const degrees = (n) => `${Math.round(n * 10) / 10} ${c.unit || ''}`
     const known = c.outdoor !== null && c.outdoor !== undefined
     const outdoor = !c.has_source
       ? ''
       : known
-        ? `<p class="muted">Outdoors: ${esc(String(Math.round(c.outdoor * 10) / 10))} ${esc(c.unit || '')}.</p>`
-        : `<p class="muted">There is no reading of the outdoor temperature now.${c.backup ? ' The backup rules run until one comes back.' : ''}</p>`
+        ? `<p class="muted">Outdoors: ${esc(degrees(c.outdoor))}.</p>`
+        : '<p class="muted">There is no reading of the outdoor temperature now.</p>'
+    const has = (n) => n !== null && n !== undefined
     const words = (d) => {
       if (d.state === 'suspended') {
         return d.until ? `Suspended until ${esc(until(d.until))}.` : 'Suspended until you resume it.'
       }
       if (d.state === 'paused') {
-        return `Changed by hand. The rules leave it alone until ${esc(until(d.until || ''))}.`
+        return `Changed by hand. It is left alone until ${esc(until(d.until || ''))}.`
       }
-      if (d.state === 'off') return 'Switched off while the house is away.'
-      if (d.state === 'rule') return `Set to ${esc(d.text || '')}.`
-      return 'Left as it is.'
+      if (d.state === 'unavailable') return 'It is not answering.'
+      const parts = []
+      if (d.state === 'away') parts.push('Away or not in use.')
+      else if (has(d.heat) && has(d.cool) && !['fan', 'humidifier', 'dehumidifier'].includes(d.kind)) parts.push(`Heats to ${esc(degrees(d.heat))}, cools to ${esc(degrees(d.cool))}.`)
+      if (d.text) parts.push(`Now: ${esc(d.text)}.`)
+      if (d.night && d.state !== 'away') parts.push('At night.')
+      if (d.own_sensor) parts.push("Running on its own sensor: the room's is not answering.")
+      return parts.join(' ') || 'Waiting for its first reading.'
     }
     const rooms = []
     for (const d of c.devices || []) {
-      const name = d.room_name || 'Other'
-      let room = rooms.find((r) => r.name === name)
-      if (!room) rooms.push((room = { name, devices: [] }))
+      let room = rooms.find((r) => r.id === (d.room || ''))
+      if (!room) rooms.push((room = { id: d.room || '', name: d.room_name || 'Whole house', devices: [] }))
       room.devices.push(d)
     }
     const device = (d) => {
@@ -1291,10 +1324,12 @@ class RytonClientView extends HTMLElement {
     }
     return [['q-climate', 'Climate', `<section class="card">
         <h2>Climate</h2>
-        ${force}
         ${outdoor}
-        ${rooms.map((room) => `<h3>${esc(room.name)}</h3>${room.devices.map(device).join('')}`).join('')}
-        <p class="muted">The rules set these by the outdoor temperature, the time of day and the time of year. To change a temperature, change it at the thermostat: the rules then leave that device alone for a while. Suspend makes them leave it alone for as long as you choose.</p>
+        <h3>The house</h3>
+        ${this._climateSet(c, '')}
+        <p class="muted">The house's choices move every room that has none of its own. Each one stays until you change it back here: it has no end date.</p>
+        ${rooms.map((room) => `<h3>${esc(room.name)}</h3>${room.id ? this._climateSet(c, room.id) : ''}${room.devices.map(device).join('')}`).join('')}
+        <p class="muted">The temperatures are worked out from the weather and the time of day. A room given a preset of its own is moved only by its own Warmer and Cooler. A change at the thermostat is left alone for a while, and Suspend leaves a device alone for as long as you choose.</p>
       </section>`]]
   }
 
@@ -1305,14 +1340,14 @@ class RytonClientView extends HTMLElement {
     const label = (n) => (n < 24 ? `${n} hour${n === 1 ? '' : 's'}` : `${n / 24} day${n === 24 ? '' : 's'}`)
     return `
       <h2>Suspend ${esc(d ? d.name : '')}</h2>
-      <p>The climate rules leave it alone, and it stays as it is set at the device. Nothing else in the house changes.</p>
+      <p>Climate leaves it alone, and it stays as it is set at the device. Nothing else in the house changes.</p>
       <label class="field">For how long
         <select data-popup="hours">
           <option value="" ${p.hours ? '' : 'selected'}>Until I resume it</option>
           ${hours.map((n) => `<option value="${n}" ${String(p.hours) === String(n) ? 'selected' : ''}>${label(n)}</option>`).join('')}
         </select>
       </label>
-      <p class="muted">${p.hours ? 'Afterwards the rules set it again.' : 'This has no end date: the rules do not set it again until you resume it.'}</p>
+      <p class="muted">${p.hours ? 'Afterwards climate sets it again.' : 'This has no end date: climate does not set it again until you resume it.'}</p>
       <div class="row">
         <button class="btn" data-do="climate-suspend" ${this._busy ? 'disabled' : ''}>Confirm</button>
         <button class="btn ghost" data-do="popup-close">Cancel</button>
@@ -1442,6 +1477,16 @@ class RytonClientView extends HTMLElement {
                )
                .join('')}</div>`
         : ''
+    const climateRooms = []
+    for (const d of (data.climate || {}).devices || []) {
+      if (d.room && !climateRooms.some((r) => r.id === d.room)) climateRooms.push({ id: d.room, name: d.room_name || d.room })
+    }
+    const climateTicked = a.climateRooms || []
+    const climateChecks =
+      a.run !== 'off' && a.run !== 'rooms' && climateRooms.length
+        ? `<div class="field"><span class="muted">Tick the rooms where climate keeps running as usual. In the others heating and cooling go to the away setting.</span>
+             <div class="drop-list">${climateRooms.map((r) => `<label><input type="checkbox" data-away-climate="${esc(r.id)}" ${climateTicked.includes(r.id) ? 'checked' : ''}> ${esc(r.name)}</label>`).join('')}</div></div>`
+        : ''
     const until =
       a.end === 'motzei'
         ? `<p>Until <strong>${esc(data.motzei.name || 'Motzei Shabbos')}</strong>, ${esc(this._moment(data.motzei.ends_at))}. It ends an hour after havdalah.</p>`
@@ -1458,6 +1503,7 @@ class RytonClientView extends HTMLElement {
         </select>
       </label>
       ${roomChecks}
+      ${climateChecks}
       ${until}
       <p class="muted">${a.end === 'date' && a.from && a.from > data.today ? `Away mode starts at the beginning of ${esc(this._date(a.from, true))}.` : 'Away mode starts as soon as you turn it on.'}</p>
       <div class="row">
@@ -2421,6 +2467,7 @@ class RytonClientView extends HTMLElement {
         const data = { run: a.run, until: a.end === 'motzei' ? 'motzei' : a.date }
         if (a.end === 'date' && a.from && a.from > this._data.today) data.from = a.from
         if (a.run === 'rooms') data.rooms = a.rooms || []
+        else if (a.run !== 'off' && (a.climateRooms || []).length) data.climate_rooms = a.climateRooms
         return this._do(async () => {
           await this._service('start_away', data)
           this._popup = null
@@ -2467,13 +2514,18 @@ class RytonClientView extends HTMLElement {
         return this._do(async () => {
           await this._service('suspend_climate', data)
           this._popup = null
-        }, 'Suspended. The climate rules leave it alone.')
+        }, 'Suspended. Climate leaves it alone.')
       }
       case 'climate-resume':
         return this._do(
           () => this._service('resume_climate', { entity_id: id }),
-          'Resumed. It is set to the rule in force now.',
+          'Resumed. Climate sets it again now.',
         )
+      case 'climate-button': {
+        const data = { button: Number(target.dataset.to) }
+        if (id) data.room = id
+        return this._do(() => this._service('set_climate', data))
+      }
       case 'auto-close':
         return this._do(() => this._service('set_auto_close', { auto_close: target.dataset.to }))
       case 'until':
@@ -2532,6 +2584,18 @@ class RytonClientView extends HTMLElement {
     }
     if (el.dataset.away) {
       this._away[el.dataset.away] = el.value
+      return this._render()
+    }
+    if (el.dataset.climatePreset) {
+      const data = { [`${el.dataset.climatePreset}_preset`]: el.value }
+      if (el.dataset.room) data.room = el.dataset.room
+      return this._do(() => this._service('set_climate', data), el.value ? 'Saved. It stays until you change it back.' : 'Back to as it was set up.')
+    }
+    if (el.dataset.awayClimate) {
+      const ticked = new Set(this._away.climateRooms || [])
+      if (el.checked) ticked.add(el.dataset.awayClimate)
+      else ticked.delete(el.dataset.awayClimate)
+      this._away.climateRooms = [...ticked]
       return this._render()
     }
     if (el.dataset.clock) {

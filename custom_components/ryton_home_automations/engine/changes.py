@@ -156,6 +156,14 @@ def check_change(change: Any) -> None:
                 or not all(isinstance(room, str) and room for room in rooms)
             ):
                 raise ChangeError("Away mode by rooms needs its list of rooms")
+        # With a preset: the rooms the client ticked to run climate.
+        ticked = change.get("climate_rooms", ())
+        if (
+            not isinstance(ticked, Sequence)
+            or isinstance(ticked, str)
+            or not all(isinstance(room, str) and room for room in ticked)
+        ):
+            raise ChangeError("The rooms that run climate while away are not understood")
     elif kind == MEAL_OUT:
         if change.get("meal") not in _MEALS:
             raise ChangeError("Away for a meal names a meal the house knows")

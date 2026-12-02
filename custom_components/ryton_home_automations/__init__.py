@@ -56,6 +56,7 @@ SERVICE_SET_ROOM_NIGHT = "set_room_night"
 SERVICE_END_AWAY = "end_away"
 SERVICE_SUSPEND_CLIMATE = "suspend_climate"
 SERVICE_RESUME_CLIMATE = "resume_climate"
+SERVICE_SET_CLIMATE = "set_climate"
 
 ADD_CHANGE_SCHEMA = vol.Schema({vol.Required("change"): dict})
 REMOVE_CHANGE_SCHEMA = vol.Schema({vol.Required("id"): cv.string})
@@ -80,6 +81,8 @@ START_AWAY_SCHEMA = vol.Schema(
         vol.Required("until"): vol.Any("motzei", cv.date),
         # A later first date; with none it starts now.
         vol.Optional("from"): cv.date,
+        # With a preset: the rooms that run climate. The rest have the away setting.
+        vol.Optional("climate_rooms", default=list): [cv.string],
     }
 )
 SUSPEND_CLIMATE_SCHEMA = vol.Schema(
@@ -90,6 +93,17 @@ SUSPEND_CLIMATE_SCHEMA = vol.Schema(
     }
 )
 RESUME_CLIMATE_SCHEMA = vol.Schema({vol.Required("entity_id"): cv.entity_id})
+SET_CLIMATE_SCHEMA = vol.Schema(
+    {
+        # With no room it is the house's.
+        vol.Optional("room"): cv.string,
+        # The whole setting in whole degrees, not a step: 0 puts it back.
+        vol.Optional("button"): vol.All(vol.Coerce(int), vol.Range(min=-3, max=3)),
+        # A preset's name, or "" to go back to what the form has.
+        vol.Optional("heat_preset"): cv.string,
+        vol.Optional("cool_preset"): cv.string,
+    }
+)
 DAYS_IN_DATES_SCHEMA = vol.Schema(
     {vol.Required("from"): cv.date, vol.Required("until"): cv.date}
 )
@@ -334,7 +348,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         end = {"kind": "motzei"} if until == "motzei" else {"kind": "date", "date": until}
         try:
             made = await scheduler.async_start_away(
-                call.data["run"], call.data["rooms"], end, call.data.get("from")
+                call.data["run"], call.data["rooms"], end, call.data.get("from"),
+                call.data["climate_rooms"],
             )
         except ChangeError as err:
             raise ServiceValidationError(f"Away mode was not turned on: {err}") from err
@@ -363,6 +378,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         except ScheduleError as err:
             raise ServiceValidationError(f"It was not resumed: {err}") from err
         return {"resumed": call.data["entity_id"]}
+
+    async def handle_set_climate(call: ServiceCall) -> ServiceResponse:
+        """The client's warmer/cooler button and presets, for the house or one room."""
+        given = {}
+        if "button" in call.data:
+            given["button"] = call.data["button"]
+        if "heat_preset" in call.data:
+            given["heat"] = call.data["heat_preset"] or None
+        if "cool_preset" in call.data:
+            given["cool"] = call.data["cool_preset"] or None
+        if not given:
+            raise ServiceValidationError("Nothing was given to set")
+        try:
+            await scheduler.climate.async_client_sets(call.data.get("room"), **given)
+        except (ScheduleError, ValueError) as err:
+            raise ServiceValidationError(f"Climate was not changed: {err}") from err
+        return {"set": dict(call.data)}
 
     async def handle_days_in_dates(call: ServiceCall) -> ServiceResponse:
         """Say which of the schedule's days occur in a span of dates.
@@ -419,6 +451,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             RESUME_CLIMATE_SCHEMA,
             SupportsResponse.OPTIONAL,
         ),
+        (SERVICE_SET_CLIMATE, handle_set_climate, SET_CLIMATE_SCHEMA, SupportsResponse.OPTIONAL),
     ):
         hass.services.async_register(
             DOMAIN, name, handler, schema=schema, supports_response=response
@@ -501,6 +534,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         SERVICE_SET_ROOM_NIGHT,
         SERVICE_SUSPEND_CLIMATE,
         SERVICE_RESUME_CLIMATE,
+        SERVICE_SET_CLIMATE,
     ):
         hass.services.async_remove(DOMAIN, name)
     return True

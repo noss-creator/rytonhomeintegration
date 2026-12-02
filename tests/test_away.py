@@ -122,6 +122,20 @@ def test_the_clients_choice_wins_over_the_yearly_dates():
     assert mode_at(schedule, client, at(TUESDAY, "10:00"), TZ) == Mode("off")
 
 
+def test_with_a_preset_the_client_ticks_the_rooms_that_run_climate():
+    schedule = with_summer(("06-01", "06-30", "summer"))
+    change = away("summer", at(TUESDAY, "08:00"), at(TUESDAY, "10:00"), climate_rooms=["hall"])
+    client = away_changes(schedule, [change])
+    assert mode_at(schedule, client, at(TUESDAY, "09:00"), TZ) == Mode(
+        "summer", climate_rooms=frozenset({"hall"})
+    )
+    # The yearly dates tick none.
+    assert mode_at(schedule, client, at(TUESDAY, "11:00"), TZ) == Mode("summer")
+    # Ticks that are not understood: the change is not used.
+    broken = away("summer", at(TUESDAY, "08:00"), at(TUESDAY, "10:00"), climate_rooms="hall")
+    assert away_changes(schedule, [broken]) == []
+
+
 def test_the_later_of_two_client_choices_wins():
     first = away("off", at(TUESDAY, "08:00"), at(TUESDAY, "20:00"))
     second = away(

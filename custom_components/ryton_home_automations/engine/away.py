@@ -59,6 +59,8 @@ class Mode:
     run: str
     # With ``rooms``: the rooms that keep running.
     rooms: frozenset[str] = frozenset()
+    # With a preset the client turned on: the rooms ticked to run climate.
+    climate_rooms: frozenset[str] = frozenset()
 
 
 def schedule_presets(schedule: Mapping[str, Any] | None) -> dict[str, Mapping[str, Any]]:
@@ -177,7 +179,9 @@ def mode_at(
         if _moment(change, "starts_at") <= moment < _moment(change, "ends_at"):
             if change["run"] == ROOMS:
                 return Mode(ROOMS, frozenset(change["rooms"]))
-            return Mode(change["run"])
+            if change["run"] == OFF:
+                return Mode(OFF)
+            return Mode(change["run"], climate_rooms=frozenset(change.get("climate_rooms") or ()))
     day = schedule_date(moment, schedule, tz)
     for entry in schedule.get("away_dates") or ():
         if _in_date_range(day, entry.get("from"), entry.get("to")):

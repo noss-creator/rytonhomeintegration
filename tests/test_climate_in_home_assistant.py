@@ -263,9 +263,12 @@ async def test_the_client_sees_the_outdoor_temperature_and_each_device(house):
     shown = await _shown(house)
     assert shown["outdoor"] == pytest.approx(8) and shown["has_source"] is True
     devices = {device["entity"]: device for device in shown["devices"]}
-    assert devices[THERMOSTAT]["state"] == "rule" and devices[THERMOSTAT]["stands"] == "use"
-    assert devices[THERMOSTAT]["text"].startswith("Heating, to 20.7")
-    assert devices[HEATER]["text"].startswith("Heating")
+    assert devices[THERMOSTAT]["state"] == "use" and devices[THERMOSTAT]["mode"] == "heat"
+    assert devices[THERMOSTAT]["text"] == "Heating"
+    assert devices[THERMOSTAT]["heat"] == pytest.approx(20.7, abs=0.1)
+    assert devices[HEATER]["text"] == "Heating"
+    assert [preset["id"] for preset in shown["presets"]][0] == "standard"
+    assert len(shown["presets"]) == 5 and shown["button_most"] == 3
 
 
 async def test_with_no_climate_the_client_sees_no_climate(house):
@@ -324,10 +327,60 @@ async def test_resume_ends_a_hold_after_a_change_by_hand(house):
 
 async def test_the_clients_button_moves_the_target(house):
     await _start(house, with_climate())
-    await _runner(house).async_client_sets(None, button=2)
+    await _call(house, "set_climate", button=2)
     await house.hass.async_block_till_done()
     # 2 °F warmer: 71.3 °F is 21.8 °C, sent as 22.
     assert _thermostat(house) == ("heat", 22)
+    assert (await _shown(house))["client"]["house_button"] == 2
+    names = [entry["name"] for entry in house.hass.data[DATA_VIEW]["scheduler"].history]
+    assert "Climate: the house was set 2° warmer" in names
+    # Back at 0, and it is still there after a restart.
+    await _call(house, "set_climate", button=0)
+    await _call(house, "set_climate", room="hall", button=-1, heat_preset="warmer")
+    await house.stop_integration()
+    await house.start_integration()
+    client = _runner(house).kept.client
+    assert client.house_button == 0
+    assert dict(client.rooms["hall"]) == {"button": -1.0, "heat": "warmer"}
+
+
+async def test_the_client_chooses_a_preset_and_sets_it_back(house):
+    await _start(house, with_climate())
+    before = _thermostat(house)
+    await _call(house, "set_climate", heat_preset="extra_warm")
+    await house.hass.async_block_till_done()
+    assert _thermostat(house)[1] > before[1]
+    assert (await _shown(house))["client"]["house_heat"] == "extra_warm"
+    await _call(house, "set_climate", heat_preset="")
+    await house.hass.async_block_till_done()
+    assert _thermostat(house) == before
+    assert (await _shown(house))["client"]["house_heat"] is None
+
+
+async def test_what_the_client_cannot_set(house):
+    await _start(house, with_climate())
+    for wrong in (
+        {"heat_preset": "custom"}, {"room": "attic", "button": 1}, {"room": "hall"},
+    ):
+        with pytest.raises(ServiceValidationError):
+            await _call(house, "set_climate", **wrong)
+    with pytest.raises(Exception):  # noqa: B017, PT011 - refused by the service's own schema
+        await _call(house, "set_climate", button=4)
+
+
+async def test_with_a_preset_the_rooms_ticked_run_climate(house):
+    schedule = with_climate()
+    schedule["presets"] = [{"id": "summer", "name": "Summer", "days": {}}]
+    await _start(house, schedule)
+    until = (START + timedelta(days=2)).isoformat()
+    answer = await _call(house, "start_away", run="summer", until=until, climate_rooms=["hall"])
+    assert answer["change"]["climate_rooms"] == ["hall"]
+    await _after(house, 16)
+    # The hall's thermostat runs as usual. The den's heater has the away setting: off.
+    assert _thermostat(house)[0] == "heat"
+    assert house.hass.states.get(HEATER).state == "off"
+    devices = {device["entity"]: device for device in (await _shown(house))["devices"]}
+    assert devices[THERMOSTAT]["state"] == "use" and devices[HEATER]["state"] == "away"
 
 
 async def test_what_is_not_a_climate_device_cannot_be_suspended(house):

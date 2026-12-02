@@ -180,6 +180,32 @@
         "from": {
           "name": "First date",
           "description": "A later date to start on, at the day rollover. Left out, away mode starts now."
+        },
+        "climate_rooms": {
+          "name": "Rooms that run climate",
+          "description": "With a preset: the rooms that run climate as usual. The rest have the away setting."
+        }
+      }
+    },
+    "set_climate": {
+      "name": "Set climate warmer, cooler or to a preset",
+      "description": "The client's warmer/cooler button and heating and cooling presets, for the house or for one room. They are kept in the house and have no end.",
+      "fields": {
+        "room": {
+          "name": "Room",
+          "description": "The room. Left out, it is the house's."
+        },
+        "button": {
+          "name": "Warmer or cooler",
+          "description": "Whole degrees from -3 to 3. It is the whole setting, not a step: 0 puts it back."
+        },
+        "heat_preset": {
+          "name": "Heating preset",
+          "description": "standard, warmer, extra_warm, cooler or extra_cool. Empty goes back to what was set up."
+        },
+        "cool_preset": {
+          "name": "Cooling preset",
+          "description": "standard, warmer, extra_warm, cooler or extra_cool. Empty goes back to what was set up."
         }
       }
     },

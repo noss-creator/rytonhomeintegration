@@ -127,6 +127,11 @@ start_away:
       required: true
       selector:
         text:
+    climate_rooms:
+      required: false
+      selector:
+        area:
+          multiple: true
 
 end_away:
 
@@ -150,6 +155,29 @@ resume_climate:
       required: true
       selector:
         entity:
+
+set_climate:
+  fields:
+    room:
+      required: false
+      selector:
+        area:
+    button:
+      required: false
+      selector:
+        number:
+          min: -3
+          max: 3
+          step: 1
+          mode: box
+    heat_preset:
+      required: false
+      selector:
+        text:
+    cool_preset:
+      required: false
+      selector:
+        text:
 
 set_room_night:
   fields:

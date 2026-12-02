@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, UnitOfSpeed, UnitOfTemperature
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers.event import (
     async_track_point_in_time,
     async_track_state_change_event,
@@ -35,6 +36,7 @@ from .const import DOMAIN
 from .engine.away import ROOMS, away_changes, mode_at
 from .engine.calendar_snapshot import CalendarDataError
 from .engine.climate_calc import (
+    BUTTON_MOST,
     COOL,
     DRY,
     FLOOR,
@@ -42,6 +44,7 @@ from .engine.climate_calc import (
     HIGH,
     IDLE,
     MEDIUM,
+    PRESET_NAMES,
     Weather,
     floor_weather,
     head_start,
@@ -380,8 +383,8 @@ class ClimateRunner:
         if mode is None:
             return away_units(setup, None, (), rooms_off)
         # With some rooms, those ticked run climate. With a preset, those the
-        # client ticked for climate; until the client's view asks, none.
-        kept_rooms = mode.rooms if mode.run == ROOMS else getattr(mode, "climate_rooms", frozenset())
+        # client ticked for climate; the yearly away dates tick none.
+        kept_rooms = mode.rooms if mode.run == ROOMS else mode.climate_rooms
         return away_units(setup, mode.run, kept_rooms, rooms_off)
 
     async def async_look(self) -> None:
@@ -584,15 +587,13 @@ class ClimateRunner:
 
     # --- the client ---------------------------------------------------------
 
-    def _text(self, line: Mapping[str, Any], unit: str) -> str | None:
-        """Where a device stands, in words."""
+    def _text(self, line: Mapping[str, Any]) -> str | None:
+        """What a device is doing, in words."""
         if line.get("state") not in (IN_USE, AWAY):
             return None
         mode = line.get("mode")
         if mode is not None:
-            words = _MODE_WORDS.get(mode, mode)
-            target = line.get("heat") if mode == HEAT else line.get("cool") if mode == COOL else None
-            return f"{words}, to {target:g} {unit}" if target is not None else words
+            return _MODE_WORDS.get(mode, mode)
         if line.get("on") is not None:
             return "On" if line["on"] else "Off"
         return None
@@ -604,29 +605,23 @@ class ClimateRunner:
         setup = self._setup()
         if setup is None:
             return None
-        unit = self.hass.config.units.temperature_unit
-        outdoors = self.kept.outdoors
-        outdoor = outdoors.value
+        outdoor = self.kept.outdoors.value
         if outdoor is not None and setup.celsius:
             outdoor = (outdoor - 32) * 5 / 9
         devices: dict[str, dict[str, Any]] = {}
         for entity_id in setup.units:
             line = dict(self.lines.get(entity_id) or {"state": IN_USE})
-            # The words the view of before knows: set by climate, or switched off while away.
-            line["stands"] = line["state"]
-            line["state"] = {IN_USE: "rule", AWAY: "off"}.get(line["state"], line["state"])
-            line["text"] = self._text({**line, "state": line["stands"]}, unit)
+            line["text"] = self._text(line)
             devices[entity_id] = line
         client = self.kept.client
         return {
-            "rule": None,
-            "backup": False,
-            "calculator": True,
             "has_source": bool(setup.outdoor or setup.weather),
             "outdoor": outdoor,
-            "outdoor_from": outdoors.source or None,
-            "unit": unit,
+            "unit": self.hass.config.units.temperature_unit,
             "devices": devices,
+            # What the client can choose among, and how far a button goes.
+            "presets": [{"id": preset, "name": name} for preset, name in PRESET_NAMES.items()],
+            "button_most": BUTTON_MOST,
             "client": {
                 "house_button": client.house_button,
                 "house_heat": client.house_heat,
@@ -664,19 +659,45 @@ class ClimateRunner:
         await self.async_look()
         self.scheduler._lists_changed()  # noqa: SLF001
 
+    def _room_name(self, room: str) -> str:
+        area = ar.async_get(self.hass).async_get_area(room)
+        return area.name if area is not None else room
+
     async def async_client_sets(
         self, room: str | None, *, button: Any = None, heat: Any = ..., cool: Any = ...
     ) -> None:
         """The client moves a warmer/cooler button or chooses a preset.
 
         Raises ValueError for one that is not understood, and ScheduleError
-        in a house that runs no climate.
+        in a house that runs no climate or for a room with no climate device.
         """
-        if not self.active or self._setup() is None:
+        setup = self._setup() if self.active else None
+        if setup is None:
             raise ScheduleError("this house runs no climate")
-        self.kept = replace(
-            self.kept, client=client_sets(self.kept.client, room, button=button, heat=heat, cool=cool)
-        )
-        await self._async_save()
+        if room is not None and not any(unit.room == room for unit in setup.units.values()):
+            raise ScheduleError(f"{room} has no climate device")
+        was = self.kept.client
+        now = client_sets(was, room, button=button, heat=heat, cool=cool)
+        if now == was:
+            return
+        self.kept = replace(self.kept, client=now)
+        who = "the house" if room is None else self._room_name(room)
+        if button is not None:
+            amount = int(button)
+            words = (
+                "has its warmer/cooler button back at 0" if amount == 0
+                else f"was set {abs(amount)}° {'warmer' if amount > 0 else 'cooler'}"
+            )
+            self.scheduler._note_history(f"Climate: {who} {words}", 1, [])  # noqa: SLF001
+        for given, which in ((heat, "heating"), (cool, "cooling")):
+            if given is ...:
+                continue
+            words = (
+                f"was set to {PRESET_NAMES[given]}" if given
+                else "is back to as it was set up"
+            )
+            self.scheduler._note_history(  # noqa: SLF001
+                f"Climate: {who}, the {which} preset {words}", 1, []
+            )
+        await self._async_changed()
         await self.async_look()
-        self.scheduler._lists_changed()  # noqa: SLF001

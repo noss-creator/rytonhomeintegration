@@ -243,9 +243,9 @@ def _climate_shown(hass: HomeAssistant, scheduler: Any, rooms: Any, tz: Any) -> 
                 "until": until.astimezone(tz).isoformat(timespec="minutes") if until else None,
                 # What climate has it doing, in words.
                 "text": stands.get("text"),
-                # The calculator's own: its targets, whether it is at night, and
-                # whether it runs on its own sensor because the room's is offline.
-                "stands": stands.get("stands"),
+                "mode": stands.get("mode"),
+                # Its targets, whether it is at night, and whether it runs on
+                # its own sensor because the room's is offline.
                 "kind": stands.get("kind"),
                 "heat": stands.get("heat"),
                 "cool": stands.get("cool"),
