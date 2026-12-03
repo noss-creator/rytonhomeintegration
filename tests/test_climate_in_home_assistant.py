@@ -239,6 +239,20 @@ async def test_a_restart_does_not_send_everything_again(house):
     assert len(sent) == first
 
 
+async def test_a_device_that_came_back_otherwise_after_a_restart_is_set_again(house):
+    sent = await _start(house, with_climate())
+    assert _thermostat(house) == ("heat", 21)
+    await house.stop_integration()
+    # The device comes back in its mode, with its target lost.
+    now = house.hass.states.get(THERMOSTAT)
+    house.hass.states.async_set(THERMOSTAT, "heat", {**now.attributes, "temperature": None})
+    first = len(sent)
+    await house.start_integration()
+    await house.hass.async_block_till_done()
+    assert (THERMOSTAT, "set_temperature", {"temperature": 21}) in sent[first:]
+    assert _thermostat(house) == ("heat", 21)
+
+
 async def test_climate_that_is_not_understood_does_not_stop_the_schedule(house):
     schedule = with_climate()
     schedule["climate"]["devices"][THERMOSTAT]["type"] = "kitchen"

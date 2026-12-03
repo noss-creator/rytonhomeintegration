@@ -140,6 +140,9 @@ class ClimateRunner:
         self._high: tuple[datetime, date, float | None] | None = None
         self._floor: tuple[datetime, Weather] | None = None
         self._seeded = False
+        # The devices not yet checked, since Home Assistant started, against
+        # what was last sent. None until the first look.
+        self._unchecked: set[str] | None = None
 
     async def async_load(self) -> None:
         self.kept = from_stored(await self._store.async_load())
@@ -452,6 +455,7 @@ class ClimateRunner:
             forecast_high=await self._async_high(setup, now, today),
             morning=local.hour < 12,
         )
+        self._check_after_start(setup)
         was = self.kept
         looked = look(
             setup, was, now, today,
@@ -579,6 +583,10 @@ class ClimateRunner:
         sent_at = self._sent_at.get(entity_id)
         if sent_at is not None and dt_util.now() - sent_at < OWN_CHANGE:
             return True
+        return self._as_sent(entity_id, new)
+
+    def _as_sent(self, entity_id: str, new: Any) -> bool:
+        """Whether a device stands as it was last sent."""
         mark = self.kept.sent.get(entity_id)
         if mark is None:
             return False
@@ -593,6 +601,36 @@ class ClimateRunner:
             if reported is None or abs(reported - value) >= 0.26:
                 return False
         return True
+
+    def _check_after_start(self, setup: Setup) -> None:
+        """Once after Home Assistant starts, see that each device still stands
+        as it was last sent. One that came back otherwise is sent again.
+
+        A device may not report yet when the house starts, so each is checked
+        at the first look at which it reports. One held after a change by
+        hand, or suspended, is left.
+        """
+        if self._unchecked is None:
+            self._unchecked = set(setup.units)
+        for entity_id in sorted(self._unchecked):
+            if entity_id not in setup.units:
+                self._unchecked.discard(entity_id)
+                continue
+            state = self.hass.states.get(entity_id)
+            if state is None or state.state in _NOT_REPORTING:
+                continue
+            self._unchecked.discard(entity_id)
+            if entity_id in self.kept.paused or entity_id in self.kept.suspended:
+                continue
+            if entity_id in self.kept.sent and not self._as_sent(entity_id, state):
+                self.kept = replace(
+                    self.kept,
+                    sent={e: mark for e, mark in self.kept.sent.items() if e != entity_id},
+                )
+                self.scheduler._note_history(  # noqa: SLF001
+                    f"Climate: {self._name(entity_id)} was not as it was set after a restart, "
+                    "and is set again", 1, [],
+                )
 
     @callback
     def _device_changed(self, event: Any) -> None:
