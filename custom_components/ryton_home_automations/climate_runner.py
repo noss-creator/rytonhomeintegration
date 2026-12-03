@@ -654,7 +654,26 @@ class ClimateRunner:
             line["text"] = self._text(line)
             devices[entity_id] = line
         client = self.kept.client
+
+        def named(preset: Any) -> str:
+            return preset if isinstance(preset, str) else "custom"
+
+        # The preset each room, and each device tied to no room, has without a
+        # choice of the client's for it: the form's, or the house's as it
+        # stands. None where a room's devices differ.
+        house_set = {"heat": named(setup.house.heat_preset), "cool": named(setup.house.cool_preset)}
+        set_up: dict[str, dict[str, str | None]] = {}
+        for entity_id, unit in setup.units.items():
+            own = {
+                "heat": named(unit.device.heat_preset or client.house_heat or setup.house.heat_preset),
+                "cool": named(unit.device.cool_preset or client.house_cool or setup.house.cool_preset),
+            }
+            held = set_up.setdefault(unit.room or entity_id, dict(own))
+            for which in ("heat", "cool"):
+                if held[which] != own[which]:
+                    held[which] = None
         return {
+            "set_up": {"house": house_set, "rooms": set_up},
             "has_source": bool(setup.outdoor or setup.weather),
             "outdoor": outdoor,
             "unit": self.hass.config.units.temperature_unit,

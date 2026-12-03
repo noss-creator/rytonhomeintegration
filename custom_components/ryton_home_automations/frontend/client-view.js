@@ -1280,18 +1280,27 @@ class RytonClientView extends HTMLElement {
     const client = c.client || {}
     const key = room || device
     const own = key ? (client.rooms || {})[key] || {} : {}
+    // With no choice of the client's, the one set up in the form shows.
+    const setUp = (c.set_up ? (key ? (c.set_up.rooms || {})[key] : c.set_up.house) : null) || {}
     const heat = (key ? own.heat : client.house_heat) || ''
     const cool = (key ? own.cool : client.house_cool) || ''
     const button = Math.round(Number(key ? own.button : client.house_button) || 0)
     const most = Number(c.button_most) || 3
     const where = `data-room="${esc(room || '')}" data-device="${esc(device)}"`
-    const preset = (which, label, chosen) => `
+    const preset = (which, label, chosen) => {
+      const usual = setUp[which]
+      const listed = (c.presets || []).some((p) => p.id === usual)
+      // One set up as none of these: the installer's own, or devices that differ.
+      const other = listed ? '' : `<option value="" ${chosen ? '' : 'selected'}>${usual === 'custom' ? 'Custom' : usual ? esc(usual) : 'As set up'}</option>`
+      // Choosing the one set up is going back to it.
+      return `
       <label class="field">${label}
         <select data-climate-preset="${which}" ${where} ${off}>
-          <option value="" ${chosen ? '' : 'selected'}>Default</option>
-          ${(c.presets || []).map((p) => `<option value="${esc(p.id)}" ${chosen === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+          ${other}
+          ${(c.presets || []).map((p) => `<option value="${p.id === usual ? '' : esc(p.id)}" ${(chosen || usual) === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select>
       </label>`
+    }
     const stands = button === 0 ? '0°' : `${button > 0 ? '+' : '−'}${Math.abs(button)}°`
     const step = (to, sign, label) =>
       `<button class="btn ghost climate-sign" data-do="climate-button" ${where} data-to="${to}" aria-label="${label}" title="${label}" ${this._busy || Math.abs(to) > most ? 'disabled' : ''}>${sign}</button>`
@@ -2788,7 +2797,7 @@ class RytonClientView extends HTMLElement {
       const data = { [`${el.dataset.climatePreset}_preset`]: el.value }
       if (el.dataset.room) data.room = el.dataset.room
       else if (el.dataset.device) data.device = el.dataset.device
-      return this._do(() => this._service('set_climate', data), el.value ? 'Saved. It stays until you change it back.' : 'Back to the default.')
+      return this._do(() => this._service('set_climate', data), el.value ? 'Saved. It stays until you change it back.' : 'Saved.')
     }
     if (el.dataset.awayClimate) {
       const ticked = new Set(this._awayClimate())

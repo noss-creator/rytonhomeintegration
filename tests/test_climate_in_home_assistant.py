@@ -306,6 +306,16 @@ async def test_the_client_sees_the_outdoor_temperature_and_each_device(house):
     assert len(shown["presets"]) == 5 and shown["button_most"] == 3
 
 
+async def test_the_client_sees_the_preset_set_up_in_the_form(house):
+    schedule = with_climate({"heat_preset": "warmer"})
+    schedule["climate"]["devices"][THERMOSTAT]["cool_preset"] = "cooler"
+    await _start(house, schedule)
+    shown = await _shown(house)
+    assert shown["set_up"]["house"] == {"heat": "warmer", "cool": "standard"}
+    assert shown["set_up"]["rooms"]["hall"] == {"heat": "warmer", "cool": "cooler"}
+    assert shown["set_up"]["rooms"]["den"] == {"heat": "warmer", "cool": "standard"}
+
+
 async def test_with_no_climate_the_client_sees_no_climate(house):
     await _start(house, make_schedule())
     assert await _shown(house) is None
