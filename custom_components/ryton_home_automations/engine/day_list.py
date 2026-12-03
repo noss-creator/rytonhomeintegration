@@ -181,6 +181,144 @@ def _cycles_win(automations: list[ScheduledAutomation]) -> list[ScheduledAutomat
     return found
 
 
+# The automations that come before a meal. The night meal has several, and
+# where a date runs none of them its Sunset comes before the meal.
+_BEFORE_NIGHT_MEAL = ("erev_shabbos", "erev_yom_tov", "erev_shabbos_yom_tov", "before_night_seuda")
+_BEFORE_MEAL = {
+    "day": ("before_day_seuda",),
+    "shalosh_seudos": ("shalosh_seudos",),
+    "first_seuda": ("first_seuda",),
+    "seuda_hamafsekes": ("seuda_hamafsekes",),
+    "seuda": ("seuda",),
+}
+SUNSET = "sunset"
+
+
+def meal_carriers(day_id: str, meal: str, running: Collection[str]) -> tuple[str, ...]:
+    """The automations of a date that set the Meal-Away rooms for ``meal``.
+
+    ``running`` holds the automations that run on the date. The night
+    meal's are Erev Shabbos, Erev Yom Tov, Erev Shabbos and Yom Tov and
+    Before night seuda; a date that runs none of them, as a Yom Tov on
+    Friday, has Sunset. Yom Kippur night has no meal, and 9 Av and its
+    erev have none to be away for.
+    """
+    if "tisha_bav" in day_id:
+        return ()
+    if meal == "night":
+        if day_id.startswith("erev_yom_kippur"):
+            return ()
+        found = tuple(a for a in _BEFORE_NIGHT_MEAL if a in running)
+        return found or ((SUNSET,) if SUNSET in running else ())
+    return tuple(a for a in _BEFORE_MEAL.get(meal, ()) if a in running)
+
+
+def meal_away_rooms(settings: Any, entry: Any) -> dict[str, Any]:
+    """The rooms set for Meal-Away on a day, each with its setting.
+
+    The house settings hold each room's Meal-Away setting and the rooms
+    ticked for the house (``meal_away``: ``rooms`` and ``ticked``). A day
+    may tick rooms of its own (``meal_away_rooms``), which then stand in
+    place of the house's. A ticked room with no setting is left out.
+    """
+    held = settings.get("meal_away") if isinstance(settings, Mapping) else None
+    if not isinstance(held, Mapping) or not isinstance(held.get("rooms"), Mapping):
+        return {}
+    own = entry.get("meal_away_rooms") if isinstance(entry, Mapping) else None
+    ticked = own if isinstance(own, list) else held.get("ticked")
+    if not isinstance(ticked, list):
+        return {}
+    return {
+        room: held["rooms"][room]
+        for room in ticked
+        if isinstance(room, str) and isinstance(held["rooms"].get(room), Mapping)
+    }
+
+
+def stay_on_minutes(settings: Any) -> float:
+    """The house's "stay on" setting in minutes, or 0 where it is off."""
+    minutes = settings.get("stay_on_minutes") if isinstance(settings, Mapping) else None
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes <= 0:
+        return 0
+    return float(minutes)
+
+
+def _lights_stay_on(
+    automations: list[ScheduledAutomation],
+    minutes: float,
+    scenes: Mapping[str, Mapping[str, Any]],
+) -> list[ScheduledAutomation]:
+    """A light that would go off and then back on within ``minutes`` does not go off.
+
+    The list is in time order. For a light an automation switches off, the
+    next automation of the date that sets that light decides: where it
+    switches the light on, or starts a cycle on it, no more than ``minutes``
+    later, the light is not switched off. The rest of what the automation
+    does is untouched. A blink in between sets nothing and is passed over.
+
+    A scene made in the form is read as its entities. What a scene made in
+    Home Assistant sets is not known here, so a light switched off or on
+    only by such a scene is left to it.
+    """
+    span = timedelta(minutes=minutes)
+
+    def entities_of(automation: ScheduledAutomation) -> dict[str, dict[str, Any]]:
+        found: dict[str, dict[str, Any]] = {}
+        for room, body in expand_scenes(automation.rooms, scenes).items():
+            entities = body.get("entities") if isinstance(body, Mapping) else None
+            if isinstance(entities, Mapping):
+                found[room] = dict(entities)
+        return found
+
+    def state(action: Any) -> str | None:
+        """What an action leaves the light as: "on", "off", or None where it sets nothing."""
+        if not isinstance(action, Mapping) or "blink" in action:
+            return None
+        if "cycle" in action:
+            return "on"
+        return action.get("state") if action.get("state") in ("on", "off") else "other"
+
+    listed = [entities_of(automation) for automation in automations]
+    found = []
+    for index, automation in enumerate(automations):
+        kept: set[str] = set()
+        for entities in listed[index].values():
+            for entity_id, action in entities.items():
+                if not entity_id.startswith("light.") or state(action) != "off":
+                    continue
+                for later in range(index + 1, len(automations)):
+                    if automations[later].time - automation.time > span:
+                        break
+                    after = next(
+                        (
+                            state(e[entity_id])
+                            for e in listed[later].values()
+                            if entity_id in e and state(e[entity_id]) is not None
+                        ),
+                        None,
+                    )
+                    if after is None:
+                        continue
+                    if after == "on":
+                        kept.add(entity_id)
+                    break
+        if not kept:
+            found.append(automation)
+            continue
+        expanded = expand_scenes(automation.rooms, scenes)
+        rooms = {}
+        for room, body in automation.rooms.items():
+            entities = listed[index].get(room)
+            if entities is not None and kept & set(entities):
+                body = {
+                    **expanded[room],
+                    "entities": {e: a for e, a in entities.items() if e not in kept},
+                }
+            rooms[room] = body
+        found.append(replace(automation, rooms=rooms))
+    return found
+
+
 def _cycle_steps(automation: ScheduledAutomation) -> list[ScheduledAutomation]:
     """The later moments of every cycle an automation starts."""
     steps: list[ScheduledAutomation] = []
@@ -644,15 +782,25 @@ def _base_list(
             return asked
         return when
 
-    def out_for_meal(automation: Mapping[str, Any]) -> Mapping[str, Any]:
+    # The automations that set the Meal-Away rooms for the meals the family
+    # is out for, and those rooms. Worked out once the date's automations
+    # are known, just below.
+    carriers: set[str] = set()
+    away_rooms: dict[str, Any] = {}
+
+    def out_for_meal(automation: Mapping[str, Any], alongside: bool = False) -> Mapping[str, Any]:
         """The automation's rooms, with those set differently when out for a meal."""
         rooms = automation.get("rooms", {})
-        when_out = automation.get("when_out")
-        if not meals_out or not isinstance(when_out, Mapping):
+        if not meals_out:
             return rooms
-        for meal in meals_out:
-            if isinstance(when_out.get(meal), Mapping):
-                rooms = {**rooms, **when_out[meal]}
+        # Settings made on the automation itself, as before the house's list.
+        when_out = automation.get("when_out")
+        if isinstance(when_out, Mapping):
+            for meal in meals_out:
+                if isinstance(when_out.get(meal), Mapping):
+                    rooms = {**rooms, **when_out[meal]}
+        if not alongside and automation.get("id") in carriers:
+            rooms = {**rooms, **away_rooms}
         return rooms
 
     def changed_rooms(automation_id: str, rooms: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -691,6 +839,17 @@ def _base_list(
     simcha_rooms: set[str] = set()
     seen: set[str] = set()
     day_allows = bool(entry.get("allow_past_rollover"))
+
+    if meals_out:
+        away_rooms = meal_away_rooms(settings, entry)
+        if away_rooms:
+            running = {
+                a.get("id")
+                for a in entry.get("automations", ())
+                if isinstance(a, Mapping) and a.get("enabled") is not False and runs(a.get("time"))
+            }
+            for meal in meals_out:
+                carriers.update(meal_carriers(resolved.day_id, meal, running))
 
     for automation in entry.get("automations", ()):
         automation_id = automation.get("id")
@@ -789,7 +948,7 @@ def _base_list(
         allow = bool(automation.get("allow_past_rollover"))
         scheduled = fix(spec, allow)
         when = changed_time(applies.id, scheduled, allow)
-        rooms_scheduled = out_for_meal(automation)
+        rooms_scheduled = out_for_meal(automation, alongside=True)
         rooms_now = changed_rooms(applies.id, rooms_scheduled)
         if isinstance(automation.get("room_times"), Mapping):
             own_times[applies.id] = automation["room_times"]
@@ -880,6 +1039,9 @@ def _base_list(
         )
     automations.sort(key=lambda a: a.time)
     automations = _cycles_win(automations)
+    stay_on = stay_on_minutes(settings)
+    if stay_on:
+        automations = _lights_stay_on(automations, stay_on, schedule_scenes(schedule))
     cycle_steps = [step for automation in automations for step in _cycle_steps(automation)]
     return DayList(
         day,
