@@ -476,7 +476,7 @@ class RytonClientView extends HTMLElement {
       if (moved.length > 0) {
         lines.push(`Changed from ${span(moved.map((x) => x.a.usual.slice(11, 16)))} to ${span(moved.map((x) => x.a.time.slice(11, 16)))}`)
       }
-      if (runs.length > 0) lines.push(`Runs ${runs.length} ${runs.length === 1 ? 'time' : 'times'} in these dates`)
+      if (runs.length > 0) lines.push(`Will run ${runs.length} ${runs.length === 1 ? 'time' : 'times'} in these dates`)
     } else if (change.kind === 'room') {
       lines.push(`Room: ${this._roomName(change.room)}`)
       const row = week.find((d) => d.date === change.from)
@@ -898,9 +898,9 @@ class RytonClientView extends HTMLElement {
               ? `On <strong>${esc(this._date(e.date, true))}</strong> only.`
               : `From <strong>${esc(this._date(e.date, true))}</strong> up to, not including, <strong>${esc(this._date(e.end, true))}</strong>. The last date changed is ${esc(this._date(e.until, true))}.`
           }</p>
-          <p>It runs <strong>${sum.count} ${sum.count === 1 ? 'time' : 'times'}</strong> in those days.</p>
+          <p>It will run <strong>${sum.count} ${sum.count === 1 ? 'time' : 'times'}</strong> in those days.</p>
           <p>Old time: <strong>${esc(sum.old)}</strong>. New time: <strong>${esc(sum.now)}</strong>.</p>
-          <p>From ${esc(this._date(e.end, true))} it runs at its usual time again.</p>
+          <p>From ${esc(this._date(e.end, true))} it will run at its usual time again.</p>
         </div>
         <div class="row">
           <button class="btn" data-do="time-confirm" ${this._busy ? 'disabled' : ''}>Confirm</button>
@@ -910,7 +910,7 @@ class RytonClientView extends HTMLElement {
     return `
       <h2>Change the time: ${esc(title)}</h2>
       <p class="muted">From ${esc(this._date(e.date, true))}, on ${esc(kindOfDay)} only.</p>
-      <p><strong>Choose the end date.</strong> The change runs from ${esc(this._date(e.date, true))} up to, not including, the end date: the end date itself is not changed. For this one day only, choose the next day, ${esc(this._date(addDays(e.date, 1), true))}.</p>
+      <p><strong>Choose the end date.</strong> The change will run from ${esc(this._date(e.date, true))} up to, not including, the end date: the end date itself will not be changed. For this one day only, choose the next day, ${esc(this._date(addDays(e.date, 1), true))}.</p>
       ${this._calendar('time-until', {
         value: e.end,
         value_field: ['edit', 'end'],
@@ -999,7 +999,7 @@ class RytonClientView extends HTMLElement {
                 <span class="auto-name">${esc(a.name)}${a.part_of ? ' <span class="tag">this room only</span>' : ''}</span>
                 ${button}
                 <div class="lines">
-                  ${leftOut ? '<span class="left-out">Left out this time: the room stays as the one before left it</span>' : ''}
+                  ${leftOut ? '<span class="left-out">Left out this time: the room will stay as the one before left it</span>' : ''}
                   ${lines.length === 0 && !leftOut ? '<span class="muted">Changes nothing</span>' : ''}
                   ${lines.map((r) => (links ? `<span><button class="room-link" data-do="room" data-id="${esc(r.room)}">${esc(r.name)}</button>: ${esc(r.text)}</span>` : `<span>${esc(r.text)}</span>`)).join('')}
                 </div>
@@ -1108,7 +1108,7 @@ class RytonClientView extends HTMLElement {
       </section>
       <section class="card">
         <h2>Change a time</h2>
-        <p class="muted">Change the time of an automation for the dates you choose. Then the house goes back to its schedule by itself.</p>
+        <p class="muted">Change the time of an automation for the dates you choose. Then the house will go back to its schedule by itself.</p>
         <p class="muted">To stop one light or switch from being changed, open it under Room Settings.</p>
         ${this._calendar('change', {
           range: true,
@@ -1164,8 +1164,8 @@ class RytonClientView extends HTMLElement {
       : ''
     const by = w.mine.length > 0 ? 'You have set' : "By this house's settings,"
     const state = w.early
-      ? `<p>${by === 'You have set' ? 'You have set an <strong>early</strong> Shabbos this week' : "By this house's settings, Shabbos is <strong>early</strong> this week"}, starting at <strong>${esc(w.start ? this._t(w.start) : '?')}</strong>.</p>`
-      : `<p>${by === 'You have set' ? 'You have set a <strong>late</strong> Shabbos this week' : "By this house's settings, Shabbos starts at <strong>candle lighting</strong> this week"}.</p>`
+      ? `<p>${by === 'You have set' ? 'You have set an <strong>early</strong> Shabbos this week' : "By this house's settings, Shabbos will be <strong>early</strong> this week"}, starting at <strong>${esc(w.start ? this._t(w.start) : '?')}</strong>.</p>`
+      : `<p>${by === 'You have set' ? 'You have set a <strong>late</strong> Shabbos this week' : "By this house's settings, Shabbos will start at <strong>candle lighting</strong> this week"}.</p>`
     const off = this._busy ? 'disabled' : ''
     const buttons = w.early
       ? `<button class="btn" data-do="late" ${off}>Late this week</button>
@@ -1186,7 +1186,7 @@ class RytonClientView extends HTMLElement {
     const at = this._popup.at !== undefined ? this._popup.at : start
     return `
       <h2>Early Shabbos this week</h2>
-      <p>Enter the time Shabbos should start this week. All settings that run at candle lighting on a regular week (Shabbos modes etc.) run at the time you enter instead.</p>
+      <p>Enter the time Shabbos should start this week. All settings that run at candle lighting on a regular week (Shabbos modes etc.) will run at the time you enter instead.</p>
       ${
         sh
           ? `<div class="facts">
@@ -1197,7 +1197,7 @@ class RytonClientView extends HTMLElement {
           : ''
       }
       <label class="field">Shabbos should start at<input type="time" data-popup="at" value="${esc(at)}"></label>
-      <p class="muted">It is never later than candle lighting.</p>
+      <p class="muted">It will never be later than candle lighting.</p>
       <div class="row">
         <button class="btn" data-do="early-confirm" ${at && !this._busy ? '' : 'disabled'}>Confirm</button>
         <button class="btn ghost" data-do="popup-close">Cancel</button>
@@ -1242,7 +1242,7 @@ class RytonClientView extends HTMLElement {
           <label class="field">Night at<input type="time" data-quick="simchaAt" value="${esc(this._simchaAt())}" aria-label="The time Night runs in the night party rooms"></label>
           <button class="btn" data-do="simcha" ${q.simchaFrom && this._simchaAt() && !this._busy ? '' : 'disabled'}>Turn on</button>
         </div>
-        <p class="muted">The time has to be later than the house's Night and before the house's day starts over at ${esc(this._t(String(this._data.rollover || '04:00').slice(0, 5)))}. On a night when it is not, Night runs as usual.</p>`
+        <p class="muted">The time has to be later than the house's Night and before the house's day starts over at ${esc(this._t(String(this._data.rollover || '04:00').slice(0, 5)))}. On a night when it is not, Night will run as usual.</p>`
             : ''
         }
       </section>`
@@ -1267,7 +1267,7 @@ class RytonClientView extends HTMLElement {
         <div class="row">
           <button class="btn" data-do="auto-close" data-to="${on ? 'off' : 'on'}" ${this._busy ? 'disabled' : ''}>Turn closing after opening ${on ? 'off' : 'on'}</button>
         </div>
-        <p class="muted">This is one switch for the whole house, and it stays until it is changed here.</p>
+        <p class="muted">This is one switch for the whole house, and it will stay until it is changed here.</p>
       </section>`]]
   }
 
@@ -1324,7 +1324,7 @@ class RytonClientView extends HTMLElement {
     if (d.state === 'suspended') {
       words = d.until ? `Suspended until ${esc(until(d.until))}.` : 'Suspended until you resume it.'
     } else if (d.state === 'paused') {
-      words = `Changed by hand. It is left alone until ${esc(until(d.until || ''))}.`
+      words = `Changed by hand. It will be left alone until ${esc(until(d.until || ''))}.`
     } else if (d.state === 'unavailable') {
       words = 'It is not answering.'
     } else {
@@ -1398,7 +1398,7 @@ class RytonClientView extends HTMLElement {
         <h2>The house</h2>
         ${outdoor}
         ${this._climateSet(c, '')}
-        <p class="muted">The house's choices move every room that has none of its own. Each one stays until you change it back here: it has no end date.</p>
+        <p class="muted">The house's choices move every room that has none of its own. Each one will stay until you change it back here: it has no end date.</p>
         <p class="muted">The temperatures are worked out from the weather and the time of day. A room given a preset of its own is moved only by its own fine tuning. A change at the thermostat is left alone for a while, and Suspend leaves a device alone for as long as you choose.</p>
       </section>`],
       ...loose.map((d, n) => [`c-zone-${n}`, d.name, `<section class="card">
@@ -1422,7 +1422,7 @@ class RytonClientView extends HTMLElement {
     if (!devices.length) return ''
     return `<section class="card" id="sec-climate">
         <h2>Climate</h2>
-        <p class="muted">For this room only. Each choice stays until you change it back here: it has no end date.</p>
+        <p class="muted">For this room only. Each choice will stay until you change it back here: it has no end date.</p>
         ${this._climateSet(c, room.id)}
         ${devices.map((d) => this._climateDevice(c, d)).join('')}
       </section>`
@@ -1435,14 +1435,14 @@ class RytonClientView extends HTMLElement {
     const label = (n) => (n < 24 ? `${n} hour${n === 1 ? '' : 's'}` : `${n / 24} day${n === 24 ? '' : 's'}`)
     return `
       <h2>Suspend ${esc(d ? d.name : '')}</h2>
-      <p>Climate leaves it alone, and it stays as it is set at the device. Nothing else in the house changes.</p>
+      <p>Climate will leave it alone, and it will stay as it is set at the device. Nothing else in the house will change.</p>
       <label class="field">For how long
         <select data-popup="hours">
           <option value="" ${p.hours ? '' : 'selected'}>Until I resume it</option>
           ${hours.map((n) => `<option value="${n}" ${String(p.hours) === String(n) ? 'selected' : ''}>${label(n)}</option>`).join('')}
         </select>
       </label>
-      <p class="muted">${p.hours ? 'Afterwards climate sets it again.' : 'This has no end date: climate does not set it again until you resume it.'}</p>
+      <p class="muted">${p.hours ? 'Afterwards climate will set it again.' : 'This has no end date: climate will not set it again until you resume it.'}</p>
       <div class="row">
         <button class="btn" data-do="climate-suspend" ${this._busy ? 'disabled' : ''}>Confirm</button>
         <button class="btn ghost" data-do="popup-close">Cancel</button>
@@ -1508,10 +1508,10 @@ class RytonClientView extends HTMLElement {
       state =
         now.by === 'client'
           ? `<p><strong>Away mode is on.</strong> ${esc(which)}</p>
-             <p class="muted">Until ${esc(this._moment(now.ends_at))}. Then each room goes to where the regular schedule has it.</p>
+             <p class="muted">Until ${esc(this._moment(now.ends_at))}. Then each room will go to where the regular schedule has it.</p>
              <div><button class="btn danger" data-do="end-away" ${this._busy ? 'disabled' : ''}>End away mode now</button></div>`
           : `<p><strong>Away mode is on.</strong> ${esc(which)}</p>
-             <p class="muted">These dates are set up for this house every year. Choosing below takes over from them.</p>`
+             <p class="muted">These dates are set up for this house every year. Choosing below will take over from them.</p>`
     }
     const off = this._busy ? 'disabled' : ''
     const planned = data.away_planned
@@ -1563,7 +1563,7 @@ class RytonClientView extends HTMLElement {
     const ticked = a.rooms || []
     const roomChecks =
       a.run === 'rooms'
-        ? `<div class="field"><span class="muted">Tick the rooms that keep running their regular schedule. The others are switched off.</span>
+        ? `<div class="field"><span class="muted">Tick the rooms that will keep running their regular schedule. The others will be switched off.</span>
              ${this._floorsOf(rooms)
                .map(
                  (floor) => `
@@ -1588,12 +1588,12 @@ class RytonClientView extends HTMLElement {
     const climateTicked = this._awayClimate()
     const climateChecks =
       a.run !== 'off' && a.run !== 'rooms' && climateRooms.length
-        ? `<div class="field"><span class="muted">Tick the rooms where climate keeps running as usual. In the others heating and cooling go to the away setting.</span>
+        ? `<div class="field"><span class="muted">Tick the rooms where climate will keep running as usual. In the others heating and cooling will go to the away setting.</span>
              <div class="drop-list">${climateRooms.map((r) => `<label><input type="checkbox" data-away-climate="${esc(r.id)}" ${climateTicked.includes(r.id) ? 'checked' : ''}> ${esc(r.name)}</label>`).join('')}</div></div>`
         : ''
     const until =
       a.end === 'motzei'
-        ? `<p>Until <strong>${esc(data.motzei.name || 'Motzei Shabbos')}</strong>, ${esc(this._moment(data.motzei.ends_at))}. It ends an hour after havdalah.</p>`
+        ? `<p>Until <strong>${esc(data.motzei.name || 'Motzei Shabbos')}</strong>, ${esc(this._moment(data.motzei.ends_at))}. It will end an hour after havdalah.</p>`
         : this._monthPicker()
     const canStart =
       !this._busy && (a.end === 'motzei' ? Boolean(data.motzei) : Boolean(a.date)) && (a.run !== 'rooms' || ticked.length > 0)
@@ -1609,7 +1609,7 @@ class RytonClientView extends HTMLElement {
       ${roomChecks}
       ${climateChecks}
       ${until}
-      <p class="muted">${a.end === 'date' && a.from && a.from > data.today ? `Away mode starts at the beginning of ${esc(this._date(a.from, true))}.` : 'Away mode starts as soon as you turn it on.'}</p>
+      <p class="muted">${a.end === 'date' && a.from && a.from > data.today ? `Away mode will start at the beginning of ${esc(this._date(a.from, true))}.` : 'Away mode will start as soon as you turn it on.'}</p>
       <div class="row">
         <button class="btn" data-do="start-away" ${canStart ? '' : 'disabled'}>Turn away mode on</button>
         <button class="btn ghost" data-do="popup-close">Cancel</button>
@@ -1717,7 +1717,7 @@ class RytonClientView extends HTMLElement {
       from_field: ['away', 'from'],
       until_field: ['away', 'date'],
       label: 'Away',
-      hint: 'Tap the first date away, then the last. Starting today, it starts as soon as you turn it on; a later date starts at the beginning of that day. It ends at the end of the last date.',
+      hint: 'Tap the first date away, then the last. Starting today, it will start as soon as you turn it on; a later date will start at the beginning of that day. It will end at the end of the last date.',
     })
   }
 
@@ -1741,7 +1741,7 @@ class RytonClientView extends HTMLElement {
     return `
       <section class="card">
         <h2>Away for a meal</h2>
-        <p class="muted">The rooms set up for it run differently for that meal. These are the meals of the coming week.</p>
+        <p class="muted">The rooms set up for it will run differently for that meal. These are the meals of the coming week.</p>
         ${mealRows || '<p class="muted">No Shabbos or Yom Tov meals in the coming week.</p>'}
       </section>`
   }
@@ -1840,7 +1840,7 @@ class RytonClientView extends HTMLElement {
       const before = (moved || base || {}).time || `${d.date}T${d.usual}`
       const was = this._endsUpAs(d.room, before)
       body = `
-        <p class="muted">This room is left out of ${esc(name)} this time. Each entity stays as the automation before left it:</p>
+        <p class="muted">This room is left out of ${esc(name)} this time. Each entity will stay as the automation before left it:</p>
         ${this._roomEntities(d.room)
           .map((e) => {
             const w = was[e.entity_id]
@@ -2058,9 +2058,9 @@ class RytonClientView extends HTMLElement {
     return `
       <section class="card">
         <h2>Day party</h2>
-        <p class="muted">For a day meal that runs long. In the day party rooms, <strong>${names}</strong>, what the house does after the day seuda waits until the time you enter. The rest of the house runs as usual.</p>
+        <p class="muted">For a day meal that runs long. In the day party rooms, <strong>${names}</strong>, what the house does after the day seuda will wait until the time you enter. The rest of the house will run as usual.</p>
         ${rows || '<p class="muted">No Shabbos or Yom Tov day meals in the coming week.</p>'}
-        <p class="muted">The time has to be later than the house's After day seuda. A room that something else in the schedule sets before that time is left as that left it.</p>
+        <p class="muted">The time has to be later than the house's After day seuda. A room that something else in the schedule sets before that time will be left as that left it.</p>
       </section>`
   }
 
@@ -2103,7 +2103,7 @@ class RytonClientView extends HTMLElement {
       return '<p class="muted">This house has no night party rooms set, so it cannot be used yet.</p>'
     }
     const names = rooms.map((id) => esc(this._roomName(id))).join(', ')
-    return `<p class="muted">For a night that runs long. On the dates you choose, Night runs at the time you enter in the night party rooms: <strong>${names}</strong>. The rest of the house has its Night as usual.</p>`
+    return `<p class="muted">For a night that runs long. On the dates you choose, Night will run at the time you enter in the night party rooms: <strong>${names}</strong>. The rest of the house will have its Night as usual.</p>`
   }
 
   /** A room's own Night as it is being filled in, starting from what the house has. */
@@ -2181,8 +2181,8 @@ class RytonClientView extends HTMLElement {
       const room_left = (((mins(rollover) - mins(from)) % 1440) + 1440) % 1440
       computed =
         adult && apart >= room_left
-          ? `${tonight}, and this would be at ${this._t(clock)}, which is not before the house's day starts over at ${this._t(rollover)}. On such a night the room keeps its usual time.`
-          : `${tonight}, so with this it is at <strong>${this._t(clock)}</strong>.`
+          ? `${tonight}, and this would be at ${this._t(clock)}, which is not before the house's day starts over at ${this._t(rollover)}. On such a night the room will keep its usual time.`
+          : `${tonight}, so with this it will be at <strong>${this._t(clock)}</strong>.`
     } else if (night) {
       computed = `${tonight}.`
     }
@@ -2205,18 +2205,18 @@ class RytonClientView extends HTMLElement {
     } else if (d.choice === 'clock') {
       detail = `
           <input type="time" data-child="at" data-id="${esc(room.id)}" value="${esc(d.at)}" aria-label="Clock time of this room's Night">
-          <p class="muted">${night ? `${tonight}. ` : ''}Setting a clock time does not change from night to night. It will be the same on Shabbos and Yom Tov, whatever time the rest of the house's Night is then.${
+          <p class="muted">${night ? `${tonight}. ` : ''}Setting a clock time will not change from night to night. It will be the same on Shabbos and Yom Tov, whatever time the rest of the house's Night is then.${
             d.at && adult
-              ? ` The time you entered is later than the house's Night tonight. It must be before the house's day starts over at ${this._t(rollover)}; on a night when it is earlier than the house's Night, the room runs later with the house.`
+              ? ` The time you entered is later than the house's Night tonight. It must be before the house's day starts over at ${this._t(rollover)}; on a night when it is earlier than the house's Night, the room will run later with the house.`
               : ''
           }</p>
-          ${d.at && !adult ? `<p class="muted">The time you entered is earlier than the house's Night for tonight; on a night when it is later, the room runs with the house at the house's time.</p>` : ''}`
+          ${d.at && !adult ? `<p class="muted">The time you entered is earlier than the house's Night for tonight; on a night when it is later, the room will run with the house at the house's time.</p>` : ''}`
     }
     const effect = !d.choice
       ? ''
       : adult
-        ? "The house's Night leaves this room as it is, and the room's Night runs at its own, later time."
-        : "From this room's own Night until the house's Night, automations skip this room, so it stays as its Night left it."
+        ? "The house's Night will leave this room as it is, and the room's Night will run at its own, later time."
+        : "From this room's own Night until the house's Night, automations will skip this room, so it will stay as its Night left it."
     return `
       <section class="card">
         <h2>Adjust <u>${esc(room.name)}</u> night-time</h2>
@@ -2238,7 +2238,7 @@ class RytonClientView extends HTMLElement {
             : ''
         }
         ${effect ? `<p class="muted">${effect}</p>` : ''}
-        <p><strong>This change has no end date.</strong> It applies every night, Shabbos and Yom Tov included, until you change it here or set it back to "With the house".</p>
+        <p><strong>This change has no end date.</strong> It will apply every night, Shabbos and Yom Tov included, until you change it here or set it back to "With the house".</p>
       </section>`
   }
 
@@ -2287,7 +2287,7 @@ class RytonClientView extends HTMLElement {
           <h2>Schedules On/Off</h2>
           <span class="state ${off ? 'off' : 'on'}">Scheduling ${off ? 'off' : 'on'}</span>
         </div>
-        <p class="muted">While a room's scheduling is off, automations skip this room. Turn it off or on with no end, or pick dates: it can start on a later date, and it goes back by itself the day after the last one.</p>
+        <p class="muted">While a room's scheduling is off, automations will skip this room. Turn it off or on with no end, or pick dates: it can start on a later date, and it will go back by itself the day after the last one.</p>
         ${timed.map((c) => `<div class="muted">${esc(c.scheduling === 'off' ? 'Off' : 'On')} ${esc(this._describe(c).when)} <button class="room-link" data-do="remove" data-id="${esc(c.id)}">Remove</button></div>`).join('')}
         <div class="row">
           <button class="btn" data-do="switch" data-id="${esc(room.id)}" data-to="${off ? 'on' : 'off'}" ${this._busy ? 'disabled' : ''}>Turn scheduling ${off ? 'on' : 'off'}</button>
@@ -2301,7 +2301,7 @@ class RytonClientView extends HTMLElement {
             from_field: ['untilFrom', room.id],
             until_field: ['until', room.id],
             label: off ? 'On' : 'Off',
-            hint: 'Tap the first date, then the last. Tap today first to start now; a later first date starts at the beginning of that day.',
+            hint: 'Tap the first date, then the last. Tap today first to start now; a later first date will start at the beginning of that day.',
           })}
           <div>
             <button class="btn" data-do="until" data-id="${esc(room.id)}" data-to="${off ? 'on' : 'off'}" ${until && !this._busy ? '' : 'disabled'}>${off ? 'On' : 'Off'} ${later ? `from ${esc(this._numeric(first))} ` : ''}until ${esc(until ? this._numeric(until) : '--/--/----')}</button>
@@ -2362,7 +2362,7 @@ class RytonClientView extends HTMLElement {
           <h2>${esc(entity.name)}</h2>
           <span class="tag">${esc(this._stateNow(id))}</span>
         </div>
-        <p class="muted">These are the times the schedule changes it in the coming week. Suspend one and it is left as it is at that time, that once.</p>
+        <p class="muted">These are the times the schedule changes it in the coming week. Suspend one and it will be left as it is at that time, that once.</p>
         ${off ? `<p class="state off">Scheduling is off for ${esc(room.name)}, so nothing here runs.</p>` : ''}
       </section>
       <section class="card">
@@ -2402,11 +2402,11 @@ class RytonClientView extends HTMLElement {
           ? (this._data.changes || []).filter((c) => c.kind === 'simcha' && c.until >= today)
           : []
         return this._guard(
-          parties.map((c) => `A night party is on: ${this._inPlace(c)}. On those nights ${this._roomName(id)} goes by the party's time, not by this one.`),
+          parties.map((c) => `A night party is on: ${this._inPlace(c)}. On those nights ${this._roomName(id)} will go by the party's time, not by this one.`),
           () => this._do(async () => {
             await this._service('set_room_night', { room: id, mode, ...how })
             delete this._child[id]
-          }, `${this._roomName(id)} night-time is adjusted. It stays this way until you change it.`),
+          }, `${this._roomName(id)} night-time is adjusted. It will stay this way until you change it.`),
         )
       }
       case 'open-room':
@@ -2421,7 +2421,7 @@ class RytonClientView extends HTMLElement {
         const { automation, room, date } = target.dataset
         const others = this._overlapping('room', date, date, (c) => c.automation === automation && c.room === room)
         return this._guard(
-          others.map((c) => `This room already has a change then: ${this._inPlace(c)}. Where the two differ, the new one wins.`),
+          others.map((c) => `This room already has a change then: ${this._inPlace(c)}. Where the two differ, the new one will win.`),
           () => this._do(
             () => this._add({ kind: 'room', automation, room, entities: { [id]: null } }, date, date),
             'Suspended for that time.',
@@ -2506,7 +2506,7 @@ class RytonClientView extends HTMLElement {
         const e = this._edit
         const sum = this._timeSummary()
         if (!e.end) {
-          e.error = `Choose an end date first. A change has to have an end: it runs from ${this._date(e.date, true)} up to, not including, the end date. To change this one day only, choose the next day, ${this._date(addDays(e.date, 1), true)}.`
+          e.error = `Choose an end date first. A change has to have an end: it will run from ${this._date(e.date, true)} up to, not including, the end date. To change this one day only, choose the next day, ${this._date(addDays(e.date, 1), true)}.`
         } else if (e.mode === 'clock' ? !e.clock : !(this._shiftMinutes() >= 1 && this._shiftMinutes() <= 720)) {
           e.error = e.mode === 'clock' ? 'Enter the new time.' : 'Enter how many hours and minutes earlier or later, up to 12 hours.'
         } else if (sum.count === 0) {
@@ -2534,7 +2534,7 @@ class RytonClientView extends HTMLElement {
         const sum = this._timeSummary()
         const others = this._overlapping('time', e.date, e.until, (c) => c.automation === e.automation)
         return this._guard(
-          others.map((c) => `Its time is already changed: ${this._inPlace(c)}. On the dates both cover, the new time takes its place.`),
+          others.map((c) => `Its time is already changed: ${this._inPlace(c)}. On the dates both cover, the new time will take its place.`),
           () => this._do(async () => {
             await this._add(change, e.date, e.until, e.day ? [e.day] : 'all')
             this._popup = null
@@ -2608,9 +2608,9 @@ class RytonClientView extends HTMLElement {
         const lines = []
         const now = this._data.away
         const planned = this._data.away_planned
-        if (now && now.by === 'client') lines.push(`Away mode is on now, until ${this._moment(now.ends_at)}. The new choice takes over from the moment it starts.`)
-        else if (now) lines.push("Away mode is on now by this house's yearly dates. The new choice takes over from them while it lasts.")
-        if (planned) lines.push(`An away is planned: ${planned.name}, from ${this._moment(planned.starts_at)} until ${this._moment(planned.ends_at)}. Where the two share dates, the new choice wins.`)
+        if (now && now.by === 'client') lines.push(`Away mode is on now, until ${this._moment(now.ends_at)}. The new choice will take over from the moment it starts.`)
+        else if (now) lines.push("Away mode is on now by this house's yearly dates. The new choice will take over from them while it lasts.")
+        if (planned) lines.push(`An away is planned: ${planned.name}, from ${this._moment(planned.starts_at)} until ${this._moment(planned.ends_at)}. Where the two share dates, the new choice will win.`)
         return this._guard(lines, () => this._do(async () => {
           await this._service('start_away', data)
           this._popup = null
@@ -2657,7 +2657,7 @@ class RytonClientView extends HTMLElement {
         return this._do(async () => {
           await this._service('suspend_climate', data)
           this._popup = null
-        }, 'Suspended. Climate leaves it alone.')
+        }, 'Suspended. Climate will leave it alone.')
       }
       case 'climate-resume':
         return this._do(
@@ -2677,12 +2677,12 @@ class RytonClientView extends HTMLElement {
         const from = this._untilFrom[id] && this._untilFrom[id] > today ? this._untilFrom[id] : today
         const others = this._overlapping('room_switch', from, until, (c) => c.room === id)
         return this._guard(
-          others.map((c) => `Already in place: ${this._inPlace(c)}. On the dates both cover, the new one takes its place.`),
+          others.map((c) => `Already in place: ${this._inPlace(c)}. On the dates both cover, the new one will take its place.`),
           () => this._do(async () => {
             await this._add({ kind: 'room_switch', room: id, scheduling: target.dataset.to }, from, until)
             delete this._until[id]
             delete this._untilFrom[id]
-          }, from > today ? 'Saved. It starts on that date and goes back by itself afterwards.' : 'Saved. It goes back by itself afterwards.'),
+          }, from > today ? 'Saved. It will start on that date and go back by itself afterwards.' : 'Saved. It will go back by itself afterwards.'),
         )
       }
       default:
@@ -2717,11 +2717,11 @@ class RytonClientView extends HTMLElement {
   /** What a night party on some dates overrides, or shares dates with. */
   _nightPartyConflicts(from, until, skip = '') {
     const lines = this._overlapping('simcha', from, until, (c) => c.id !== skip).map(
-      (c) => `A night party is already on: ${this._inPlace(c)}. On the nights both cover, the new time takes its place.`,
+      (c) => `A night party is already on: ${this._inPlace(c)}. On the nights both cover, the new time will take its place.`,
     )
     const own = this._data.room_night || {}
     for (const room of this._data.simcha_rooms || []) {
-      if (own[room]) lines.push(`${this._roomName(room)} has a night-time of its own. On a night party night it goes by the party's time instead.`)
+      if (own[room]) lines.push(`${this._roomName(room)} has a night-time of its own. On a night party night it will go by the party's time instead.`)
     }
     return lines
   }
@@ -2797,7 +2797,7 @@ class RytonClientView extends HTMLElement {
       const data = { [`${el.dataset.climatePreset}_preset`]: el.value }
       if (el.dataset.room) data.room = el.dataset.room
       else if (el.dataset.device) data.device = el.dataset.device
-      return this._do(() => this._service('set_climate', data), el.value ? 'Saved. It stays until you change it back.' : 'Saved.')
+      return this._do(() => this._service('set_climate', data), el.value ? 'Saved. It will stay until you change it back.' : 'Saved.')
     }
     if (el.dataset.awayClimate) {
       const ticked = new Set(this._awayClimate())
@@ -2906,7 +2906,7 @@ class RytonClientView extends HTMLElement {
     return this._do(async () => {
       await this._add(change, f.from, f.until, days)
       this._form = this._emptyForm()
-    }, 'Saved. The house goes back to its schedule afterwards.')
+    }, 'Saved. The house will go back to its schedule afterwards.')
   }
 }
 

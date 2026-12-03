@@ -20,7 +20,12 @@ from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, UnitOfSpeed, UnitOfTemperature
+from homeassistant.const import (
+    ATTR_UNIT_OF_MEASUREMENT,
+    EVENT_HOMEASSISTANT_STARTED,
+    UnitOfSpeed,
+    UnitOfTemperature,
+)
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import entity_registry as er
@@ -143,6 +148,10 @@ class ClimateRunner:
         # The devices not yet checked, since Home Assistant started, against
         # what was last sent. None until the first look.
         self._unchecked: set[str] | None = None
+        # While Home Assistant starts, devices come back bit by bit. They are
+        # checked once it has started.
+        if not hass.is_running:
+            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, self._tick)
 
     async def async_load(self) -> None:
         self.kept = from_stored(await self._store.async_load())
@@ -608,8 +617,11 @@ class ClimateRunner:
 
         A device may not report yet when the house starts, so each is checked
         at the first look at which it reports. One held after a change by
-        hand, or suspended, is left.
+        hand, or suspended, is left. Nothing is checked while Home Assistant
+        is still starting: a device is then still coming back.
         """
+        if not self.hass.is_running:
+            return
         if self._unchecked is None:
             self._unchecked = set(setup.units)
         for entity_id in sorted(self._unchecked):
@@ -637,6 +649,9 @@ class ClimateRunner:
         entity_id = event.data["entity_id"]
         new, old = event.data.get("new_state"), event.data.get("old_state")
         if new is None or old is None:
+            return
+        # A device coming back after a start is not a change by hand.
+        if self._unchecked is None or entity_id in self._unchecked:
             return
         if not settings_changed(old.state, old.attributes, new.state, new.attributes):
             return
