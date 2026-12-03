@@ -60,6 +60,7 @@ class Syncer:
         self._sent: dict[str, Any] = {}
         # Home Assistant's description of the services of kinds the engine does not know.
         self._services: dict[str, Any] = {}
+        self._services_read = False
         self._interval: CALLBACK_TYPE | None = None
         self.last_result = "not synced yet"
 
@@ -166,6 +167,7 @@ class Syncer:
         except Exception:  # noqa: BLE001 - then such kinds are left out, as before
             _LOGGER.debug("The services could not be read", exc_info=True)
             return
+        self._services_read = True
         self._services = {
             domain: services
             for domain, services in described.items()
@@ -257,12 +259,18 @@ class Syncer:
                     ),
                 }
             )
-        return build_inventory(
+        inventory = build_inventory(
             floors, areas, entities,
             outdoor_sources=sources,
             temperature_unit=self.hass.config.units.temperature_unit,
             climate_sensors=sensors,
         )
+        # Every entity of the house that can be set is in this list, so the
+        # form takes out of the draft whatever it does not find here. Not
+        # said when the services could not be read: some kinds are then missing.
+        if self._services_read:
+            inventory["complete"] = True
+        return inventory
 
     def _scene_sets(self, entity_id: str) -> dict[str, str]:
         """What a scene made in Home Assistant sets each of its entities to, in words.

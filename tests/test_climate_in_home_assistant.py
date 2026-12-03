@@ -182,6 +182,16 @@ async def test_fixing_the_days_list_does_not_flip_night_and_day(house):
     assert not [e["name"] for e in scheduler.history[before:] if "went to" in e["name"]]
 
 
+async def test_a_device_deleted_from_home_assistant_is_no_climate_device(house):
+    await _start(house, with_climate())
+    assert set(_runner(house).lines) == {THERMOSTAT, HEATER}
+    house.hass.states.async_remove(HEATER)
+    await _after(house, 15)
+    assert set(_runner(house).lines) == {THERMOSTAT}
+    shown = await _shown(house)
+    assert [device["entity"] for device in shown["devices"]] == [THERMOSTAT]
+
+
 async def test_the_same_is_not_sent_again(house):
     sent = await _start(house, with_climate())
     first = len(sent)

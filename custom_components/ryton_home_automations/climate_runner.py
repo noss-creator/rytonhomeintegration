@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, UnitOfSpeed, UnitOfTemperature
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import (
     async_track_point_in_time,
     async_track_state_change_event,
@@ -171,7 +172,20 @@ class ClimateRunner:
             )
             return None
         self._problem = None
+        # A device deleted from Home Assistant, or hidden or disabled there,
+        # is not a climate device of this house any more.
+        units = {e: unit for e, unit in setup.units.items() if not self._gone(e)}
+        if len(units) != len(setup.units):
+            if not units:
+                return None
+            setup = replace(setup, units=units)
         return setup
+
+    def _gone(self, entity_id: str) -> bool:
+        entry = er.async_get(self.hass).async_get(entity_id)
+        if entry is None:
+            return self.hass.states.get(entity_id) is None
+        return entry.disabled_by is not None or entry.hidden_by is not None
 
     # --- watching -----------------------------------------------------------
 
