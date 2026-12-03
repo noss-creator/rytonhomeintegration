@@ -252,9 +252,10 @@ def _lights_stay_on(
 
     The list is in time order. For a light an automation switches off, the
     next automation of the date that sets that light decides: where it
-    switches the light on, or starts a cycle on it, no more than ``minutes``
-    later, the light is not switched off. The rest of what the automation
-    does is untouched. A blink in between sets nothing and is passed over.
+    switches the light on no more than ``minutes`` later, the light is not
+    switched off. The rest of what the automation does is untouched. A
+    blink in between sets nothing and is passed over. A cycle starting
+    does not count as switching the light on: the light goes off.
 
     A scene made in the form is read as its entities. What a scene made in
     Home Assistant sets is not known here, so a light switched off or on
@@ -275,7 +276,7 @@ def _lights_stay_on(
         if not isinstance(action, Mapping) or "blink" in action:
             return None
         if "cycle" in action:
-            return "on"
+            return "other"
         return action.get("state") if action.get("state") in ("on", "off") else "other"
 
     listed = [entities_of(automation) for automation in automations]

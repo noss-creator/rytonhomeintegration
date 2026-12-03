@@ -85,9 +85,17 @@ def test_a_blink_in_between_is_passed_over():
     assert hall(schedule, "morning") == {}
 
 
-def test_a_cycle_starting_counts_as_on():
+def test_a_cycle_starting_does_not_count_as_on():
     cycle = {"cycle": {"on_minutes": 5, "off_minutes": 5, "for_minutes": 30}}
-    assert hall(house(15, {}, {LAMP: OFF}, {LAMP: cycle})) == {}
+    assert hall(house(15, {}, {LAMP: OFF}, {LAMP: cycle})) == {LAMP: OFF}
+
+
+def test_a_cycle_in_between_ends_the_search():
+    """Off, a cycle, then on: the cycle is what sets the light next, so it goes off."""
+    cycle = {"cycle": {"on_minutes": 1, "off_minutes": 1, "for_minutes": 2}}
+    clocks = ("18:00", "18:05", "18:10")
+    schedule = house(15, {LAMP: OFF}, {LAMP: cycle}, {LAMP: ON}, clocks=clocks)
+    assert hall(schedule, "morning") == {LAMP: OFF}
 
 
 def test_the_light_coming_on_in_another_room_counts():
