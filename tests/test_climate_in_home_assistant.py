@@ -157,6 +157,31 @@ async def test_a_cold_room_is_heated_to_its_target(house):
     assert [scene for _when, scene in house.scenes] == ["scene.weekday"]
 
 
+async def test_fixing_the_days_list_does_not_flip_night_and_day(house):
+    await _start(house, with_climate())
+    tomorrow = START + timedelta(days=1)
+    await house.move_to(local(tomorrow, "03:30"))
+    await house.hass.async_block_till_done()
+    runner = _runner(house)
+    scheduler = house.hass.data[DATA_VIEW]["scheduler"]
+    assert THERMOSTAT in runner.kept.night
+    # A look while the lists are being fixed changes nothing.
+    lists, kept = scheduler.day_lists, runner.kept
+    scheduler.day_lists, runner.fixing = [], True
+    await runner.async_look()
+    assert runner.kept == kept
+    scheduler.day_lists, runner.fixing = lists, False
+    # Over the day rollover, which falls on a quarter hour's look.
+    before = len(scheduler.history)
+    await house.move_to(local(tomorrow, "04:00"))
+    await house.hass.async_block_till_done()
+    await house.move_to(local(tomorrow, "04:10"))
+    await house.hass.async_block_till_done()
+    assert not runner.fixing
+    assert THERMOSTAT in runner.kept.night
+    assert not [e["name"] for e in scheduler.history[before:] if "went to" in e["name"]]
+
+
 async def test_the_same_is_not_sent_again(house):
     sent = await _start(house, with_climate())
     first = len(sent)

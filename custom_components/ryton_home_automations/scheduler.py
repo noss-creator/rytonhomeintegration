@@ -545,6 +545,8 @@ class Scheduler:
     async def async_rebuild(self, *, recover: bool) -> None:
         """Fix the lists and tell whatever shows them."""
         calendar = None
+        # Climate does not look until the lists are there again.
+        self.climate.fixing = True
         try:
             calendar = await self._async_rebuild(recover=recover)
         finally:

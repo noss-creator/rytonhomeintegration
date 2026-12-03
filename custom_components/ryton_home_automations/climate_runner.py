@@ -125,6 +125,9 @@ class ClimateRunner:
         self.lines: Mapping[str, Mapping[str, Any]] = {}
         # Whether the schedule has a climate device, so that climate runs at all.
         self.active = False
+        # While the day's lists are being fixed there are none to go by: a
+        # look then would take every device to be in day.
+        self.fixing = False
         self._store = _Store(hass, STORAGE_VERSION, f"{DOMAIN}.climate")
         self._stops: list[CALLBACK_TYPE] = []
         self._next: CALLBACK_TYPE | None = None
@@ -188,6 +191,7 @@ class ClimateRunner:
         lists, so they are fixed with them.
         """
         self.async_stop()
+        self.fixing = False
         setup = self._setup()
         self.active = setup is not None
         if setup is None:
@@ -409,7 +413,7 @@ class ClimateRunner:
             self._looking = False
 
     async def _async_look(self) -> None:
-        if self.scheduler.schedule is None or not self.active:
+        if self.scheduler.schedule is None or not self.active or self.fixing:
             return
         setup = self._setup()
         if setup is None:
