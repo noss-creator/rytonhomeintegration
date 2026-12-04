@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 from homeassistant.components import persistent_notification
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_point_in_time,
@@ -56,6 +57,7 @@ from .engine.day_list import (
     check_schedule,
 )
 from .engine.day_resolver import UnresolvedDayError
+from .engine.describe import room_title
 from .engine.due import split_due
 from .engine.preview import LOOK_AHEAD_DAYS, LOOK_BACK_DAYS
 from .engine.run_through import RunThroughItem
@@ -681,10 +683,18 @@ class Scheduler:
         key, rooms_off = self._of.get(id(automation), ("", frozenset()))
 
         async def fire(now: datetime) -> None:
-            await self._async_blink(automation.rooms, automation.name, rooms_off)
+            # A room's own time is named by the room, as "Night, Den".
+            areas = ar.async_get(self.hass)
+
+            def room_name(room: str) -> str:
+                area = areas.async_get_area(room)
+                return area.name if area else room
+
+            name = room_title(automation.id, automation.name, room_name)
+            await self._async_blink(automation.rooms, name, rooms_off)
             await self._async_carry_out(
                 automation.rooms,
-                automation.name,
+                name,
                 fade_seconds=automation.fade_seconds,
                 rooms_off=rooms_off,
                 merged=automation.merged,

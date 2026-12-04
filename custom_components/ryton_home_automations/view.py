@@ -42,6 +42,7 @@ from .engine.day_list import build_day_list
 from .engine.preview import LOOK_AHEAD_DAYS, LOOK_BACK_DAYS
 from .engine.describe import (
     automation_title,
+    room_title,
     day_name,
     describe_by_entity,
     describe_by_room,
@@ -319,7 +320,7 @@ async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> 
         automations = [
             {
                 "id": automation.id,
-                "name": automation_title(automation.id, automation.name),
+                "name": room_title(automation.id, automation.name, room_name),
                 "time": automation.time.astimezone(tz).isoformat(timespec="minutes"),
                 # The time it had before a change of the client's moved it.
                 "usual": automation.usual.astimezone(tz).isoformat(timespec="minutes")
@@ -474,7 +475,7 @@ async def async_year_data(hass: HomeAssistant, days: int | None = None) -> dict[
                 "automations": [
                     {
                         "id": automation.id,
-                        "name": automation_title(automation.id, automation.name),
+                        "name": room_title(automation.id, automation.name, room_name),
                         "time": automation.time.astimezone(tz).isoformat(timespec="minutes"),
                         "usual": automation.usual.astimezone(tz).isoformat(timespec="minutes")
                         if automation.usual

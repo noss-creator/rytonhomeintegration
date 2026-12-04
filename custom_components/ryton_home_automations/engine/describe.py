@@ -146,3 +146,23 @@ def automation_title(automation_id: str, name: str | None) -> str:
         return name
     words = automation_id.replace("_", " ").strip()
     return f"{words[:1].upper()}{words[1:]}"
+
+
+def room_title(automation_id: str, name: str | None, room_name) -> str:
+    """An automation's name, with the room's name where it is one room's own time.
+
+    A room's own Night or Morning ("night#own:den") and a room's own time on
+    another automation ("sunset#room:den") are named by the automation and
+    the room, as "Night, Den". `room_name` gives a room's name from its
+    identifier. Any other automation keeps its name.
+    """
+    for mark in ("#own:", "#room:"):
+        if mark in automation_id:
+            part, room = automation_id.split(mark, 1)
+            if mark == "#own:":
+                # "Night, child's room" and the like: the automation's name only.
+                first = (name or "").split(",")[0].strip() or automation_title(part, None)
+            else:
+                first = automation_title(part, name)
+            return f"{first}, {room_name(room)}"
+    return automation_title(automation_id, name)

@@ -148,6 +148,7 @@ const STYLE = `
   .up-hint { margin: 0; padding: 0 0 8px 108px; }
   .up-rooms { display: grid; gap: 6px; padding: 0 0 12px 108px; }
   .up-room { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; border: 1px solid var(--divider-color, #d3d8df); border-radius: 8px; background: var(--card-background-color, #fff); color: inherit; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+  .up-all { font-weight: 400; padding-top: 4px; }
   .up-room.off { cursor: default; color: var(--secondary-text-color, #4a5563); opacity: 0.55; font-weight: 400; background: var(--secondary-background-color, #f3f4f6); }
   .up-what { display: grid; gap: 4px; padding: 6px 12px 2px; font-size: 0.92rem; }
   .up-what div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
@@ -201,6 +202,7 @@ class RytonClientView extends HTMLElement {
     this._tab = 'quick' // the view opens on Quick settings
     this._room = ''
     this._upOpen = {} // on the Upcoming tab, the automations and rooms opened, by key
+    this._upAll = false // on the Upcoming tab, whether the rooms an automation does not change are shown
     this._year = null // the coming year, each date with its automations by time and name
     this._yearAt = 0 // when the year was last read
     this._upMonth = '' // the month the Upcoming calendar shows, as YYYY-MM
@@ -765,7 +767,8 @@ class RytonClientView extends HTMLElement {
           ? `<div class="up-rooms">${rooms
               .map((room) => {
                 const r = touched.get(room.id)
-                if (!r) return `<div class="up-room off">${esc(room.name)}<span class="muted">Not changed</span></div>`
+                // A room it does not change is shown only where the tick box below asks for it.
+                if (!r) return this._upAll ? `<div class="up-room off">${esc(room.name)}<span class="muted">Not changed</span></div>` : ''
                 const roomKey = `${key}|${room.id}`
                 const roomOpen = Boolean(this._upOpen[roomKey])
                 return `
@@ -776,7 +779,11 @@ class RytonClientView extends HTMLElement {
                     ${roomOpen ? `<div class="up-what">${what(room.id, r)}</div>` : ''}
                   </div>`
               })
-              .join('')}</div>`
+              .join('')}${
+              rooms.some((room) => !touched.has(room.id))
+                ? `<label class="check up-all"><input type="checkbox" data-do="up-all" ${this._upAll ? 'checked' : ''}> Show the rooms it does not change</label>`
+                : ''
+            }</div>`
           : ''
         const count = (a.rooms || []).length
         const changed = this._timeChangeOn(day, a.part_of || a.id)
@@ -2553,6 +2560,9 @@ class RytonClientView extends HTMLElement {
         return undefined
       case 'up-month':
         this._upMonth = id
+        return this._render()
+      case 'up-all':
+        this._upAll = !this._upAll
         return this._render()
       case 'up-open':
         this._upOpen[id] = !this._upOpen[id]
