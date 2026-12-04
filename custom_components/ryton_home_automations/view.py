@@ -462,6 +462,12 @@ async def async_year_data(hass: HomeAssistant, days: int | None = None) -> dict[
     tz = ZoneInfo(hass.config.time_zone)
     now = dt_util.now()
     today = now.astimezone(tz).date()
+    areas = ar.async_get(hass)
+
+    def room_name(room: str) -> str:
+        area = areas.async_get_area(room)
+        return area.name if area else room
+
     lists = await scheduler.async_day_lists(today, today + timedelta(days=(days or YEAR_DAYS) - 1))
     days = scheduler.schedule.get("days") or {}
     return {
