@@ -210,6 +210,10 @@
         "cool_preset": {
           "name": "Cooling preset",
           "description": "standard, warmer, extra_warm, cooler or extra_cool. Empty goes back to what was set up."
+        },
+        "wake_up": {
+          "name": "Warmer morning",
+          "description": "For the whole house: until 45 minutes after Morning, bedrooms and living areas are kept 2°F warmer."
         }
       }
     },

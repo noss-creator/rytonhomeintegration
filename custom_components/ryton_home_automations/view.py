@@ -256,6 +256,8 @@ def _climate_shown(hass: HomeAssistant, scheduler: Any, rooms: Any, tz: Any) -> 
                 "heat": stands.get("heat"),
                 "cool": stands.get("cool"),
                 "night": stands.get("night"),
+                # In the warmer morning the client turned on.
+                "waking": bool(stands.get("waking")),
                 "own_sensor": stands.get("own_sensor"),
             }
         )

@@ -182,6 +182,10 @@ set_climate:
       required: false
       selector:
         text:
+    wake_up:
+      required: false
+      selector:
+        boolean:
 
 set_room_night:
   fields:

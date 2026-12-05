@@ -503,7 +503,10 @@ class ClimateRunner:
         for entity_id, unit in setup.units.items():
             for heating in (True, False):
                 lead = head_start(outdoor, heating=heating, least=unit.head_start)
-                found = next_moment(now, nights.get(entity_id, ()), mornings.get(entity_id, ()), lead)
+                found = next_moment(
+                    now, nights.get(entity_id, ()), mornings.get(entity_id, ()), lead,
+                    wake_up=self.kept.client.wake_up,
+                )
                 if found is not None:
                     coming.append(found)
         if coming:
@@ -735,6 +738,7 @@ class ClimateRunner:
             "presets": [{"id": preset, "name": name} for preset, name in PRESET_NAMES.items()],
             "button_most": BUTTON_MOST,
             "client": {
+                "wake_up": client.wake_up,
                 "house_button": client.house_button,
                 "house_heat": client.house_heat,
                 "house_cool": client.house_cool,
@@ -776,7 +780,7 @@ class ClimateRunner:
 
     async def async_client_sets(
         self, room: str | None, *, device: str | None = None,
-        button: Any = None, heat: Any = ..., cool: Any = ...,
+        button: Any = None, heat: Any = ..., cool: Any = ..., wake_up: bool | None = None,
     ) -> None:
         """The client moves a warmer/cooler button or chooses a preset.
 
@@ -798,11 +802,19 @@ class ClimateRunner:
             if unit.room is not None:
                 raise ScheduleError(f"{device} is tied to a room, and goes by that room's")
             room = device
+        if wake_up is not None and room is not None:
+            raise ScheduleError("the warmer morning is for the whole house")
         was = self.kept.client
         now = client_sets(was, room, button=button, heat=heat, cool=cool)
+        if wake_up is not None:
+            now = replace(now, wake_up=bool(wake_up))
         if now == was:
             return
         self.kept = replace(self.kept, client=now)
+        if now.wake_up != was.wake_up:
+            self.scheduler._note_history(  # noqa: SLF001
+                f"Climate: the warmer morning was turned {'on' if now.wake_up else 'off'}", 1, []
+            )
         # Each change goes into the log the website is sent.
         moment = dt_util.now()
         for what, given in (("button", button), ("heat", heat), ("cool", cool)):

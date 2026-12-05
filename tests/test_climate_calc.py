@@ -765,3 +765,11 @@ def test_a_summer_afternoon_in_a_living_room() -> None:
         COOL, 75
     )
     assert fan_speed(78, aim.cool) == "high"
+
+
+def test_the_warmer_morning_lifts_a_bedroom_and_a_living_area() -> None:
+    for kind in (BEDROOM, LIVING):
+        assert targets(HOUSE, Device(type=kind), 35, heat_waking=True, cool_waking=True) == Targets(70, 76)
+        assert targets(HOUSE, Device(type=kind), 35, heat_waking=True) == Targets(70, 74)
+    for kind in (OTHER, CENTRAL):
+        assert targets(HOUSE, Device(type=kind), 35, heat_waking=True, cool_waking=True) == Targets(68, 74)

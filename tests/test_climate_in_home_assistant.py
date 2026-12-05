@@ -464,3 +464,21 @@ async def test_the_clients_choice_is_answered_before_the_devices_are_set(house):
     assert (await _shown(house))["client"]["house_heat"] == "extra_warm"
     await house.hass.async_block_till_done()
     assert _thermostat(house)[1] > before[1]
+
+
+async def test_the_client_turns_the_warmer_morning_on_and_off(house):
+    await _start(house, with_climate())
+    assert (await _shown(house))["client"]["wake_up"] is False
+    await _call(house, "set_climate", wake_up=True)
+    assert (await _shown(house))["client"]["wake_up"] is True
+    names = [entry["name"] for entry in house.hass.data[DATA_VIEW]["scheduler"].history]
+    assert "Climate: the warmer morning was turned on" in names
+    # It is for the whole house, and it is still there after a restart.
+    with pytest.raises(ServiceValidationError):
+        await _call(house, "set_climate", room="hall", wake_up=True)
+    await house.hass.async_block_till_done()
+    await house.stop_integration()
+    await house.start_integration()
+    assert _runner(house).kept.client.wake_up is True
+    await _call(house, "set_climate", wake_up=False)
+    assert (await _shown(house))["client"]["wake_up"] is False

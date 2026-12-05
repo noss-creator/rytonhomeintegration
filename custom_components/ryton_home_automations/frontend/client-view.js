@@ -88,6 +88,9 @@ const STYLE = `
   .climate-step { display: flex; align-items: center; gap: 8px; }
   .climate-step strong { min-width: 3.5em; text-align: center; font-size: 1.1rem; }
   .climate-fine { display: grid; gap: 4px; }
+  .climate-wake { display: grid; gap: 8px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--divider-color, #e3e7ee); justify-items: start; }
+  .climate-wake .row { width: 100%; }
+  .climate-wake p { margin: 0; }
   .climate-fine-title { font-size: 0.9rem; }
   .climate-sign { min-width: 44px; padding-left: 0; padding-right: 0; font-size: 1.3rem; font-weight: 700; line-height: 1; }
   .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 0.95rem; }
@@ -1336,6 +1339,20 @@ class RytonClientView extends HTMLElement {
       </div>`
   }
 
+  /** The warmer morning: one switch for the whole house. */
+  _climateWakeUp(c) {
+    const on = Boolean((c.client || {}).wake_up)
+    const by = c.unit === '°C' ? '1°' : '2°'
+    return `<div class="climate-wake">
+        <div class="row between">
+          <strong>Warmer mornings</strong>
+          <span class="${on ? 'state on' : 'muted'}">${on ? 'On' : 'Off'}</span>
+        </div>
+        <p class="muted">People are colder when they wake up. With this on, bedrooms and living areas are kept ${by} warmer until 45 minutes after Morning: more heat in winter, less air conditioning in summer. It will stay as it is until you change it here: it has no end date.</p>
+        <button class="btn" data-do="climate-wake" data-to="${on ? 'off' : 'on'}" ${this._busy ? 'disabled' : ''}>Turn warmer mornings ${on ? 'off' : 'on'}</button>
+      </div>`
+  }
+
   /** One climate device: where it stands, and Suspend or Resume. */
   _climateDevice(c, d) {
     const off = this._busy ? 'disabled' : ''
@@ -1355,6 +1372,7 @@ class RytonClientView extends HTMLElement {
       else if (has(d.heat) && has(d.cool) && !['fan', 'humidifier', 'dehumidifier'].includes(d.kind)) parts.push(`Heats to ${esc(degrees(d.heat))}, cools to ${esc(degrees(d.cool))}.`)
       if (d.text) parts.push(`Now: ${esc(d.text)}.`)
       if (d.night && d.state !== 'away') parts.push('At night.')
+      if (d.waking && d.state !== 'away') parts.push('Warmer for the morning.')
       if (d.own_sensor) parts.push("Running on its own sensor: the room's is not answering.")
       words = parts.join(' ') || 'Waiting for its first reading.'
     }
@@ -1420,6 +1438,7 @@ class RytonClientView extends HTMLElement {
         <h2>The house</h2>
         ${outdoor}
         ${this._climateSet(c, '')}
+        ${this._climateWakeUp(c)}
         <p class="muted">The house's choices move every room that has none of its own. Each one will stay until you change it back here: it has no end date.</p>
         <p class="muted">The temperatures are worked out from the weather and the time of day. A room given a preset of its own is moved only by its own fine tuning. A change at the thermostat is left alone for a while, and Suspend leaves a device alone for as long as you choose.</p>
       </section>`],
@@ -2696,6 +2715,12 @@ class RytonClientView extends HTMLElement {
         this._loadLater()
         return this._do(() => this._service('set_climate', data))
       }
+      case 'climate-wake':
+        this._loadLater()
+        return this._do(
+          () => this._service('set_climate', { wake_up: target.dataset.to === 'on' }),
+          target.dataset.to === 'on' ? 'Warmer mornings are on.' : 'Warmer mornings are off.',
+        )
       case 'auto-close':
         return this._do(() => this._service('set_auto_close', { auto_close: target.dataset.to }))
       case 'until': {

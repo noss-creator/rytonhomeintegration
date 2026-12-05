@@ -226,6 +226,12 @@ TYPES: Mapping[str, tuple[str, float, float]] = {
     CENTRAL: ("Central zone", 0.0, 0.0),
 }
 
+# The warmer morning, which the client turns on: for so long after Morning both
+# targets are so much higher, in the rooms people wake up into.
+WAKE_UP = 2.0
+WAKE_UP_MINUTES = 45.0
+WAKE_UP_TYPES = (BEDROOM, LIVING)
+
 HEAD_START = 30.0  # minutes
 LONGEST_HEAD_START = 90.0
 HEAD_START_HEAT_FROM = 45.0
@@ -407,13 +413,17 @@ def targets(
     heat_night: bool = False,
     cool_night: bool = False,
     client: Client = Client(),
+    heat_waking: bool = False,
+    cool_waking: bool = False,
 ) -> Targets:
     """A device's heating and cooling targets for a room in use.
 
     ``average`` is the season's running average. ``heat_night`` and
     ``cool_night`` say whether each target is at night: they differ during
     the morning head start. With ``weather.outdoor`` unknown the weather
-    step leaves out what it cannot tell.
+    step leaves out what it cannot tell. ``heat_waking`` and ``cool_waking``
+    say whether each target is in the warmer morning: a bedroom's and a
+    living area's are then 2°F higher.
     """
     heat_preset, cool_preset = presets_of(house, device, client)
     heat = base_heat(average, heat_preset)
@@ -434,6 +444,11 @@ def targets(
         heat += night_heat
     if cool_night:
         cool += night_cool
+    if device.type in WAKE_UP_TYPES:
+        if heat_waking:
+            heat += WAKE_UP
+        if cool_waking:
+            cool += WAKE_UP
 
     moved = client_move(device, client, house.client_limit)
     return keep_apart(heat + moved, cool + moved, house.gap, average)

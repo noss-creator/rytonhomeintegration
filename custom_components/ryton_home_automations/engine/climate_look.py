@@ -22,6 +22,8 @@ from .climate_calc import (
     HEAT,
     IDLE,
     PRESETS,
+    WAKE_UP_MINUTES,
+    WAKE_UP_TYPES,
     Allowed,
     Client,
     Command,
@@ -134,12 +136,34 @@ def at_night(
     return is_night(now, went_night, went_day)
 
 
-def next_moment(
+def waking(
     now: datetime, nights: Collection[datetime], mornings: Collection[datetime], lead: float = 0.0
+) -> bool:
+    """Whether a target is in the warmer morning now.
+
+    From when it goes to day, the head start before Morning, until 45
+    minutes after that Morning. Not once it has gone to night again.
+    """
+    ahead = timedelta(minutes=lead)
+    morning = max((moment for moment in mornings if moment - ahead <= now), default=None)
+    if morning is None or now >= morning + timedelta(minutes=WAKE_UP_MINUTES):
+        return False
+    return not any(morning - ahead < moment <= now for moment in nights)
+
+
+def next_moment(
+    now: datetime, nights: Collection[datetime], mornings: Collection[datetime], lead: float = 0.0,
+    *, wake_up: bool = False,
 ) -> datetime | None:
-    """The next moment a target changes between night and day."""
+    """The next moment a target changes between night and day.
+
+    With ``wake_up``, also the next moment a warmer morning ends.
+    """
     ahead = timedelta(minutes=lead)
     coming = [m for m in nights if m > now] + [m - ahead for m in mornings if m - ahead > now]
+    if wake_up:
+        after = timedelta(minutes=WAKE_UP_MINUTES)
+        coming += [m + after for m in mornings if m + after > now]
     return min(coming, default=None)
 
 
@@ -266,6 +290,8 @@ class ClientKept:
     house_heat: str | None = None
     house_cool: str | None = None
     rooms: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    # The warmer morning, for the whole house.
+    wake_up: bool = False
 
     def of(self, room: str | None) -> Client:
         own = self.rooms.get(room, {}) if room else {}
@@ -472,6 +498,7 @@ def as_stored(kept: Kept) -> dict[str, Any]:
         "paused": {entity_id: _text(until) for entity_id, until in kept.paused.items()},
         "suspended": {entity_id: _text(until) for entity_id, until in kept.suspended.items()},
         "client": {
+            "wake_up": kept.client.wake_up,
             "house_button": kept.client.house_button,
             "house_heat": kept.client.house_heat,
             "house_cool": kept.client.house_cool,
@@ -551,7 +578,7 @@ def from_stored(stored: Any) -> Kept:
             for entity_id, text in _table(stored.get("suspended")).items()
             if isinstance(entity_id, str) and (text is None or _moment(text) is not None)
         },
-        client=replace(of_house, rooms=rooms),
+        client=replace(of_house, rooms=rooms, wake_up=client.get("wake_up") is True),
         away=names(stored.get("away")),
         night=names(stored.get("night")),
         log=_log_in(stored.get("log")),
@@ -677,6 +704,7 @@ def look(
     indoors: dict[str, float | None] = {}
     dews: dict[str, float | None] = {}
     at_nights: dict[str, tuple[bool, bool]] = {}
+    wakings: dict[str, bool] = {}
     devices = {}
     for entity_id, unit in setup.units.items():
         read = seen.get(entity_id, Seen())
@@ -700,6 +728,17 @@ def look(
             now, unit_nights, unit_mornings, head_start(outdoor, heating=False, least=unit.head_start)
         )
         at_nights[entity_id] = (heat_night, cool_night)
+        heat_waking = cool_waking = False
+        if kept.client.wake_up and device.type in WAKE_UP_TYPES:
+            heat_waking = waking(
+                now, unit_nights, unit_mornings,
+                head_start(outdoor, heating=True, least=unit.head_start),
+            )
+            cool_waking = waking(
+                now, unit_nights, unit_mornings,
+                head_start(outdoor, heating=False, least=unit.head_start),
+            )
+        wakings[entity_id] = heat_waking
         if average is not None:
             aims[entity_id] = targets(
                 house, device, average,
@@ -708,6 +747,7 @@ def look(
                 heat_night=heat_night, cool_night=cool_night,
                 # A device tied to no room has buttons and presets of its own.
                 client=kept.client.of(unit.room or entity_id),
+                heat_waking=heat_waking, cool_waking=cool_waking,
             )
 
     # Each shared-mode system: its rooms in use vote.
@@ -754,6 +794,8 @@ def look(
             "room": unit.room,
             "state": IN_USE,
             "night": heat_night,
+            # In the warmer morning the client turned on.
+            "waking": wakings.get(entity_id, False),
             "heat": None if aim is None or is_away else round(_out(setup, aim.heat), 1),
             "cool": None if aim is None or is_away else round(_out(setup, aim.cool), 1),
             # Running on the device's own sensor because the room's is offline.

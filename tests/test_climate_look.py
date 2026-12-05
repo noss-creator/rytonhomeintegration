@@ -806,3 +806,51 @@ def test_the_house_keeps_only_the_latest_changes() -> None:
         kept = logged(kept, NOW + timedelta(minutes=minute), None, "button", minute % 3)
     assert len(kept.log) == 200
     assert kept.log[-1]["at"] == (NOW + timedelta(minutes=249)).isoformat(timespec="seconds")
+
+
+# --- The warmer morning ---------------------------------------------------------------
+
+
+def test_the_warmer_morning_lifts_bedrooms_and_living_areas_until_45_minutes_after_morning() -> None:
+    setup = setup_of(devices={
+        "climate.hall": {"room": "hall", "type": "bedroom"},
+        "climate.den": {"room": "den", "type": "living"},
+        "climate.study": {"room": "study"},
+    })
+    lists = [build(make_schedule(), MONDAY), build(make_schedule(), TUESDAY)]
+    moments = {e: unit_moments(lists, unit, TZ, setup) for e, unit in setup.units.items()}
+    nights = {e: found[0] for e, found in moments.items()}
+    mornings = {e: found[1] for e, found in moments.items()}
+    seen = {e: Seen(own=60) for e in setup.units}
+    on = replace(COLD, client=replace(COLD.client, wake_up=True))
+
+    def at_time(clock: str, kept):
+        return look(setup, kept, at(TUESDAY, clock), TUESDAY, sensor=45, seen=seen, nights=nights, mornings=mornings)
+
+    # Still at night: nothing is lifted.
+    night = at_time("05:00", on)
+    assert orders_of(night)["climate.hall"].target == 66
+    assert not night.shown["climate.hall"]["waking"]
+    # From the head start, half an hour before Morning, 2 degrees over day.
+    early = at_time("06:30", on)
+    assert orders_of(early)["climate.hall"].target == 70
+    assert orders_of(early)["climate.den"].target == 70
+    assert orders_of(early)["climate.study"].target == 68  # "other": no change
+    assert early.shown["climate.hall"]["waking"] and not early.shown["climate.study"]["waking"]
+    assert orders_of(at_time("07:44", on))["climate.hall"].target == 70
+    # 45 minutes after Morning it is over.
+    over = at_time("07:45", on)
+    assert orders_of(over)["climate.hall"].target == 68
+    assert not over.shown["climate.hall"]["waking"]
+    # Switched off, the morning is as it always was.
+    assert orders_of(at_time("06:30", COLD))["climate.hall"].target == 68
+
+
+def test_the_warmer_morning_is_kept_and_its_end_is_a_moment_to_look_at() -> None:
+    kept = replace(Kept(), client=ClientKept(wake_up=True))
+    assert from_stored(as_stored(kept)).client.wake_up is True
+    assert from_stored(as_stored(Kept())).client.wake_up is False
+    nights, mornings = (at(MONDAY, "23:00"),), (at(TUESDAY, "07:00"),)
+    after = at(TUESDAY, "07:10")
+    assert next_moment(after, nights, mornings, 30) is None
+    assert next_moment(after, nights, mornings, 30, wake_up=True) == at(TUESDAY, "07:45")

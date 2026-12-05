@@ -104,6 +104,8 @@ SET_CLIMATE_SCHEMA = vol.Schema(
         # A preset's name, or "" to go back to what the form has.
         vol.Optional("heat_preset"): cv.string,
         vol.Optional("cool_preset"): cv.string,
+        # The warmer morning, for the whole house.
+        vol.Optional("wake_up"): cv.boolean,
     }
 )
 DAYS_IN_DATES_SCHEMA = vol.Schema(
@@ -390,6 +392,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             given["heat"] = call.data["heat_preset"] or None
         if "cool_preset" in call.data:
             given["cool"] = call.data["cool_preset"] or None
+        if "wake_up" in call.data:
+            given["wake_up"] = call.data["wake_up"]
         if not given:
             raise ServiceValidationError("Nothing was given to set")
         try:
