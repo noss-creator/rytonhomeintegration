@@ -834,4 +834,14 @@ class ClimateRunner:
             self.scheduler._note_history(  # noqa: SLF001
                 f"Climate: {who}, the {which} preset {words}", 1, []
             )
-        await self._async_changed()
+        # The choice is kept at once, so the client's view has its answer.
+        # Setting the devices, one at a time, goes on after it.
+        await self._async_save()
+        await self.scheduler._async_save()  # noqa: SLF001
+        self.scheduler._lists_changed()  # noqa: SLF001
+        self.hass.async_create_task(self._async_look_after())
+
+    async def _async_look_after(self) -> None:
+        """Look at climate now, after a choice of the client's was kept."""
+        await self.async_look()
+        self.scheduler._lists_changed()  # noqa: SLF001

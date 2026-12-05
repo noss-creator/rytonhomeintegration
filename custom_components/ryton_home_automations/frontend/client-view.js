@@ -288,6 +288,21 @@ class RytonClientView extends HTMLElement {
 
   disconnectedCallback() {
     clearInterval(this._timer)
+    for (const timer of this._later || []) clearTimeout(timer)
+  }
+
+  /**
+   * Read the house again a few times in the coming minute and a half. After a
+   * climate choice the house answers at once and sets the devices one at a
+   * time after it, so each device's line catches up.
+   */
+  _loadLater() {
+    for (const timer of this._later || []) clearTimeout(timer)
+    this._later = [5000, 20000, 45000, 90000].map((wait) =>
+      setTimeout(() => {
+        if (!this._busy && !this._editing()) this._load()
+      }, wait),
+    )
   }
 
   /** Whether the client is in the middle of filling something in. */
@@ -2678,6 +2693,7 @@ class RytonClientView extends HTMLElement {
         const data = { button: Number(target.dataset.to) }
         if (target.dataset.room) data.room = target.dataset.room
         else if (target.dataset.device) data.device = target.dataset.device
+        this._loadLater()
         return this._do(() => this._service('set_climate', data))
       }
       case 'auto-close':
@@ -2807,6 +2823,7 @@ class RytonClientView extends HTMLElement {
       const data = { [`${el.dataset.climatePreset}_preset`]: el.value }
       if (el.dataset.room) data.room = el.dataset.room
       else if (el.dataset.device) data.device = el.dataset.device
+      this._loadLater()
       return this._do(() => this._service('set_climate', data), el.value ? 'Saved. It will stay until you change it back.' : 'Saved.')
     }
     if (el.dataset.awayClimate) {

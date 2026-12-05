@@ -454,3 +454,13 @@ async def test_with_no_climate_nothing_can_be_suspended(house):
     await _start(house, make_schedule())
     with pytest.raises(ServiceValidationError):
         await _call(house, "suspend_climate", entity_id=THERMOSTAT)
+
+
+async def test_the_clients_choice_is_answered_before_the_devices_are_set(house):
+    await _start(house, with_climate())
+    before = _thermostat(house)
+    await _call(house, "set_climate", heat_preset="extra_warm")
+    # The choice is kept and shown at once; the devices are set after it.
+    assert (await _shown(house))["client"]["house_heat"] == "extra_warm"
+    await house.hass.async_block_till_done()
+    assert _thermostat(house)[1] > before[1]
