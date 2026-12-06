@@ -580,7 +580,9 @@ def build_day_list(
         """The automation as it runs in the mode at its own time, or None."""
         now = mode(automation.time)
         if now is None or now.run != ROOMS:
-            return automation if now == of else None
+            # By what runs, not by the rooms that keep climate with it.
+            same = (now.run if now is not None else None) == (of.run if of is not None else None)
+            return automation if same else None
         if of is not None:
             return None  # only the regular schedule runs in the rooms that stay on
         rooms = {room: body for room, body in automation.rooms.items() if room in now.rooms}

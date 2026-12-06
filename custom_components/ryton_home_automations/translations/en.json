@@ -183,7 +183,7 @@
         },
         "climate_rooms": {
           "name": "Rooms that run climate",
-          "description": "With a preset: the rooms that run climate as usual. The rest have the away setting."
+          "description": "No longer read. With a preset, climate runs in the rooms chosen for it in the setup form, or in every room the preset sets."
         }
       }
     },

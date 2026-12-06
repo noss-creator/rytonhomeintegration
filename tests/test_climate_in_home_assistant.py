@@ -427,13 +427,16 @@ async def test_what_the_client_cannot_set(house):
         await _call(house, "set_climate", button=4)
 
 
-async def test_with_a_preset_the_rooms_ticked_run_climate(house):
+async def test_with_a_preset_the_rooms_chosen_in_the_form_run_climate(house):
     schedule = with_climate()
-    schedule["presets"] = [{"id": "summer", "name": "Summer", "days": {}}]
+    schedule["presets"] = [
+        {"id": "summer", "name": "Summer", "days": {}, "climate_rooms": ["hall"]}
+    ]
     await _start(house, schedule)
     until = (START + timedelta(days=2)).isoformat()
-    answer = await _call(house, "start_away", run="summer", until=until, climate_rooms=["hall"])
-    assert answer["change"]["climate_rooms"] == ["hall"]
+    # Ticks of the client's are no longer read or kept: the preset decides.
+    answer = await _call(house, "start_away", run="summer", until=until, climate_rooms=["den"])
+    assert "climate_rooms" not in answer["change"]
     await _after(house, 16)
     # The hall's thermostat runs as usual. The den's heater has the away setting: off.
     assert _thermostat(house)[0] == "heat"

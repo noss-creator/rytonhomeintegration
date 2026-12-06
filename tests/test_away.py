@@ -16,6 +16,7 @@ from engine.away import (
     away_changes,
     meals_on,
     mode_at,
+    preset_climate_rooms,
     motzei_end,
     schedule_date,
     schedule_presets,
@@ -32,6 +33,10 @@ MONDAY = TUESDAY - timedelta(days=1)
 HOUSE = {"hall": ["light.hall"], "den": ["switch.den", "light.den"], "porch": []}
 HALL_OFF = {"entities": {"light.hall": {"state": "off"}}}
 DEN_OFF = {"entities": {"switch.den": {"state": "off"}, "light.den": {"state": "off"}}}
+
+
+# The preset "summer" sets the hall, so climate keeps running there.
+SUMMER = Mode("summer", climate_rooms=frozenset({"hall"}))
 
 
 def with_summer(*away_dates):
@@ -102,8 +107,8 @@ def test_with_no_away_dates_the_regular_schedule_runs():
 def test_yearly_dates_run_from_rollover_to_rollover():
     schedule = with_summer(("06-15", "06-15", "summer"))
     assert mode_at(schedule, [], at(TUESDAY, "03:59"), TZ) is None
-    assert mode_at(schedule, [], at(TUESDAY, "04:00"), TZ) == Mode("summer")
-    assert mode_at(schedule, [], at(TUESDAY, "03:59", 1), TZ) == Mode("summer")
+    assert mode_at(schedule, [], at(TUESDAY, "04:00"), TZ) == SUMMER
+    assert mode_at(schedule, [], at(TUESDAY, "03:59", 1), TZ) == SUMMER
     assert mode_at(schedule, [], at(TUESDAY, "04:00", 1), TZ) is None
 
 
@@ -118,40 +123,50 @@ def test_the_clients_choice_wins_over_the_yearly_dates():
         schedule, [away("summer", at(TUESDAY, "08:00"), at(TUESDAY, "10:00"))]
     )
     assert mode_at(schedule, client, at(TUESDAY, "07:59"), TZ) == Mode("off")
-    assert mode_at(schedule, client, at(TUESDAY, "08:00"), TZ) == Mode("summer")
+    assert mode_at(schedule, client, at(TUESDAY, "08:00"), TZ) == SUMMER
     assert mode_at(schedule, client, at(TUESDAY, "10:00"), TZ) == Mode("off")
 
 
-def test_with_a_preset_the_client_ticks_the_rooms_that_run_climate():
+def test_a_preset_runs_climate_in_every_room_it_sets():
     schedule = with_summer(("06-01", "06-30", "summer"))
-    change = away("summer", at(TUESDAY, "08:00"), at(TUESDAY, "10:00"), climate_rooms=["hall"])
-    client = away_changes(schedule, [change])
-    assert mode_at(schedule, client, at(TUESDAY, "09:00"), TZ) == Mode(
-        "summer", climate_rooms=frozenset({"hall"})
+    # Nothing chosen in the form: the hall, which the preset's Morning sets.
+    kept = Mode("summer", climate_rooms=frozenset({"hall"}))
+    assert mode_at(schedule, [], at(TUESDAY, "11:00"), TZ) == kept
+    plain = away_changes(schedule, [away("summer", at(TUESDAY, "08:00"), at(TUESDAY, "10:00"))])
+    assert mode_at(schedule, plain, at(TUESDAY, "09:00"), TZ) == kept
+    # Ticks of the client's, as a change made before could hold, are not read.
+    old = away_changes(
+        schedule, [away("summer", at(TUESDAY, "08:00"), at(TUESDAY, "10:00"), climate_rooms=["study"])]
     )
-    # The yearly dates go by the rooms ticked for the preset in the form: here none.
-    assert mode_at(schedule, client, at(TUESDAY, "11:00"), TZ) == Mode("summer")
-    # Ticks that are not understood: the change is not used.
-    broken = away("summer", at(TUESDAY, "08:00"), at(TUESDAY, "10:00"), climate_rooms="hall")
-    assert away_changes(schedule, [broken]) == []
+    assert mode_at(schedule, old, at(TUESDAY, "09:00"), TZ) == kept
+    # A room only gone through, an automation switched off and a day switched off do not count.
+    morning = schedule["presets"][0]["days"]["weekday"]["automations"][0]
+    morning["rooms"]["study"] = {"entities": {}}
+    assert preset_climate_rooms(schedule, "summer") == {"hall"}
+    morning["enabled"] = False
+    assert preset_climate_rooms(schedule, "summer") == frozenset()
+    morning["enabled"] = True
+    schedule["presets"][0]["days"]["weekday"]["enabled"] = False
+    assert preset_climate_rooms(schedule, "summer") == frozenset()
+    # A running-alongside automation of the preset counts.
+    schedule["presets"][0]["alongside"] = [
+        {"id": "omer", "rooms": {"den": {"scene": "scene.den_on"}}}
+    ]
+    assert preset_climate_rooms(schedule, "summer") == {"den"}
 
 
-def test_a_preset_has_rooms_ticked_for_climate_in_the_form():
+def test_a_preset_has_rooms_chosen_for_climate_in_the_form():
     schedule = with_summer(("06-01", "06-30", "summer"))
     schedule["presets"][0]["climate_rooms"] = ["study"]
     form = Mode("summer", climate_rooms=frozenset({"study"}))
-    # The yearly dates run climate in the rooms ticked in the form.
+    # The yearly dates run climate in the rooms chosen in the form.
     assert mode_at(schedule, [], at(TUESDAY, "11:00"), TZ) == form
-    # So does the client turning the preset on with no ticks of their own.
+    # So does the client turning the preset on.
     plain = away_changes(schedule, [away("summer", at(TUESDAY, "08:00"), at(TUESDAY, "10:00"))])
     assert mode_at(schedule, plain, at(TUESDAY, "09:00"), TZ) == form
-    # The client's own ticks win, and so does ticking none.
-    for ticked in (["hall"], []):
-        change = away("summer", at(TUESDAY, "08:00"), at(TUESDAY, "10:00"), climate_rooms=ticked)
-        own = away_changes(schedule, [change])
-        assert mode_at(schedule, own, at(TUESDAY, "09:00"), TZ) == Mode(
-            "summer", climate_rooms=frozenset(ticked)
-        )
+    # Choosing none in the form is a choice: no room runs climate.
+    schedule["presets"][0]["climate_rooms"] = []
+    assert mode_at(schedule, [], at(TUESDAY, "11:00"), TZ) == Mode("summer")
     # Ticks that are not understood: the schedule is refused.
     schedule["presets"][0]["climate_rooms"] = "study"
     with pytest.raises(ScheduleError):
@@ -183,7 +198,7 @@ def test_the_moments_away_mode_changes_are_found():
     )
     assert switch_moments(schedule, client, TUESDAY, TZ) == [
         (at(TUESDAY, "04:00"), Mode("off")),
-        (at(TUESDAY, "08:00"), Mode("summer")),
+        (at(TUESDAY, "08:00"), SUMMER),
         (at(TUESDAY, "10:00"), Mode("off")),
     ]
     # The next day stays off, so nothing changes at its start.
@@ -505,3 +520,13 @@ def test_a_presets_automation_is_told_from_the_regular_one_of_the_same_name():
     got = build(with_summer(), TUESDAY, changes=[change])
     mornings = [(a.time, a.key) for a in got.automations if a.id == "morning"]
     assert mornings == [(at(TUESDAY, "07:00"), "morning"), (at(TUESDAY, "09:00"), "summer:morning")]
+
+
+def test_a_presets_automations_run_whichever_rooms_keep_climate():
+    # The rooms that keep climate do not decide what the preset runs.
+    for chosen in (None, [], ["study"]):
+        schedule = with_summer(("06-10", "06-20", "summer"))
+        if chosen is not None:
+            schedule["presets"][0]["climate_rooms"] = chosen
+        got = build(schedule, TUESDAY)
+        assert [(a.id, a.time) for a in got.automations] == [("morning", at(TUESDAY, "09:00"))]

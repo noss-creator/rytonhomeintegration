@@ -59,8 +59,8 @@ class Mode:
     run: str
     # With ``rooms``: the rooms that keep running.
     rooms: frozenset[str] = frozenset()
-    # With a preset: the rooms that run climate. Those ticked in the form
-    # for that preset, or the client's own ticks when the client turned it on.
+    # With a preset: the rooms that run climate. Those chosen in the form
+    # for that preset, or with none chosen every room the preset sets.
     climate_rooms: frozenset[str] = frozenset()
 
 
@@ -93,13 +93,41 @@ def schedule_presets(schedule: Mapping[str, Any] | None) -> dict[str, Mapping[st
     return presets
 
 
+def _rooms_set(automations: Any) -> set[str]:
+    """The rooms a list of automations sets something in. One switched off does not count."""
+    found: set[str] = set()
+    for automation in automations if isinstance(automations, list) else ():
+        if not isinstance(automation, Mapping) or automation.get("enabled") is False:
+            continue
+        rooms = automation.get("rooms")
+        for room, setting in (rooms.items() if isinstance(rooms, Mapping) else ()):
+            # A room only gone through in the form, with nothing set, does not count.
+            if isinstance(room, str) and isinstance(setting, Mapping) and (
+                setting.get("scene") or setting.get("entities")
+            ):
+                found.add(room)
+    return found
+
+
 def preset_climate_rooms(schedule: Mapping[str, Any], preset_id: str) -> frozenset[str]:
-    """The rooms ticked in the form to run climate while a preset runs."""
+    """The rooms that run climate while a preset runs.
+
+    Those chosen in the form for the preset (``climate_rooms``, which may
+    be none). With no choice made there, every room the preset sets
+    something in: in any automation of any of its days that is switched
+    on, and in its running-alongside automations.
+    """
     for preset in schedule.get("presets") or ():
         if isinstance(preset, Mapping) and preset.get("id") == preset_id:
             ticked = preset.get("climate_rooms")
             if isinstance(ticked, list):
                 return frozenset(room for room in ticked if isinstance(room, str))
+            found = _rooms_set(preset.get("alongside"))
+            days = preset.get("days")
+            for day in (days.values() if isinstance(days, Mapping) else ()):
+                if isinstance(day, Mapping) and day.get("enabled") is not False:
+                    found |= _rooms_set(day.get("automations"))
+            return frozenset(found)
     return frozenset()
 
 
@@ -195,9 +223,8 @@ def mode_at(
                 return Mode(ROOMS, frozenset(change["rooms"]))
             if change["run"] == OFF:
                 return Mode(OFF)
-            # The client's own ticks win; with none given, the preset's from the form.
-            if "climate_rooms" in change:
-                return Mode(change["run"], climate_rooms=frozenset(change["climate_rooms"]))
+            # The preset decides its climate rooms. Ticks of the client's, as a
+            # change made before integration 0.41.0 may hold, are not read.
             return Mode(
                 change["run"], climate_rooms=preset_climate_rooms(schedule, change["run"])
             )

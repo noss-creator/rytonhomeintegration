@@ -345,9 +345,8 @@ class Scheduler:
         the coming Shabbos or Yom Tov, or ``{"kind": "date", "date": ...}``,
         for the end of that date. ``start`` is a later date to start on,
         at that date's rollover; with none, or today, it starts now.
-        ``climate_rooms`` is, with a preset, the rooms that run climate; the
-        rest have the away setting. With None, they are the preset's own
-        from the form.
+        ``climate_rooms`` is no longer read: with a preset, the rooms that
+        run climate are the preset's own (integration 0.41.0 or later).
         """
         if self.schedule is None:
             raise HomeAssistantError("There is no schedule yet")
@@ -399,8 +398,6 @@ class Scheduler:
         }
         if run == ROOMS:
             change["rooms"] = sorted(set(rooms))
-        elif run != OFF and climate_rooms is not None:
-            change["climate_rooms"] = sorted(set(climate_rooms))
         return await self.async_add_change(change)
 
     def _end_client_away(self, now: datetime) -> int:

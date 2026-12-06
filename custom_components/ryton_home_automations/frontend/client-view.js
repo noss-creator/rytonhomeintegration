@@ -1585,15 +1585,6 @@ class RytonClientView extends HTMLElement {
     return floors
   }
 
-  /** With a preset: the rooms ticked to run climate. The client's ticks, or the preset's own. */
-  _awayClimate() {
-    const a = this._away
-    if (a.climateRooms) return a.climateRooms
-    const preset = (this._data.presets || []).find((p) => p.id === a.run)
-    const has = new Set(((this._data.climate || {}).devices || []).map((d) => d.room))
-    return ((preset && preset.climate_rooms) || []).filter((room) => has.has(room))
-  }
-
   _awayPopup() {
     const data = this._data
     const a = this._away
@@ -1621,16 +1612,20 @@ class RytonClientView extends HTMLElement {
                )
                .join('')}</div>`
         : ''
-    const climateRooms = []
+    // With a preset, climate keeps running in the rooms the preset has for it:
+    // those chosen in the form, or every room the preset sets. The client does not choose.
+    const awayPreset = a.run !== 'off' && a.run !== 'rooms' ? (data.presets || []).find((p) => p.id === a.run) : null
+    const climateKept = []
     for (const d of (data.climate || {}).devices || []) {
-      if (d.room && !climateRooms.some((r) => r.id === d.room)) climateRooms.push({ id: d.room, name: d.room_name || d.room })
+      if (d.room && awayPreset && (awayPreset.climate_rooms || []).includes(d.room) && !climateKept.includes(d.room_name || d.room)) climateKept.push(d.room_name || d.room)
     }
-    // Until the client ticks or unticks one, the ticks are the preset's own from the form.
-    const climateTicked = this._awayClimate()
     const climateChecks =
-      a.run !== 'off' && a.run !== 'rooms' && climateRooms.length
-        ? `<div class="field"><span class="muted">Tick the rooms where climate will keep running as usual. In the others heating and cooling will go to the away setting.</span>
-             <div class="drop-list">${climateRooms.map((r) => `<label><input type="checkbox" data-away-climate="${esc(r.id)}" ${climateTicked.includes(r.id) ? 'checked' : ''}> ${esc(r.name)}</label>`).join('')}</div></div>`
+      awayPreset && data.climate
+        ? `<p class="muted">${
+            climateKept.length
+              ? `Climate will keep running as usual in ${esc(climateKept.join(', '))}. In the other rooms heating and cooling will go to the away setting.`
+              : 'Heating and cooling will go to the away setting in every room.'
+          }</p>`
         : ''
     const until =
       a.end === 'motzei'
@@ -2648,7 +2643,6 @@ class RytonClientView extends HTMLElement {
         const data = { run: a.run, until: a.end === 'motzei' ? 'motzei' : a.date }
         if (a.end === 'date' && a.from && a.from > this._data.today) data.from = a.from
         if (a.run === 'rooms') data.rooms = a.rooms || []
-        else if (a.run !== 'off' && this._data.climate) data.climate_rooms = this._awayClimate()
         const lines = []
         const now = this._data.away
         const planned = this._data.away_planned
@@ -2840,8 +2834,6 @@ class RytonClientView extends HTMLElement {
     }
     if (el.dataset.away) {
       this._away[el.dataset.away] = el.value
-      // Another preset starts with its own ticks for climate.
-      if (el.dataset.away === 'run') delete this._away.climateRooms
       return this._render()
     }
     if (el.dataset.climatePreset) {
@@ -2850,13 +2842,6 @@ class RytonClientView extends HTMLElement {
       else if (el.dataset.device) data.device = el.dataset.device
       this._loadLater()
       return this._do(() => this._service('set_climate', data), el.value ? 'Saved. It will stay until you change it back.' : 'Saved.')
-    }
-    if (el.dataset.awayClimate) {
-      const ticked = new Set(this._awayClimate())
-      if (el.checked) ticked.add(el.dataset.awayClimate)
-      else ticked.delete(el.dataset.awayClimate)
-      this._away.climateRooms = [...ticked]
-      return this._render()
     }
     if (el.dataset.clock) {
       try {

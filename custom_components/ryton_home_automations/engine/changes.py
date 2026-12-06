@@ -156,7 +156,8 @@ def check_change(change: Any) -> None:
                 or not all(isinstance(room, str) and room for room in rooms)
             ):
                 raise ChangeError("Away mode by rooms needs its list of rooms")
-        # With a preset: the rooms the client ticked to run climate.
+        # With a preset: the rooms the client ticked to run climate, in a change
+        # made before 0.41.0. It is no longer read.
         ticked = change.get("climate_rooms", ())
         if (
             not isinstance(ticked, Sequence)
