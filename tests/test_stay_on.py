@@ -131,3 +131,16 @@ def test_a_list_with_nothing_to_keep_on_is_as_it_was():
     plain = house(None, {LAMP: ON}, {LAMP: OFF}, {LAMP: OFF})
     with_setting = house(15, {LAMP: ON}, {LAMP: OFF}, {LAMP: OFF})
     assert build(with_setting, TUESDAY).automations == build(plain, TUESDAY).automations
+
+
+def test_a_light_dimmed_only_if_on_in_between_is_passed_over():
+    clocks = ("18:00", "18:05", "18:10")
+    dim = {"when_on": "lower", "brightness_pct": 60}
+    schedule = house(15, {LAMP: OFF}, {LAMP: dim}, {LAMP: ON}, clocks=clocks)
+    assert hall(schedule, "morning") == {}
+    assert hall(schedule, "sunset") == {LAMP: dim}
+
+
+def test_a_light_dimmed_only_if_on_does_not_keep_one_on():
+    dim = {"when_on": "lower", "brightness_pct": 60}
+    assert hall(house(15, {}, {LAMP: OFF}, {LAMP: dim})) == {LAMP: OFF}

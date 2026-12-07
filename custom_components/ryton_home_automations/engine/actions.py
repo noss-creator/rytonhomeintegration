@@ -66,6 +66,52 @@ class Expected:
 
 
 @dataclass(frozen=True)
+class WhenOn:
+    """A light that is on, and brighter (``lower``) or dimmer (``raise``) than a level.
+
+    It is looked at when the automation runs. A light that is off, or
+    already at or past the level, or that has no brightness, is left alone.
+    """
+
+    direction: str
+    brightness: int  # out of 255
+
+    def holds(self, state: str | None, attributes: Mapping[str, Any]) -> bool:
+        if state != "on":
+            return False
+        reported = attributes.get("brightness")
+        if not isinstance(reported, (int, float)) or isinstance(reported, bool):
+            return False
+        if self.direction == "lower":
+            return reported > self.brightness + _BRIGHTNESS_TOLERANCE
+        return reported < self.brightness - _BRIGHTNESS_TOLERANCE
+
+
+def when_on_of(entity_id: str, action: Any) -> tuple[str, float] | None:
+    """Return ("lower" or "raise", percent) for a light changed only if it is on.
+
+    None where the action is another kind. Raise where it is not understood.
+    """
+    if not isinstance(action, Mapping) or "when_on" not in action:
+        return None
+    if entity_id.split(".", 1)[0] != "light":
+        raise ScheduleError(f"{entity_id}: only a light can be dimmed if it is on")
+    if set(action) - {"fade_seconds"} != {"when_on", "brightness_pct"}:
+        raise ScheduleError(
+            f"{entity_id}: a light changed only if it is on has a brightness and nothing else"
+        )
+    direction = action["when_on"]
+    if direction not in ("lower", "raise"):
+        raise ScheduleError(f"{entity_id}: a light that is on is lowered or raised")
+    pct = action["brightness_pct"]
+    if isinstance(pct, bool) or not isinstance(pct, (int, float)):
+        raise ScheduleError(f"{entity_id}: the brightness is not a number")
+    if not 1 <= pct <= 100:
+        raise ScheduleError(f"{entity_id}: the brightness is not 1 to 100")
+    return direction, pct
+
+
+@dataclass(frozen=True)
 class Call:
     """One service call. ``expected`` is None where the result cannot be checked."""
 
@@ -75,6 +121,9 @@ class Call:
     service: str
     data: Mapping[str, Any] = field(default_factory=dict)
     expected: Expected | None = None
+    # Where set, the call is made only while this holds, and has taken
+    # effect once it no longer does.
+    only_if: WhenOn | None = None
 
 
 @dataclass(frozen=True)
@@ -252,6 +301,10 @@ def _entity_calls(
     own = {key: value for key, value in action.items() if key != "set"}
     if "cycle" in own or "blink" in own:
         raise ScheduleError(f"{entity_id}: a cycle or a blink has no other settings")
+    if "when_on" in own:
+        raise ScheduleError(
+            f"{entity_id}: a light changed only if it is on has no other settings"
+        )
     calls = [_entity_call(room, entity_id, own, automation_fade)] if set(own) - {"fade_seconds"} else []
     for command in check_commands(entity_id, action["set"]):
         if catching_up and command.get("once") is True:
@@ -301,6 +354,18 @@ def _entity_call(
         return Call(room, entity_id, domain, "turn_on", {}, Expected(("on",)))
     keys = set(action) - {"fade_seconds"}
     fade = action.get("fade_seconds", automation_fade)
+
+    when_on = when_on_of(entity_id, action)
+    if when_on is not None:
+        # Sent only if the light is on and past the level when this runs.
+        direction, pct = when_on
+        data = {"brightness_pct": pct}
+        if fade:
+            data["transition"] = fade
+        return Call(
+            room, entity_id, domain, "turn_on", data,
+            only_if=WhenOn(direction, round(pct * 255 / 100)),
+        )
 
     if keys == {"option"}:
         if domain not in _SELECTS:
@@ -385,6 +450,38 @@ def fade_in_room(room: str, body: Mapping[str, Any], automation_fade: float) -> 
     return automation_fade if automation_fade and automation_fade > 0 else own
 
 
+def _after_when_on(entity_id: str, before: Any, action: Any) -> Any:
+    """What a light is left as by ``action``, coming after ``before``.
+
+    A light changed only if it is on depends on what came before it. After
+    an automation that switched the light on, it is on at the level the two
+    come to; where it was switched on with no level, it is left on as it
+    is. After one that switched it off, it is off. After a cycle, the cycle
+    stands. With nothing before it, it stays as it is: the light is changed
+    only if it is found on.
+    """
+    when_on = when_on_of(entity_id, action)
+    if when_on is None or not isinstance(before, Mapping):
+        return action
+    direction, pct = when_on
+    limit = min if direction == "lower" else max
+    earlier = when_on_of(entity_id, before)
+    if earlier is not None:
+        # Two in a row. The same way: the further of the two. Opposite
+        # ways: the later one.
+        if earlier[0] != direction:
+            return action
+        return {**action, "brightness_pct": limit(earlier[1], pct)}
+    if before.get("state") == "off" or "cycle" in before:
+        return before
+    if before.get("state") != "on":
+        return action
+    had = before.get("brightness_pct")
+    if isinstance(had, bool) or not isinstance(had, (int, float)):
+        return before
+    return {**before, "brightness_pct": limit(had, pct)}
+
+
 def latest_state(missed: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     """Combine automations that were missed into the state the house should be in now.
 
@@ -415,6 +512,7 @@ def latest_state(missed: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any
                 if is_blink(entity_id, action):
                     # A blink leaves the entity as it was.
                     continue
+                action = _after_when_on(entity_id, now["entities"].get(entity_id), action)
                 # Moved to the end, so entities run in the order they
                 # were last set.
                 now["entities"].pop(entity_id, None)

@@ -44,6 +44,11 @@ def describe_action(action: Mapping[str, Any]) -> str:
         return f"{action['position']:g}% open"
     if action.get("blink"):
         return "Blinks"
+    if "when_on" in action:
+        way = "Dims" if action.get("when_on") == "lower" else "Brightens"
+        pct = action.get("brightness_pct")
+        level = f"{pct:g}" if isinstance(pct, (int, float)) else str(pct)
+        return f"{way} to {level}% if on"
     cycle = action.get("cycle")
     if isinstance(cycle, Mapping):
         end = (
@@ -117,6 +122,10 @@ def schedule_scenes(schedule: Mapping[str, Any] | None) -> dict[str, dict[str, A
                 raise ScheduleError(f"The scene {scene_id} cannot hold a cycle")
             if isinstance(action, Mapping) and "blink" in action:
                 raise ScheduleError(f"The scene {scene_id} cannot hold a blink")
+            if isinstance(action, Mapping) and "when_on" in action:
+                raise ScheduleError(
+                    f"The scene {scene_id} cannot hold a light changed only if it is on"
+                )
             # Raises if the action does not fit the entity.
             _entity_calls(room, entity_id, action, 0)
         scenes[scene_id] = {

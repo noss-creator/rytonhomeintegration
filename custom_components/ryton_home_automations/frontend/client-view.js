@@ -424,6 +424,7 @@ class RytonClientView extends HTMLElement {
     }
     if (action.option !== undefined) return String(action.option)
     if (action.position !== undefined) return `${action.position}% open`
+    if (action.when_on) return `${action.when_on === 'lower' ? 'dims' : 'brightens'} to ${action.brightness_pct}% if on`
     if (action.state === 'on') return action.brightness_pct !== undefined ? `on, ${action.brightness_pct}%` : 'on'
     return String(action.state)
   }

@@ -254,7 +254,8 @@ def _lights_stay_on(
     next automation of the date that sets that light decides: where it
     switches the light on no more than ``minutes`` later, the light is not
     switched off. The rest of what the automation does is untouched. A
-    blink in between sets nothing and is passed over. A cycle starting
+    blink in between sets nothing and is passed over, and so is a light
+    changed only if it is on. A cycle starting
     does not count as switching the light on: the light goes off.
 
     A scene made in the form is read as its entities. What a scene made in
@@ -273,7 +274,7 @@ def _lights_stay_on(
 
     def state(action: Any) -> str | None:
         """What an action leaves the light as: "on", "off", or None where it sets nothing."""
-        if not isinstance(action, Mapping) or "blink" in action:
+        if not isinstance(action, Mapping) or "blink" in action or "when_on" in action:
             return None
         if "cycle" in action:
             return "other"

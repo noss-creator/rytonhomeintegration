@@ -8,6 +8,9 @@ The sequence, as decided:
 4. send the failures again, wait, check
 5. report whatever is still failing
 
+A call for a light "only if it is on" is sent only while the light is on
+and past its level, looked at just before each send.
+
 Home Assistant is reached only through the three functions passed in, so
 this runs in tests without it.
 """
@@ -39,6 +42,15 @@ class Failure:
 
 def _problem(call: Call, send_error: str | None, get_state: GetState) -> str | None:
     """Return why ``call`` has not taken effect, or None if it has."""
+    if call.only_if is not None:
+        # A light changed only if it is on: done once that no longer holds,
+        # whether the light took the level or was switched off meanwhile.
+        found = get_state(call.entity_id)
+        if found is None:
+            return "Home Assistant has no such entity"
+        if not call.only_if.holds(*found):
+            return None
+        return send_error or f"its brightness is {found[1].get('brightness')} of 255"
     if send_error is not None:
         return send_error
     if call.expected is None:
@@ -70,6 +82,10 @@ async def carry_out(
         for group in groups:
             for call in group.calls:
                 errors.pop(id(call), None)
+                if call.only_if is not None:
+                    found = get_state(call.entity_id)
+                    if found is None or not call.only_if.holds(*found):
+                        continue
                 try:
                     await send(call)
                 except Exception as err:  # noqa: BLE001 - any failure is retried and reported
