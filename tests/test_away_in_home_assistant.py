@@ -279,3 +279,23 @@ async def test_away_can_start_on_a_later_date_at_its_rollover(house):
     assert sorted(house.light_calls) == [(DEN, "turn_off"), (HALL, "turn_off")]
     data = await async_view_data(house.hass, 1)
     assert data["away"]["by"] == "client"
+
+
+async def test_away_with_no_end_runs_until_the_client_ends_it(house):
+    await _start(house)
+    change = await _away(house, "off", "none")
+    assert change["no_end"] is True
+    assert sorted(house.light_calls) == [(DEN, "turn_off"), (HALL, "turn_off")]
+    after = TOMORROW + timedelta(days=1)
+    for day, clock in ((START, "23:00"), (TOMORROW, "23:00"), (after, "09:00")):
+        await house.move_to(local(day, clock))
+    assert house.scenes == []
+    data = await async_view_data(house.hass, 1)
+    assert data["away"]["by"] == "client"
+    assert data["away"]["no_end"] is True
+    # Ended, the hall goes to where the schedule has it, and the mark is gone.
+    assert await _end(house) == 1
+    assert len(house.scenes) == 1
+    data = await async_view_data(house.hass, 1)
+    assert data["away"] is None
+    assert not any(c.get("no_end") for c in house.hass.data[DATA_VIEW]["scheduler"].changes)

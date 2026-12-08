@@ -78,7 +78,7 @@ START_AWAY_SCHEMA = vol.Schema(
     {
         vol.Required("run"): cv.string,
         vol.Optional("rooms", default=list): [cv.string],
-        vol.Required("until"): vol.Any("motzei", cv.date),
+        vol.Required("until"): vol.Any("motzei", "none", cv.date),
         # A later first date; with none it starts now.
         vol.Optional("from"): cv.date,
         # With a preset: the rooms that run climate. The rest have the away setting.
@@ -349,7 +349,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def handle_start_away(call: ServiceCall) -> ServiceResponse:
         """Turn away mode on from now, until motzei Shabbos or Yom Tov or the end of a date."""
         until = call.data["until"]
-        end = {"kind": "motzei"} if until == "motzei" else {"kind": "date", "date": until}
+        if until in ("motzei", "none"):
+            end = {"kind": until}
+        else:
+            end = {"kind": "date", "date": until}
         try:
             made = await scheduler.async_start_away(
                 call.data["run"], call.data["rooms"], end, call.data.get("from"),

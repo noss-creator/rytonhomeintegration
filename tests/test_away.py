@@ -208,6 +208,23 @@ def test_the_moments_away_mode_changes_are_found():
     ]
 
 
+def test_away_with_no_end_covers_every_date_until_it_is_ended():
+    from engine.away import NO_END, rollover_at
+
+    schedule = with_summer(("06-15", "06-16", "summer"))
+    ends = rollover_at(NO_END + timedelta(days=1), schedule, TZ)
+    change = away("off", at(TUESDAY, "08:00"), ends, no_end=True)
+    check_change(change)
+    client = away_changes(schedule, [change])
+    assert switch_moments(schedule, client, TUESDAY, TZ)[-1] == (at(TUESDAY, "08:00"), Mode("off"))
+    # Years on it is still on, over the house's own yearly dates too.
+    for years in (1, 5, 40):
+        day = TUESDAY.replace(year=TUESDAY.year + years)
+        assert mode_at(schedule, client, at(day, "12:00"), TZ) == Mode("off")
+        assert switch_moments(schedule, client, day, TZ) == []
+        assert build(schedule, day, changes=[change]).automations == ()
+
+
 # --- what the schedule may hold ------------------------------------------------
 
 

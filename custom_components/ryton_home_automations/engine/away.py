@@ -49,6 +49,10 @@ AFTER_HAVDALAH = timedelta(hours=1)
 # How far ahead the coming Shabbos or Yom Tov is looked for.
 _LOOK_AHEAD_DAYS = 8
 
+# The last date of an away choice with no end (``no_end``). It runs until the
+# client ends it; the date is only there so that the change has one.
+NO_END = date(2999, 12, 31)
+
 _TICK = timedelta(microseconds=1)
 
 

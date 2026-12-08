@@ -1550,7 +1550,7 @@ class RytonClientView extends HTMLElement {
       state =
         now.by === 'client'
           ? `<p><strong>Away mode is on.</strong> ${esc(which)}</p>
-             <p class="muted">Until ${esc(this._moment(now.ends_at))}. Then each room will go to where the regular schedule has it.</p>
+             <p class="muted">${now.no_end ? 'It has no end date: it will stay on until you end it here.' : `Until ${esc(this._moment(now.ends_at))}.`} Then each room will go to where the regular schedule has it.</p>
              <div><button class="btn danger" data-do="end-away" ${this._busy ? 'disabled' : ''}>End away mode now</button></div>`
           : `<p><strong>Away mode is on.</strong> ${esc(which)}</p>
              <p class="muted">These dates are set up for this house every year. Choosing below will take over from them.</p>`
@@ -1559,7 +1559,7 @@ class RytonClientView extends HTMLElement {
     const planned = data.away_planned
     if (planned) {
       state += `
-        <p><strong>Planned:</strong> ${esc(planned.name)}, from ${esc(this._moment(planned.starts_at))} until ${esc(this._moment(planned.ends_at))}.</p>
+        <p><strong>Planned:</strong> ${esc(planned.name)}, from ${esc(this._moment(planned.starts_at))} ${planned.no_end ? 'with no end date' : `until ${esc(this._moment(planned.ends_at))}`}.</p>
         <div><button class="btn danger" data-do="remove" data-id="${esc(planned.id)}" ${off}>Cancel the planned away</button></div>`
     }
     return `
@@ -1570,6 +1570,7 @@ class RytonClientView extends HTMLElement {
         <div class="row">
           ${data.motzei ? `<button class="btn" data-do="away-open" data-to="motzei" ${off}>Away until ${esc(data.motzei.name || 'Motzei Shabbos')}</button>` : ''}
           <button class="btn ghost" data-do="away-open" data-to="date" ${off}>Away for some dates</button>
+          <button class="btn ghost" data-do="away-open" data-to="none" ${off}>Away indefinitely</button>
         </div>
       </section>`
   }
@@ -1631,9 +1632,11 @@ class RytonClientView extends HTMLElement {
     const until =
       a.end === 'motzei'
         ? `<p>Until <strong>${esc(data.motzei.name || 'Motzei Shabbos')}</strong>, ${esc(this._moment(data.motzei.ends_at))}. It will end an hour after havdalah.</p>`
-        : this._monthPicker()
+        : a.end === 'none'
+          ? '<p><strong>This has no end date.</strong> Away mode will stay on, Shabbos and Yom Tov included, until you end it here.</p>'
+          : this._monthPicker()
     const canStart =
-      !this._busy && (a.end === 'motzei' ? Boolean(data.motzei) : Boolean(a.date)) && (a.run !== 'rooms' || ticked.length > 0)
+      !this._busy && (a.end === 'motzei' ? Boolean(data.motzei) : a.end === 'none' || Boolean(a.date)) && (a.run !== 'rooms' || ticked.length > 0)
     return `
       <h2>Away/Vacation Mode</h2>
       <label class="field">While away
@@ -2641,15 +2644,15 @@ class RytonClientView extends HTMLElement {
       }
       case 'start-away': {
         const a = this._away
-        const data = { run: a.run, until: a.end === 'motzei' ? 'motzei' : a.date }
+        const data = { run: a.run, until: a.end === 'motzei' || a.end === 'none' ? a.end : a.date }
         if (a.end === 'date' && a.from && a.from > this._data.today) data.from = a.from
         if (a.run === 'rooms') data.rooms = a.rooms || []
         const lines = []
         const now = this._data.away
         const planned = this._data.away_planned
-        if (now && now.by === 'client') lines.push(`Away mode is on now, until ${this._moment(now.ends_at)}. The new choice will take over from the moment it starts.`)
+        if (now && now.by === 'client') lines.push(`Away mode is on now, ${now.no_end ? 'with no end date' : `until ${this._moment(now.ends_at)}`}. The new choice will take over from the moment it starts.`)
         else if (now) lines.push("Away mode is on now by this house's yearly dates. The new choice will take over from them while it lasts.")
-        if (planned) lines.push(`An away is planned: ${planned.name}, from ${this._moment(planned.starts_at)} until ${this._moment(planned.ends_at)}. Where the two share dates, the new choice will win.`)
+        if (planned) lines.push(`An away is planned: ${planned.name}, from ${this._moment(planned.starts_at)} ${planned.no_end ? 'with no end date' : `until ${this._moment(planned.ends_at)}`}. Where the two share dates, the new choice will win.`)
         return this._guard(lines, () => this._do(async () => {
           await this._service('start_away', data)
           this._popup = null
@@ -2760,11 +2763,34 @@ class RytonClientView extends HTMLElement {
     return `${d.what} (${d.when})`
   }
 
+  /**
+   * The nights of Succos among some dates, where the succa is a night party
+   * room: the nights people sleep there. Which date is which day is as the
+   * house sent it.
+   */
+  _succaNights(from, until) {
+    const succa = this._data.succa_room
+    if (!succa || !(this._data.simcha_rooms || []).includes(succa)) return []
+    const days = [...(this._data.days || []), ...((this._year && this._year.days) || [])]
+    const found = new Set()
+    for (const d of days) {
+      if (d.date < from || d.date > until) continue
+      if (/^(erev_succos|succos|chol_hamoed_succos|hoshana_rabba)/.test(d.day || '')) found.add(d.date)
+    }
+    return [...found].sort()
+  }
+
   /** What a night party on some dates overrides, or shares dates with. */
   _nightPartyConflicts(from, until, skip = '') {
-    const lines = this._overlapping('simcha', from, until, (c) => c.id !== skip).map(
+    const nights = this._succaNights(from, until)
+    const succa = nights.length
+      ? [
+          `${nights.length === 1 ? 'This is a night' : `${nights.length} of these are nights`} of Succos. The night party will also keep the ${this._roomName(this._data.succa_room)}, where people may be sleeping, as it is until the party's time.`,
+        ]
+      : []
+    const lines = succa.concat(this._overlapping('simcha', from, until, (c) => c.id !== skip).map(
       (c) => `A night party is already on: ${this._inPlace(c)}. On the nights both cover, the new time will take its place.`,
-    )
+    ))
     const own = this._data.room_night || {}
     for (const room of this._data.simcha_rooms || []) {
       if (own[room]) lines.push(`${this._roomName(room)} has a night-time of its own. On a night party night it will go by the party's time instead.`)
@@ -2775,7 +2801,7 @@ class RytonClientView extends HTMLElement {
   _conflictPopup() {
     const p = this._popup
     return `
-      <h2>This overrides something in place</h2>
+      <h2>Before you confirm</h2>
       <ul class="conflicts">${p.lines.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>
       <p class="muted">Nothing is changed until you confirm.</p>
       <div class="row">

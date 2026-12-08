@@ -122,6 +122,8 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
                 "by": "client" if current else "dates",
                 "id": current["id"] if current else None,
                 "ends_at": current["ends_at"] if current else None,
+                # It runs until the client ends it.
+                "no_end": bool(current and current.get("no_end")),
             }
         # An away choice of the client's still to start.
         planned = next(
@@ -135,6 +137,7 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
                     "rooms": sorted(change.get("rooms") or ()),
                     "starts_at": change["starts_at"],
                     "ends_at": change["ends_at"],
+                    "no_end": bool(change.get("no_end")),
                 }
                 for change in client
                 if dt_util.parse_datetime(change["starts_at"]) > now
@@ -444,6 +447,10 @@ async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> 
         ]
         if isinstance((settings.get("simcha") or {}).get("rooms"), list)
         else [],
+        # The room that is the succa, for the warning before a night party on Succos.
+        "succa_room": settings.get("succa_room")
+        if isinstance(settings.get("succa_room"), str)
+        else None,
         "rollover": settings.get("day_rollover", "04:00"),
         "automations_by_day": automations_by_day,
         "alongside": alongside,

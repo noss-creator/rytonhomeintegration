@@ -163,7 +163,7 @@
     },
     "start_away": {
       "name": "Turn away mode on",
-      "description": "Turns away mode on from now. It runs nothing, a preset of the schedule, or only some rooms, until motzei Shabbos or Yom Tov or the end of a date.",
+      "description": "Turns away mode on from now. It runs nothing, a preset of the schedule, or only some rooms, until motzei Shabbos or Yom Tov, the end of a date, or with no end until it is ended.",
       "fields": {
         "run": {
           "name": "What runs",
@@ -175,7 +175,7 @@
         },
         "until": {
           "name": "Until",
-          "description": "\"motzei\" for an hour after havdalah at the end of the coming Shabbos or Yom Tov, or a date."
+          "description": "\"motzei\" for an hour after havdalah at the end of the coming Shabbos or Yom Tov, a date, or \"none\" for no end: it runs until it is ended."
         },
         "from": {
           "name": "First date",

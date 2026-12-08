@@ -45,7 +45,7 @@ from .engine.actions import (
 from .engine.calendar_settings import wanted_settings
 from .engine.calendar_snapshot import CalendarDataError
 from .engine.auto_close import auto_close
-from .engine.away import OFF, ROOMS, motzei_end, rollover_at, schedule_date, schedule_presets
+from .engine.away import NO_END, OFF, ROOMS, motzei_end, rollover_at, schedule_date, schedule_presets
 from .engine.changes import AWAY
 from .engine.changes import FORMAT_VERSION as CHANGES_FORMAT_VERSION
 from .engine.changes import ChangeError, check_change, still_wanted
@@ -343,7 +343,8 @@ class Scheduler:
         ``run`` is ``off``, ``rooms`` or a preset of the schedule. ``end``
         is ``{"kind": "motzei"}``, for an hour after havdalah at the end of
         the coming Shabbos or Yom Tov, or ``{"kind": "date", "date": ...}``,
-        for the end of that date. ``start`` is a later date to start on,
+        for the end of that date, or ``{"kind": "none"}``, for no end: it
+        runs until the client ends it. ``start`` is a later date to start on,
         at that date's rollover; with none, or today, it starts now.
         ``climate_rooms`` is no longer read: with a preset, the rooms that
         run climate are the preset's own (integration 0.41.0 or later).
@@ -377,8 +378,15 @@ class Scheduler:
             if until < first:
                 raise ChangeError("Away mode's last date is before its first")
             ends_at = rollover_at(until + timedelta(days=1), self.schedule, tz)
+        elif end.get("kind") == "none":
+            # No end: the change is marked, and its end is put too far off to
+            # ever come, so every moment is still fixed in advance.
+            until = NO_END
+            ends_at = rollover_at(until + timedelta(days=1), self.schedule, tz)
         else:
-            raise ChangeError("Away mode ends at motzei Shabbos or Yom Tov, or on a date")
+            raise ChangeError(
+                "Away mode ends at motzei Shabbos or Yom Tov, on a date, or when it is ended"
+            )
         if ends_at <= max(now, begins):
             raise ChangeError("Away mode would end before it starts")
 
@@ -396,6 +404,8 @@ class Scheduler:
             "starts_at": begins.isoformat(),
             "ends_at": ends_at.astimezone(tz).isoformat(timespec="seconds"),
         }
+        if end.get("kind") == "none":
+            change["no_end"] = True
         if run == ROOMS:
             change["rooms"] = sorted(set(rooms))
         return await self.async_add_change(change)
@@ -425,7 +435,7 @@ class Scheduler:
                 # to go back to where its schedule has it.
                 kept.append(
                     {
-                        **change,
+                        **{key: value for key, value in change.items() if key != "no_end"},
                         "ends_at": now.astimezone(tz).isoformat(),
                         "until": max(
                             schedule_date(now, self.schedule, tz).isoformat(), change["from"]
