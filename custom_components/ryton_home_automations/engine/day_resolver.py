@@ -33,6 +33,13 @@ class ResolvedDay:
     occasion: str | None = None
     combination: str | None = None
     combination_enabled: bool | None = None
+    # Why a plain weekday runs Sunday, or a Friday has Sunday's Morning:
+    # "client" for a change of the client's, "holiday" for a legal holiday.
+    as_sunday: str | None = None
+    # A Friday whose Morning is Sunday's, the rest of it being Friday.
+    sunday_morning: bool = False
+    # Whether the client can have this date run Sunday (a Friday: its Morning).
+    can_be_sunday: bool = False
 
 
 def _matches(occasion: Occasion, hebrew: HebrewDate, weekday: int) -> bool:

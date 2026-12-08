@@ -45,7 +45,7 @@ from .engine.actions import (
 from .engine.calendar_settings import wanted_settings
 from .engine.calendar_snapshot import CalendarDataError
 from .engine.auto_close import auto_close
-from .engine.away import NO_END, OFF, ROOMS, motzei_end, rollover_at, schedule_date, schedule_presets
+from .engine.away import HOME, NO_END, OFF, ROOMS, motzei_end, rollover_at, schedule_date, schedule_presets
 from .engine.changes import AWAY
 from .engine.changes import FORMAT_VERSION as CHANGES_FORMAT_VERSION
 from .engine.changes import ChangeError, check_change, still_wanted
@@ -351,11 +351,13 @@ class Scheduler:
         """
         if self.schedule is None:
             raise HomeAssistantError("There is no schedule yet")
-        if run not in (OFF, ROOMS) and run not in schedule_presets(self.schedule):
+        if run not in (OFF, ROOMS, HOME) and run not in schedule_presets(self.schedule):
             raise ChangeError(f"The schedule has no preset {run!r}")
         tz = ZoneInfo(self.hass.config.time_zone)
         now = dt_util.now().astimezone(tz)
         today = schedule_date(now, self.schedule, tz)
+        if run == HOME:
+            return await self._async_home_for_dates(start, end, now, today, tz)
         if start is not None and not isinstance(start, date):
             raise ChangeError("Away mode's first date is not a date")
         # A later first date starts at its rollover, as the house's day begins.
@@ -409,6 +411,43 @@ class Scheduler:
         if run == ROOMS:
             change["rooms"] = sorted(set(rooms))
         return await self.async_add_change(change)
+
+    async def _async_home_for_dates(
+        self, start: date | None, end: Mapping[str, Any], now: datetime, today: date, tz: Any
+    ) -> dict[str, Any]:
+        """Home for some dates while away mode has no end. Return the change stored.
+
+        The regular schedule runs from the first date to the last, and then
+        the away choice is back. The away choice itself is left as it is.
+        """
+        last = end.get("date") if end.get("kind") == "date" else None
+        if not isinstance(last, date):
+            raise ChangeError("Home for some dates needs its last date")
+        if start is not None and not isinstance(start, date):
+            raise ChangeError("The first date home is not a date")
+        first = start if start is not None and start > today else today
+        if last < first:
+            raise ChangeError("The last date home is before the first")
+        if not any(
+            change.get("kind") == AWAY and change.get("no_end") and change.get("run") != HOME
+            for change in self.changes
+        ):
+            raise ChangeError("Home for some dates is for an away mode with no end date")
+        begins = rollover_at(first, self.schedule, tz) if first > today else now
+        ends_at = rollover_at(last + timedelta(days=1), self.schedule, tz)
+        if ends_at <= max(now, begins):
+            raise ChangeError("Those dates are already over")
+        return await self.async_add_change(
+            {
+                "from": first.isoformat(),
+                "until": last.isoformat(),
+                "days": "all",
+                "kind": AWAY,
+                "run": HOME,
+                "starts_at": begins.isoformat(),
+                "ends_at": ends_at.astimezone(tz).isoformat(timespec="seconds"),
+            }
+        )
 
     def _end_client_away(self, now: datetime) -> int:
         """End, as of ``now``, every away choice of the client's still to end. Return how many."""

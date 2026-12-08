@@ -38,6 +38,7 @@ from .changes import (
     SHABBOS,
     SIMCHA,
     TIME,
+    runs_as_sunday,
     active_changes,
     rooms_off_for,
 )
@@ -45,7 +46,8 @@ from .calendar_snapshot import CalendarDataError
 from .calendar_source import CalendarSource
 from .day_resolver import ResolvedDay, UnresolvedDayError, resolve_day
 from .scenes import expand_scenes, schedule_scenes
-from .day_tables import CHOL_HAMOED, WEEKDAY, table_for
+from .day_tables import CHOL_HAMOED, FRIDAY, WEEKDAY, table_for
+from .legal_holidays import is_legal_holiday
 from .time_resolver import (
     PastRolloverError,
     ScheduleError,
@@ -397,6 +399,34 @@ def check_schedule(schedule: Mapping[str, Any]) -> None:
     check_away_dates(schedule)
 
 
+def _with_sunday_morning(entry: Mapping[str, Any], sunday: Any) -> Mapping[str, Any]:
+    """A Friday's entry with Sunday's Morning in place of its own.
+
+    Where Sunday has no Morning that runs, the Friday is left as it is. A
+    Friday with no Morning gets Sunday's as its first automation.
+    """
+    theirs = next(
+        (
+            automation
+            for automation in (sunday.get("automations") or () if isinstance(sunday, Mapping) else ())
+            if isinstance(automation, Mapping)
+            and automation.get("id") == MORNING
+            and automation.get("enabled") is not False
+        ),
+        None,
+    )
+    if theirs is None:
+        return entry
+    automations = list(entry.get("automations") or ())
+    for index, automation in enumerate(automations):
+        if isinstance(automation, Mapping) and automation.get("id") == MORNING:
+            automations[index] = theirs
+            break
+    else:
+        automations.insert(0, theirs)
+    return {**entry, "automations": automations}
+
+
 def _day_entry(
     schedule: Mapping[str, Any], day_id: str, lenient: bool = False
 ) -> Mapping[str, Any]:
@@ -414,8 +444,13 @@ def resolve_schedule_day(
     day: date,
     source: CalendarSource,
     lenient: bool = False,
+    as_sunday: bool = False,
 ) -> Any:
     """Return which of the schedule's days ``day`` is. No times are worked out.
+
+    ``as_sunday`` says that a change of the client's has this date run as
+    Sunday. It is so only on a plain weekday; on a plain Friday, only the
+    Morning is Sunday's.
 
     ``lenient`` is for a preset, which may lack days: a combination day it
     does not have counts as switched off.
@@ -431,11 +466,33 @@ def resolve_schedule_day(
         lambda day_id: isinstance(schedule["days"].get(day_id), Mapping)
         and schedule["days"][day_id].get("enabled") is False,
     )
+    sunday = schedule["days"].get(SUNDAY)
+    sunday_on = isinstance(sunday, Mapping) and sunday.get("enabled") is not False
+    # A legal holiday runs Sunday where the house has that on, and the client
+    # can have any plain weekday run Sunday. The client's choice comes first.
+    why = (
+        "client"
+        if as_sunday
+        else "holiday"
+        if settings.get("legal_holidays") is True and is_legal_holiday(day)
+        else None
+    )
+    if resolved.occasion is None and resolved.regular_day == FRIDAY and sunday_on:
+        # A Friday stays Friday. Only its Morning is Sunday's.
+        return replace(
+            resolved, as_sunday=why, sunday_morning=why is not None, can_be_sunday=why != "holiday"
+        )
     if resolved.day_id != WEEKDAY:
         return resolved
+    plain = sunday_on and day.weekday() != 6
+    if why == "client" and plain:
+        return replace(resolved, day_id=SUNDAY, as_sunday=why, can_be_sunday=True)
     # A plain weekday can be a day the form added, or Sunday. One added by
-    # its date comes before one added by its day of the week.
+    # its date comes before a legal holiday, which comes before one added by
+    # its day of the week.
     for by_weekday in (False, True):
+        if by_weekday and why == "holiday" and plain:
+            return replace(resolved, day_id=SUNDAY, as_sunday=why)
         for day_id, entry in schedule["days"].items():
             if (
                 isinstance(entry, Mapping)
@@ -444,11 +501,10 @@ def resolve_schedule_day(
                 and (entry["date"].get("calendar") == "weekday") is by_weekday
                 and date_matches(entry["date"], day, source)
             ):
-                return replace(resolved, day_id=day_id)
-    sunday = schedule["days"].get(SUNDAY)
-    if day.weekday() == 6 and isinstance(sunday, Mapping) and sunday.get("enabled") is not False:
+                return replace(resolved, day_id=day_id, can_be_sunday=plain)
+    if day.weekday() == 6 and sunday_on:
         return replace(resolved, day_id=SUNDAY)
-    return resolved
+    return replace(resolved, can_be_sunday=plain)
 
 
 SUNDAY = "sunday"
@@ -711,8 +767,12 @@ def _base_list(
     rollover = settings.get("day_rollover", "04:00")
 
     table = table_for(settings.get("yom_tov_days"), settings.get("purim"))
-    resolved = resolve_schedule_day(schedule, day, source, lenient)
+    resolved = resolve_schedule_day(
+        schedule, day, source, lenient, as_sunday=runs_as_sunday(changes, day)
+    )
     entry = _day_entry(schedule, resolved.day_id, lenient)
+    if resolved.sunday_morning:
+        entry = _with_sunday_morning(entry, schedule["days"].get(SUNDAY))
     if entry.get("enabled") is False:
         # A day that is switched off runs none of its own automations. A
         # combination day that is off never gets here: the date is then

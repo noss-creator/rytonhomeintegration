@@ -299,3 +299,34 @@ async def test_away_with_no_end_runs_until_the_client_ends_it(house):
     data = await async_view_data(house.hass, 1)
     assert data["away"] is None
     assert not any(c.get("no_end") for c in house.hass.data[DATA_VIEW]["scheduler"].changes)
+
+
+async def test_home_for_some_dates_keeps_the_away_with_no_end(house):
+    await _start(house)
+    scheduler = house.hass.data[DATA_VIEW]["scheduler"]
+    # With no away that has no end, it is refused.
+    with pytest.raises(ServiceValidationError):
+        await house.hass.services.async_call(
+            DOMAIN, "start_away",
+            {"run": "@home", "from": TOMORROW.isoformat(), "until": TOMORROW.isoformat()},
+            blocking=True, return_response=True,
+        )
+    await _away(house, "off", "none")
+    answer = await house.hass.services.async_call(
+        DOMAIN, "start_away",
+        {"run": "@home", "from": TOMORROW.isoformat(), "until": TOMORROW.isoformat()},
+        blocking=True, return_response=True,
+    )
+    await house.hass.async_block_till_done()
+    assert answer["change"]["run"] == "@home"
+    # The away choice is still there, with no end.
+    assert any(c.get("no_end") for c in scheduler.changes)
+    data = await async_view_data(house.hass, 1)
+    assert data["away"]["no_end"] is True
+    assert data["away_no_end"] is True
+    assert data["away_home"]["on"] is False
+    assert data["away_planned"] is None
+    # Ending away mode ends the dates home with it.
+    await _end(house)
+    data = await async_view_data(house.hass, 1)
+    assert data["away"] is None and data["away_home"] is None and data["away_no_end"] is False

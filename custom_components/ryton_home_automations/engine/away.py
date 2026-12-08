@@ -29,6 +29,9 @@ from .time_resolver import ScheduleError, ZmanUnavailableError, _clock, _in_date
 
 OFF = "off"
 ROOMS = "rooms"
+# Home for some dates inside an away with no end: the regular schedule runs.
+# It is no identifier a preset can have.
+HOME = "@home"
 _PRESET_ID = re.compile(r"^[a-z0-9_]{1,60}$")
 
 NIGHT_MEAL = "night"
@@ -196,7 +199,7 @@ def away_changes(schedule: Mapping[str, Any], changes: Iterable[Any]) -> list[Ma
             continue
         if change["kind"] != AWAY:
             continue
-        if change["run"] not in (OFF, ROOMS) and change["run"] not in presets:
+        if change["run"] not in (OFF, ROOMS, HOME) and change["run"] not in presets:
             continue  # a preset the schedule no longer has
         found.append(change)
     found.sort(key=made_at)
@@ -223,6 +226,10 @@ def mode_at(
     """
     for change in reversed(list(changes)):
         if _moment(change, "starts_at") <= moment < _moment(change, "ends_at"):
+            if change["run"] == HOME:
+                # Home for these dates: the regular schedule, whatever was
+                # chosen before and whatever the yearly dates say.
+                return None
             if change["run"] == ROOMS:
                 return Mode(ROOMS, frozenset(change["rooms"]))
             if change["run"] == OFF:

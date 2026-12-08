@@ -457,6 +457,8 @@ class RytonClientView extends HTMLElement {
       what = change.week === 'late' ? 'Late Shabbos (at candle lighting)' : `Early Shabbos, starting at ${(change.start || {}).at ? this._t(change.start.at) : '?'}`
     } else if (change.kind === 'day_party') {
       what = `Day party: After day seuda at ${this._t(String(change.at || '').slice(0, 5))} in the day party rooms`
+    } else if (change.kind === 'day_as') {
+      what = "Runs the Sunday schedule (on a Friday, Sunday's Morning)"
     } else if (change.kind === 'simcha') {
       what = change.at ? `Night party: Night at ${this._t(change.at.slice(0, 5))} in the night party rooms` : 'Night party: a later Night'
     }
@@ -832,9 +834,30 @@ class RytonClientView extends HTMLElement {
           <h2>${esc(this._date(day.date, true))}</h2>
           ${day.day_name ? `<span class="tag">${esc(day.day_name)}</span>` : ''}
           ${day.shabbos_start ? `<span class="tag">Shabbos starts ${esc(this._t(day.shabbos_start.slice(11, 16)))}</span>` : ''}
+          ${day.as_sunday === 'holiday' ? `<span class="tag">Legal holiday: ${day.sunday_morning ? "Sunday's Morning" : 'Sunday schedule'}</span>` : ''}
+          ${day.as_sunday === 'client' ? `<span class="tag">${day.sunday_morning ? "Sunday's Morning, by your choice" : 'Sunday schedule, by your choice'}</span>` : ''}
         </div>
+        ${this._sundayChoice(day)}
         <div>${day.error ? '<p class="error">This date could not be read from the house.</p>' : lines || '<p class="muted">No automations on this date.</p>'}</div>
       </section>`
+  }
+
+  /** On a weekday or a Friday: the choice to run it as Sunday, or to go back. */
+  _sundayChoice(day) {
+    if (!day.can_be_sunday || day.date < this._data.today) return ''
+    const off = this._busy ? 'disabled' : ''
+    const today = day.date === this._data.today
+    if (day.as_sunday === 'client') {
+      const mine = (this._data.changes || []).find((c) => c.kind === 'day_as' && c.from === day.date)
+      if (!mine) return ''
+      return `<div class="row"><button type="button" class="btn ghost" data-do="sunday-off" data-id="${esc(mine.id)}" ${off}>Back to the usual ${day.sunday_morning ? 'Friday Morning' : 'schedule'}</button></div>`
+    }
+    const words = day.sunday_morning || day.day === 'friday' || new Date(`${day.date}T12:00:00`).getDay() === 5
+      ? "Run Sunday's Morning on this Friday"
+      : 'Run the Sunday schedule on this date'
+    return `
+      <div class="row"><button type="button" class="btn ghost" data-do="sunday-on" data-id="${esc(day.date)}" ${off}>${words}</button></div>
+      ${today ? '<p class="muted">For today: what has already run will not run again.</p>' : ''}`
   }
 
   /** The client's time change that covers an automation on a date, if any. */
@@ -1495,7 +1518,7 @@ class RytonClientView extends HTMLElement {
     const sections = [
       ['q-now', 'In place now', `<section class="card">
         <h2>In place now</h2>
-        ${this._changeList(['shabbos', 'simcha', 'day_party', 'time', 'room'])}
+        ${this._changeList(['shabbos', 'simcha', 'day_party', 'day_as', 'time', 'room'])}
       </section>`],
       ['q-shabbos', 'Early Shabbos', this._shabbosCard()],
       ['q-away', 'Away/Vacation Mode', this._awayCard()],
@@ -1556,6 +1579,18 @@ class RytonClientView extends HTMLElement {
              <p class="muted">These dates are set up for this house every year. Choosing below will take over from them.</p>`
     }
     const off = this._busy ? 'disabled' : ''
+    const home = data.away_home
+    if (home) {
+      state = home.on
+        ? `<p><strong>You are home for now.</strong> The house runs its regular schedule until ${esc(this._moment(home.ends_at))}. Then away mode (${esc(home.away_name)}) will be back on, with no end date.</p>
+           <div class="row">
+             <button class="btn danger" data-do="remove" data-id="${esc(home.id)}" ${off}>Go back to away mode now</button>
+             <button class="btn danger" data-do="end-away" ${off}>End away mode</button>
+           </div>`
+        : `${state}
+           <p><strong>Home planned:</strong> from ${esc(this._moment(home.starts_at))} until ${esc(this._moment(home.ends_at))} the house will run its regular schedule. Then away mode will be back on.</p>
+           <div><button class="btn danger" data-do="remove" data-id="${esc(home.id)}" ${off}>Cancel the dates at home</button></div>`
+    }
     const planned = data.away_planned
     if (planned) {
       state += `
@@ -1569,7 +1604,7 @@ class RytonClientView extends HTMLElement {
         ${state}
         <div class="row">
           ${data.motzei ? `<button class="btn" data-do="away-open" data-to="motzei" ${off}>Away until ${esc(data.motzei.name || 'Motzei Shabbos')}</button>` : ''}
-          <button class="btn ghost" data-do="away-open" data-to="date" ${off}>Away for some dates</button>
+          ${data.away_no_end ? `<button class="btn ghost" data-do="home-open" ${off}>Home for some dates</button>` : `<button class="btn ghost" data-do="away-open" data-to="date" ${off}>Away for some dates</button>`}
           <button class="btn ghost" data-do="away-open" data-to="none" ${off}>Away indefinitely</button>
         </div>
       </section>`
@@ -1592,7 +1627,7 @@ class RytonClientView extends HTMLElement {
     const a = this._away
     const rooms = data.rooms || []
     const presets = data.presets || []
-    if (a.run !== 'off' && a.run !== 'rooms' && !presets.some((p) => p.id === a.run)) a.run = 'off'
+    if (a.run !== '@home' && a.run !== 'off' && a.run !== 'rooms' && !presets.some((p) => p.id === a.run)) a.run = 'off'
     if (a.end === 'motzei' && !data.motzei) a.end = 'date'
     const ticked = a.rooms || []
     const roomChecks =
@@ -1635,6 +1670,24 @@ class RytonClientView extends HTMLElement {
         : a.end === 'none'
           ? '<p><strong>This has no end date.</strong> Away mode will stay on, Shabbos and Yom Tov included, until you end it here.</p>'
           : this._monthPicker()
+    if (a.run === '@home') {
+      return `
+        <h2>Home for some dates</h2>
+        <p class="muted">Away mode has no end date. Choose the dates you will be home: the house will run its regular schedule on them, and then go back to away mode by itself.</p>
+        ${this._calendar('away', {
+          range: true,
+          from: a.from,
+          until: a.date,
+          from_field: ['away', 'from'],
+          until_field: ['away', 'date'],
+          label: 'Home',
+          hint: 'Tap the first date home, then the last. Starting today, the regular schedule will start as soon as you confirm; a later date will start at the beginning of that day. Away mode will be back at the end of the last date.',
+        })}
+        <div class="row">
+          <button class="btn" data-do="start-away" ${!this._busy && a.date ? '' : 'disabled'}>Confirm</button>
+          <button class="btn ghost" data-do="popup-close">Cancel</button>
+        </div>`
+    }
     const canStart =
       !this._busy && (a.end === 'motzei' ? Boolean(data.motzei) : a.end === 'none' || Boolean(a.date)) && (a.run !== 'rooms' || ticked.length > 0)
     return `
@@ -2473,6 +2526,22 @@ class RytonClientView extends HTMLElement {
         return this._render()
       case 'remove':
         return this._do(() => this._service('remove_change', { id }), 'Removed.')
+      case 'sunday-on':
+        return this._do(async () => {
+          await this._add({ kind: 'day_as', day: 'sunday' }, id, id)
+          this._dayDetail = {}
+          this._yearAt = 0
+        }, 'Saved for that date.')
+      case 'sunday-off':
+        return this._do(async () => {
+          await this._service('remove_change', { id })
+          this._dayDetail = {}
+          this._yearAt = 0
+        }, 'That date is back on its usual schedule.')
+      case 'home-open':
+        this._away = { run: '@home', rooms: [], end: 'date', from: '', date: '' }
+        this._popup = { kind: 'away' }
+        return this._render()
       case 'clear':
         this._form = this._emptyForm()
         return this._render()
@@ -2647,6 +2716,12 @@ class RytonClientView extends HTMLElement {
         const data = { run: a.run, until: a.end === 'motzei' || a.end === 'none' ? a.end : a.date }
         if (a.end === 'date' && a.from && a.from > this._data.today) data.from = a.from
         if (a.run === 'rooms') data.rooms = a.rooms || []
+        if (a.run === '@home') {
+          return this._do(async () => {
+            await this._service('start_away', data)
+            this._popup = null
+          }, 'Saved. The house will run its regular schedule on those dates.')
+        }
         const lines = []
         const now = this._data.away
         const planned = this._data.away_planned

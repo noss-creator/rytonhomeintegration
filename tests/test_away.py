@@ -225,6 +225,34 @@ def test_away_with_no_end_covers_every_date_until_it_is_ended():
         assert build(schedule, day, changes=[change]).automations == ()
 
 
+def test_home_for_some_dates_inside_an_away_with_no_end():
+    from engine.away import HOME, NO_END, rollover_at
+
+    schedule = with_summer()
+    ends = rollover_at(NO_END + timedelta(days=1), schedule, TZ)
+    endless = away("off", at(MONDAY, "08:00"), ends, no_end=True)
+    # Home on Tuesday and Wednesday, chosen later.
+    home = away(
+        HOME, at(TUESDAY, "04:00"), at(TUESDAY, "04:00", 2),
+        change_id="h1", made="2027-06-02T10:00:00+00:00",
+    )
+    check_change(home)
+    client = away_changes(schedule, [endless, home])
+    assert mode_at(schedule, client, at(MONDAY, "12:00"), TZ) == Mode("off")
+    assert mode_at(schedule, client, at(TUESDAY, "12:00"), TZ) is None
+    assert mode_at(schedule, client, at(TUESDAY, "12:00", 1), TZ) is None
+    # Then away mode is back by itself.
+    assert mode_at(schedule, client, at(TUESDAY, "12:00", 2), TZ) == Mode("off")
+    assert switch_moments(schedule, client, TUESDAY, TZ) == [(at(TUESDAY, "04:00"), None)]
+    assert switch_moments(schedule, client, TUESDAY + timedelta(days=2), TZ) == [
+        (at(TUESDAY, "04:00", 2), Mode("off"))
+    ]
+    # The regular schedule runs on the dates home, and nothing after them.
+    usual = build(schedule, TUESDAY)
+    assert ids(build(schedule, TUESDAY, changes=[endless, home])) == ids(usual)
+    assert build(schedule, TUESDAY + timedelta(days=3), changes=[endless, home]).automations == ()
+
+
 # --- what the schedule may hold ------------------------------------------------
 
 

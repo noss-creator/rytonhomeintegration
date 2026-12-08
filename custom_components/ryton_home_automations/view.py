@@ -27,6 +27,7 @@ from homeassistant.util import dt as dt_util
 from .calendar_reader import async_read_calendar
 from .const import DOMAIN, FORM_URL
 from .engine.away import (
+    HOME,
     OFF,
     ROOMS,
     away_changes,
@@ -94,11 +95,43 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
         calendar = None
 
     def work() -> dict[str, Any]:
-        client = away_changes(schedule, changes)
+        every = away_changes(schedule, changes)
         try:
-            mode = mode_at(schedule, client, now, tz)
+            mode = mode_at(schedule, every, now, tz)
         except ScheduleError:
             mode = None
+        # Home for some dates is shown by itself, not as an away choice.
+        client = [change for change in every if change["run"] != HOME]
+        # The away choice with no end, where there is one still on.
+        endless = next(
+            (
+                change
+                for change in reversed(client)
+                if change.get("no_end") and dt_util.parse_datetime(change["ends_at"]) > now
+            ),
+            None,
+        )
+        home = None
+        if endless is not None:
+            home = next(
+                (
+                    {
+                        "id": change["id"],
+                        "starts_at": change["starts_at"],
+                        "ends_at": change["ends_at"],
+                        # Whether the house is home now, on its regular schedule.
+                        "on": dt_util.parse_datetime(change["starts_at"]) <= now,
+                        # What it goes back to afterwards.
+                        "away_name": {OFF: "Everything off", ROOMS: "Only some rooms"}.get(
+                            endless["run"],
+                            (presets.get(endless["run"]) or {}).get("name") or endless["run"],
+                        ),
+                    }
+                    for change in reversed(every)
+                    if change["run"] == HOME and dt_util.parse_datetime(change["ends_at"]) > now
+                ),
+                None,
+            )
         current = next(
             (
                 change
@@ -210,6 +243,10 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
             "shabbos": shabbos,
             "away": away,
             "away_planned": planned,
+            # Home for some dates inside an away with no end, on now or planned.
+            "away_home": home,
+            # Whether an away choice with no end is on or planned.
+            "away_no_end": endless is not None,
             "presets": [
                 {
                     "id": preset_id,
@@ -370,6 +407,11 @@ async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> 
                 "shabbos_start": day_list.shabbos_start.astimezone(tz).isoformat(timespec="minutes")
                 if day_list.shabbos_start and day_list.date.weekday() == 4
                 else None,
+                # Why this date runs Sunday, or this Friday Sunday's Morning:
+                # "client" or "holiday". And whether the client can choose it.
+                "as_sunday": day_list.day.as_sunday,
+                "sunday_morning": day_list.day.sunday_morning,
+                "can_be_sunday": day_list.day.can_be_sunday,
                 "rooms_off": sorted(day_list.rooms_off),
                 # When Night runs with no simcha: a room's own Night is counted from it.
                 "night_usual": day_list.night_usual.astimezone(tz).isoformat(timespec="minutes")
