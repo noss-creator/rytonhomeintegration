@@ -323,13 +323,38 @@ def test_chanukah_uses_the_time_for_its_weekday():
     assert chanukah(sunday) == at(sunday, "18:40")
 
 
-def test_selichos_follows_the_houses_period():
+def test_selichos_makes_morning_earlier_in_its_rooms():
     monday = date(2027, 9, 27)  # the week before Rosh Hashana 5788
     schedule = make_schedule()
-    assert times(build(schedule, monday))[0] == ("selichos", at(monday, "05:30"))
-
-    schedule["settings"]["selichos"] = {"from_motzei_shabbos": False, "from_elul": False}
+    # The Selichos entry a schedule may still hold is not run alongside.
     assert [a.id for a in build(schedule, monday).automations if a.alongside] == []
+    assert times(build(schedule, monday))[0] == ("morning", at(monday, "07:00"))
+
+    schedule["settings"]["selichos"].update(morning_earlier_minutes=45, rooms=["hall"])
+    got = build(schedule, monday)
+    # The hall's Morning runs 45 minutes early, and the house's Morning not again in it.
+    first = got.automations[0]
+    assert (first.id, first.time, first.part_of) == ("morning#own:hall", at(monday, "06:15"), "morning")
+    assert set(first.rooms) == {"hall"}
+    house = next(a for a in got.automations if a.id == "morning")
+    assert house.time == at(monday, "07:00") and "hall" not in house.rooms
+    assert got.morning_rooms == {"hall": at(monday, "06:15")}
+
+    # A room not chosen keeps the house's Morning.
+    schedule["settings"]["selichos"]["rooms"] = ["attic"]
+    got = build(schedule, monday)
+    assert "hall" in next(a for a in got.automations if a.id == "morning").rooms
+
+    # Not on Erev Rosh Hashana, Shabbos, Erev Yom Kippur, or outside the period.
+    schedule["settings"]["selichos"]["rooms"] = ["hall"]
+    for day in (date(2027, 10, 1), date(2027, 10, 9), date(2027, 10, 10), date(2027, 9, 20), date(2027, 11, 2)):
+        assert not [a.id for a in build(schedule, day).automations if a.id.startswith("morning#own:")], day
+    # Tzom Gedalia and the Friday after it have it.
+    for day in (date(2027, 10, 4), date(2027, 10, 8)):
+        assert [a.id for a in build(schedule, day).automations if a.id.startswith("morning#own:")], day
+
+    schedule["settings"]["selichos"].update(from_motzei_shabbos=False, from_elul=False)
+    assert times(build(schedule, monday))[0] == ("morning", at(monday, "07:00"))
 
 
 def test_alongside_automation_not_set_up_is_left_out():
@@ -513,14 +538,15 @@ def test_simcha_leaves_alone_a_night_that_does_not_run():
 
 def test_an_alongside_automation_can_say_dont_run():
     schedule = make_schedule()
-    schedule["alongside"][2]["time"] = {
+    assert schedule["alongside"][0]["id"] == "sefiras_haomer"
+    schedule["alongside"][0]["time"] = {
         "kind": "by_rule",
         "rules": [],
         "otherwise": {"kind": "dont_run"},
     }
     for offset in range(400):
         day = date(2027, 1, 1) + timedelta(days=offset)
-        assert "selichos" not in [a.id for a in build(schedule, day).automations]
+        assert "sefiras_haomer" not in [a.id for a in build(schedule, day).automations]
 
 
 # --- Erev Shabbos Hagadol --------------------------------------------------------

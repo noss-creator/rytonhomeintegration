@@ -30,7 +30,7 @@ from .away import (
     rollover_at,
     switch_moments,
 )
-from .alongside import alongside_for
+from .alongside import alongside_for, is_selichos_morning, selichos_room_times
 from .changes import (
     DAY_PARTY,
     MEAL_OUT,
@@ -877,6 +877,9 @@ def _base_list(
         if automation_id == MORNING:
             morning_usual = when
             morning_times = automation.get("room_times")
+            # On a Selichos morning the rooms chosen for it have Morning earlier.
+            if is_selichos_morning(source, day, settings.get("selichos", {})):
+                morning_times = selichos_room_times(settings.get("selichos"), morning_times)
         if automation_id == NIGHT:
             night_usual = when
             room_times = automation.get("room_times")

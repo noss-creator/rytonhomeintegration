@@ -1854,7 +1854,7 @@ class RytonClientView extends HTMLElement {
   /** The entities of a room that can be set: not scenes. */
   _roomEntities(roomId) {
     const room = (this._data.rooms || []).find((r) => r.id === roomId)
-    return room ? room.entities.filter((e) => !e.entity_id.startsWith('scene.')) : []
+    return room ? room.entities.filter((e) => !e.entity_id.startsWith('scene.') && !e.hidden) : []
   }
 
   /** The choices for one entity, as options of a select. */
@@ -2051,7 +2051,7 @@ class RytonClientView extends HTMLElement {
           <div class="tiles">
             ${floor.rooms
               .map((room) => {
-                const count = room.entities.filter((e) => !e.entity_id.startsWith('scene.')).length
+                const count = room.entities.filter((e) => !e.entity_id.startsWith('scene.') && !e.hidden).length
                 return `
                   <button class="tile" data-do="open-room" data-id="${esc(room.id)}">
                     <strong>${esc(room.name)}</strong>
@@ -2289,7 +2289,7 @@ class RytonClientView extends HTMLElement {
     const first = this._untilFrom[room.id] || ''
     const later = first && first > this._data.today
     const timed = (this._data.changes || []).filter((c) => c.kind === 'room_switch' && c.room === room.id)
-    const entities = room.entities.filter((e) => !e.entity_id.startsWith('scene.'))
+    const entities = room.entities.filter((e) => !e.entity_id.startsWith('scene.') && !e.hidden)
     const lines = entities
       .map((e) => {
         const times = this._entityTimes(e.entity_id).filter((t) => !t.past)

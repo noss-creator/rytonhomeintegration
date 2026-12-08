@@ -1,7 +1,10 @@
 """Which running-alongside automations apply on a civil date.
 
-Sefiras haomer, Chanukah candle lighting and Selichos are never days. They
-run on top of whatever day the date resolves to. Their date ranges are fixed
+Sefiras haomer and Chanukah candle lighting are never days. They run on top
+of whatever day the date resolves to. Selichos was one of them until
+integration 0.44.0; since then it only makes Morning earlier in the rooms
+chosen for it (``is_selichos_morning``), and an entry for it left in a
+schedule is not run. Their date ranges are fixed
 here by identifier, as SCHEDULE_FORMAT.md says.
 
 Every Hebrew date is read from the calendar source. Where a range depends on
@@ -103,12 +106,67 @@ def _is_selichos_day(
     return False
 
 
+def is_selichos_morning(
+    source: CalendarSource, day: date, settings: Mapping[str, Any]
+) -> bool:
+    """Morning is earlier for Selichos on ``day``.
+
+    Every day Selichos is said in the house's period, but Erev Rosh Hashana
+    and Erev Yom Kippur. Shabbos and Rosh Hashana are no Selichos days.
+    """
+    if not isinstance(settings, Mapping) or not _is_selichos_day(source, day, settings):
+        return False
+    hebrew = source.hebrew_date(day)
+    return (hebrew.month, hebrew.day) not in ((ELUL, 29), (TISHREI, 9))
+
+
+def selichos_room_times(
+    settings: Any, room_times: Any
+) -> dict[str, Any]:
+    """Morning's room times on a Selichos morning.
+
+    Each Selichos room has its Morning earlier by the house's amount: than
+    the house's Morning, or than the time of its own it already has there.
+    A room whose earlier time cannot be written is left as it is.
+    """
+    times = dict(room_times) if isinstance(room_times, Mapping) else {}
+    if not isinstance(settings, Mapping):
+        return times
+    minutes, rooms = settings.get("morning_earlier_minutes"), settings.get("rooms")
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= 720:
+        return times
+    for room in rooms if isinstance(rooms, list) else ():
+        if not isinstance(room, str):
+            continue
+        own = times.get(room)
+        if isinstance(own, Mapping) and isinstance(own.get("minutes"), int):
+            earlier = own["minutes"] - minutes
+            if earlier == 0:
+                del times[room]  # it comes to the house's Morning
+                continue
+            if abs(earlier) > 720:
+                continue
+            times[room] = {"minutes": earlier}
+        elif isinstance(own, Mapping) and isinstance(own.get("at"), str):
+            try:
+                hour, minute = (int(part) for part in own["at"][:5].split(":"))
+            except ValueError:
+                continue
+            total = hour * 60 + minute - minutes
+            if total < 0:
+                continue
+            times[room] = {"at": f"{total // 60:02d}:{total % 60:02d}"}
+        else:
+            times[room] = {"minutes": -minutes}
+    return times
+
+
 def alongside_for(
-    day: date, source: CalendarSource, selichos_settings: Mapping[str, Any]
+    day: date, source: CalendarSource, selichos_settings: Mapping[str, Any] | None = None
 ) -> list[Alongside]:
     """Return the running-alongside automations that apply on ``day``.
 
-    ``selichos_settings`` is ``settings.selichos`` from the house's schedule.
+    ``selichos_settings`` is no longer read: Selichos is not run alongside.
     """
     found: list[Alongside] = []
 
@@ -121,8 +179,5 @@ def alongside_for(
             FRIDAY if weekday == FRI else MOTZEI_SHABBOS if weekday == SAT else WEEKNIGHT
         )
         found.append(Alongside(CHANUKAH, time_key))
-
-    if _is_selichos_day(source, day, selichos_settings):
-        found.append(Alongside(SELICHOS))
 
     return found

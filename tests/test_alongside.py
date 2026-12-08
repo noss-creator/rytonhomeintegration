@@ -9,7 +9,12 @@ from datetime import date, timedelta
 
 import pytest
 
-from engine.alongside import alongside_for
+from engine.alongside import (
+    _is_selichos_day,
+    alongside_for,
+    is_selichos_morning,
+    selichos_room_times,
+)
 
 from .hdate_source import HdateSource
 
@@ -28,6 +33,13 @@ def _all_days():
     return [FIRST + timedelta(days=n) for n in range((LAST - FIRST).days + 1)]
 
 
+def _applies(automation_id, day, selichos):
+    # Selichos is no longer run alongside: its days are asked of the engine directly.
+    if automation_id == "selichos":
+        return _is_selichos_day(SOURCE, day, selichos)
+    return any(a.id == automation_id for a in alongside_for(day, SOURCE, selichos))
+
+
 def _runs(automation_id, selichos=OFF, gap=1):
     """Group the dates an automation applies on into runs.
 
@@ -35,7 +47,7 @@ def _runs(automation_id, selichos=OFF, gap=1):
     """
     runs: list[list[date]] = []
     for day in _all_days():
-        if any(a.id == automation_id for a in alongside_for(day, SOURCE, selichos)):
+        if _applies(automation_id, day, selichos):
             if runs and (day - runs[-1][-1]).days <= gap:
                 runs[-1].append(day)
             else:
@@ -204,28 +216,52 @@ def test_selichos_with_both_toggles_is_the_same_as_from_elul(from_elul_runs):
 
 
 def test_selichos_known_dates():
-    said = [("selichos", None)]
+    def said(day):
+        return _is_selichos_day(SOURCE, day, MOTZEI_SHABBOS)
+
+    def earlier(day):
+        return is_selichos_morning(SOURCE, day, MOTZEI_SHABBOS)
+
     # Rosh Hashana on Shabbos 2 October 2027: Selichos from Sunday 26 September.
-    assert _ids(date(2027, 9, 25), MOTZEI_SHABBOS) == []
-    assert _ids(date(2027, 9, 26), MOTZEI_SHABBOS) == said
-    assert _ids(date(2027, 10, 1), MOTZEI_SHABBOS) == said  # Erev Rosh Hashana, Friday
-    assert _ids(date(2027, 10, 2), MOTZEI_SHABBOS) == []  # Rosh Hashana
-    assert _ids(date(2027, 10, 3), MOTZEI_SHABBOS) == []  # Rosh Hashana
-    assert _ids(date(2027, 10, 4), MOTZEI_SHABBOS) == said  # Tzom Gedaliah
-    assert _ids(date(2027, 10, 8), MOTZEI_SHABBOS) == said  # Friday
-    assert _ids(date(2027, 10, 9), MOTZEI_SHABBOS) == []  # Shabbos Shuva
-    assert _ids(date(2027, 10, 10), MOTZEI_SHABBOS) == said  # Erev Yom Kippur
-    assert _ids(date(2027, 10, 11), MOTZEI_SHABBOS) == []  # Yom Kippur
-    # Rosh Hashana on Tuesday 23 September 2025: a week earlier, Sunday 14 September.
-    assert _ids(date(2025, 9, 13), MOTZEI_SHABBOS) == []
-    assert _ids(date(2025, 9, 14), MOTZEI_SHABBOS) == said
-    # Rosh Hashana on Thursday 3 October 2024: Sunday 29 September.
-    assert _ids(date(2024, 9, 28), MOTZEI_SHABBOS) == []
-    assert _ids(date(2024, 9, 29), MOTZEI_SHABBOS) == said
-    # From Elul: a weekday early in Elul 5787 (1 Elul is 3 September 2027).
-    assert _ids(date(2027, 9, 2), ELUL) == []
-    assert _ids(date(2027, 9, 3), ELUL) == said
-    assert _ids(date(2027, 9, 3), MOTZEI_SHABBOS) == []
+    assert not said(date(2027, 9, 25))
+    assert said(date(2027, 9, 26)) and earlier(date(2027, 9, 26))
+    # Erev Rosh Hashana, Friday: Selichos is said, but Morning is not made earlier.
+    assert said(date(2027, 10, 1)) and not earlier(date(2027, 10, 1))
+    assert not said(date(2027, 10, 2)) and not earlier(date(2027, 10, 2))  # Rosh Hashana
+    assert not said(date(2027, 10, 3)) and not earlier(date(2027, 10, 3))  # Rosh Hashana
+    assert said(date(2027, 10, 4)) and earlier(date(2027, 10, 4))  # Tzom Gedaliah
+    assert said(date(2027, 10, 8)) and earlier(date(2027, 10, 8))  # Friday
+    assert not earlier(date(2027, 10, 9))  # Shabbos Shuva
+    # Erev Yom Kippur, Sunday 10 October 2027.
+    assert said(date(2027, 10, 10)) and not earlier(date(2027, 10, 10))
+    # Nothing of it is run alongside any more.
+    for day in (date(2027, 9, 27), date(2027, 10, 4)):
+        assert "selichos" not in [a.id for a in alongside_for(day, SOURCE, MOTZEI_SHABBOS)]
+
+
+def test_morning_is_earlier_on_every_selichos_day_but_the_two_erevs(from_elul_runs):
+    for run in from_elul_runs:
+        for day in run:
+            erev = _hebrew(day) in (("elul", 29), ("tishrei", 9))
+            assert is_selichos_morning(SOURCE, day, ELUL) is not erev, day
+    assert not is_selichos_morning(SOURCE, date(2027, 9, 27), OFF)
+
+
+def test_selichos_rooms_get_morning_earlier_by_the_houses_amount():
+    settings = {"morning_earlier_minutes": 45, "rooms": ["den", "hall", "attic", "study"]}
+    own = {"hall": {"minutes": 30}, "attic": {"at": "06:30"}, "study": {"minutes": 45}, "porch": {"minutes": 10}}
+    assert selichos_room_times(settings, own) == {
+        "den": {"minutes": -45},
+        "hall": {"minutes": -15},
+        "attic": {"at": "05:45"},
+        # study: 45 minutes later, made 45 earlier, is with the house's Morning.
+        # porch is no Selichos room, and keeps its own time.
+        "porch": {"minutes": 10},
+    }
+    # No amount, or no rooms: nothing changes.
+    assert selichos_room_times({"rooms": ["den"]}, own) == own
+    assert selichos_room_times({"morning_earlier_minutes": 45}, None) == {}
+    assert selichos_room_times({"morning_earlier_minutes": 0, "rooms": ["den"]}, None) == {}
 
 
 def test_nothing_applies_on_an_ordinary_date():

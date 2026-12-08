@@ -262,7 +262,7 @@ async def test_a_fortnight_runs_exactly_what_the_engine_lists(house):
 
 
 async def test_a_whole_year_runs_exactly_what_the_engine_lists(house):
-    """Every day of a year: Chanukah, Purim, Pesach, the Omer, Shavuos, Selichos, Tishrei."""
+    """Every day of a year: Chanukah, Purim, Pesach, the Omer, Shavuos, Tishrei."""
     schedule = make_schedule()
     await house.reload_schedule()
     expected = await _walk(house, schedule, 366)
@@ -270,7 +270,9 @@ async def test_a_whole_year_runs_exactly_what_the_engine_lists(house):
     assert len(ran) == len(expected)
     assert ran == expected
     scenes = {scene for _, scene in expected}
-    assert {"scene.chanukah", "scene.omer", "scene.selichos"} <= scenes
+    assert {"scene.chanukah", "scene.omer"} <= scenes
+    # A Selichos entry left in a schedule is not run alongside any more.
+    assert "scene.selichos" not in scenes
     assert {"scene.purim", "scene.pesach_1", "scene.rosh_hashana_1__shabbos"} <= scenes
 
 

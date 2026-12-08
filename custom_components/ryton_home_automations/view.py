@@ -384,8 +384,20 @@ async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> 
             }
         )
 
+    # An entity hidden in the form is not listed on its room's page. It is
+    # still sent, marked, so that what an automation sets keeps its name.
+    hidden = scheduler.schedule.get("hidden_entities")
+    hidden = {entity for entity in hidden if isinstance(entity, str)} if isinstance(hidden, list) else set()
     rooms = [
-        {"id": room["id"], "name": room["name"], "floor": floor.get("name"), "entities": room["entities"]}
+        {
+            "id": room["id"],
+            "name": room["name"],
+            "floor": floor.get("name"),
+            "entities": [
+                {**entity, "hidden": True} if entity.get("entity_id") in hidden else entity
+                for entity in room["entities"]
+            ],
+        }
         for floor in floors
         for room in floor.get("rooms", [])
     ]
