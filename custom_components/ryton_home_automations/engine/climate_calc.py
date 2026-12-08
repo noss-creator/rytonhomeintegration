@@ -663,6 +663,22 @@ def by_room_sensor(target: float, own_reading: float | None, room_reading: float
     return target + max(-SENSOR_MOVE_MOST, min(SENSOR_MOVE_MOST, own_reading - room_reading))
 
 
+AWAY_BAND = 5.0  # how far over the away temperature the house heats before it stops
+
+
+def away_heat_on(target: float, indoor: float | None, was_on: bool) -> bool:
+    """Whether the house heats an away room itself, through a thermostat that
+    cannot be set as low as the away temperature.
+
+    The house is the thermostat: heating comes on once the room is under
+    the away temperature and goes off 5°F over it. With no room temperature
+    it is off.
+    """
+    if indoor is None:
+        return False
+    return indoor < target + AWAY_BAND if was_on else indoor < target
+
+
 SWITCH_BAND = 0.5  # how far past its target a plain switch runs before it turns
 
 

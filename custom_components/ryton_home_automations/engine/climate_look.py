@@ -34,6 +34,7 @@ from .climate_calc import (
     by_room_sensor,
     cutoffs,
     decide,
+    away_heat_on,
     decide_away,
     dehumidifier_on,
     dehumidifier_on_away,
@@ -219,6 +220,8 @@ class Seen:
     step: float = 1.0
     # Whether it can be reached at all.
     there: bool = True
+    # The lowest target a thermostat takes, where it says.
+    lowest: float | None = None
 
 
 @dataclass(frozen=True)
@@ -267,6 +270,10 @@ def thermostat_sets(
     device's own limit, so that only that side runs; with one temperature,
     the target. ``lowest`` and ``highest`` are the device's limits, in the
     house's unit, as ``target`` is.
+
+    A target outside the device's limits is sent as the nearest limit: a
+    thermostat refuses anything else, as an away temperature of 38 on one
+    that goes no lower than 50.
     """
     sent = mode
     combined = combined_mode(modes) if mode in (HEAT, COOL) else None
@@ -274,6 +281,10 @@ def thermostat_sets(
         sent = combined
     if target is None:
         return sent, {}
+    if lowest is not None and target < lowest:
+        target = lowest
+    if highest is not None and target > highest:
+        target = highest
     if combined is not None and ranged and lowest is not None and highest is not None:
         if mode == HEAT:
             return sent, {"target_temp_low": target, "target_temp_high": max(highest, target)}
@@ -831,6 +842,26 @@ def look(
                 if unit.system is not None and system == IDLE:
                     command, now_running = Command(IDLE), replace(was, mode=IDLE, drying=False)
                 command = device_target(house, device, command)
+            if (
+                is_away
+                and unit.kind in THERMOSTATS
+                and command.mode == HEAT
+                and command.target is not None
+                and read.lowest is not None
+                and command.target < read.lowest
+            ):
+                # The thermostat cannot be set as low as the away
+                # temperature. It is kept off, and the house heats the
+                # room itself: on under that temperature, at the lowest the
+                # thermostat takes, and off again a little over it.
+                heating = away_heat_on(command.target, indoor, was.on)
+                if heating:
+                    command = Command(HEAT, read.lowest)
+                    now_running = replace(now_running, mode=HEAT, on=True)
+                else:
+                    command = Command(IDLE)
+                    now_running = replace(was, mode=IDLE, drying=False, on=False)
+                line["house_driven"] = True
             if unit.kind in SWITCHES:
                 is_on = switch_on(command, indoor, was.on)
                 now_running = replace(now_running, on=is_on)

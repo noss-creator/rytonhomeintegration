@@ -285,6 +285,7 @@ class ClimateRunner:
             can_heat="heat" in modes or combined_mode(modes) is not None,
             can_cool="cool" in modes or combined_mode(modes) is not None,
             step=step if step and step > 0 else 1.0,
+            lowest=self._temperature(unit.entity_id, "min_temp"),
         )
 
     def _wind(self, setup: Setup) -> float | None:

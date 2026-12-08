@@ -513,6 +513,44 @@ def test_away_heating_kicks_in_below_the_temperature_chosen() -> None:
     assert (order.mode, order.target) == (HEAT, 55)
 
 
+def test_a_thermostat_that_cannot_go_that_low_is_driven_by_the_house() -> None:
+    """Away at 38 on a thermostat that takes no less than 50: it is kept off,
+    and the house heats by the room's temperature."""
+    setup = setup_of(house={"away_heat_below": 38})
+    away = ["climate.hall", "climate.study"]
+
+    def at(indoor, kept, hour):
+        seen = {"climate.hall": Seen(own=indoor, lowest=50)}
+        found = look(setup, kept, hours(hour), TUESDAY, sensor=20, seen=seen, away=away)
+        order = orders_of(found).get("climate.hall")
+        return found, (order.mode, order.target) if order else None
+
+    found, order = at(45, COLD, 0)
+    assert order == (IDLE, None)  # warm enough: off, not heated to 50
+    assert found.shown["climate.hall"]["house_driven"] is True
+    found, order = at(38.5, found.kept, 1)
+    assert order is None  # still off, nothing new to send
+    found, order = at(37.5, found.kept, 2)
+    assert order == (HEAT, 50)  # under 38: heating, at the lowest it takes
+    found, order = at(42.5, found.kept, 3)
+    assert order is None  # it goes on heating until 5 degrees over
+    found, order = at(43, found.kept, 4)
+    assert order == (IDLE, None)
+    # With no room temperature the house does not heat.
+    seen = {"climate.hall": Seen(own=None, lowest=50)}
+    blind = look(setup, COLD, NOW, TUESDAY, sensor=20, seen=seen, away=away)
+    assert orders_of(blind)["climate.hall"].mode == IDLE
+
+
+def test_a_thermostat_that_can_go_that_low_is_sent_the_away_temperature() -> None:
+    setup = setup_of(house={"away_heat_below": 55})
+    seen = {"climate.hall": Seen(own=60, lowest=50)}
+    away = look(setup, COLD, NOW, TUESDAY, sensor=45, seen=seen, away=["climate.hall", "climate.study"])
+    order = orders_of(away)["climate.hall"]
+    assert (order.mode, order.target) == (HEAT, 55)
+    assert "house_driven" not in away.shown["climate.hall"]
+
+
 def test_coming_back_sets_the_device_afresh() -> None:
     setup = setup_of(devices={"climate.hall": {"room": "hall"}})
     seen = {"climate.hall": Seen(own=70)}
@@ -854,3 +892,17 @@ def test_the_warmer_morning_is_kept_and_its_end_is_a_moment_to_look_at() -> None
     after = at(TUESDAY, "07:10")
     assert next_moment(after, nights, mornings, 30) is None
     assert next_moment(after, nights, mornings, 30, wake_up=True) == at(TUESDAY, "07:45")
+
+
+def test_a_target_outside_the_devices_limits_is_sent_as_the_nearest_limit() -> None:
+    modes = ("off", "heat", "cool")
+    # An away temperature of 38 on a thermostat that goes no lower than 50.
+    assert thermostat_sets(HEAT, 38, modes, lowest=50, highest=90) == (HEAT, {"temperature": 50})
+    assert thermostat_sets(COOL, 95, modes, lowest=50, highest=90) == (COOL, {"temperature": 90})
+    assert thermostat_sets(HEAT, 68, modes, lowest=50, highest=90) == (HEAT, {"temperature": 68})
+    # With no limits known, it is sent as it is.
+    assert thermostat_sets(HEAT, 38, modes) == (HEAT, {"temperature": 38})
+    ranged = ("off", "heat_cool")
+    assert thermostat_sets(HEAT, 38, ranged, ranged=True, lowest=50, highest=90) == (
+        "heat_cool", {"target_temp_low": 50, "target_temp_high": 90}
+    )
