@@ -3148,10 +3148,54 @@ class RytonSetupForm extends HTMLElement {
     try {
       this._app = await this._appService('app_status')
       this._appError = ''
+      await this._drawCode()
     } catch (error) {
       this._appError = `The app's account could not be read: ${error.message || error}`
     }
     this._render()
+  }
+
+  /**
+   * The set-up code as a QR code, for the phone to scan. The drawing is done
+   * by a file packed with the integration (see THIRD_PARTY.md); nothing is
+   * fetched from the internet. Where it cannot be drawn, the code is still
+   * there to be typed.
+   */
+  async _drawCode() {
+    const link = this._app && this._app.setup && this._app.setup.link
+    if (!link) {
+      this._code = null
+      return
+    }
+    if (this._code && this._code.link === link) return
+    this._code = null
+    try {
+      if (!this._qrcode) {
+        const file = new URL('./qrcode-generator.js', import.meta.url)
+        file.search = new URL(import.meta.url).search
+        this._qrcode = (await import(file.href)).default
+      }
+      const made = this._qrcode(0, 'M')
+      made.addData(link)
+      made.make()
+      const count = made.getModuleCount()
+      // The white edge a QR code needs round it to be read.
+      const edge = 4
+      let path = ''
+      for (let row = 0; row < count; row += 1) {
+        for (let column = 0; column < count; column += 1) {
+          if (made.isDark(row, column)) path += `M${column + edge},${row + edge}h1v1h-1z`
+        }
+      }
+      const size = count + edge * 2
+      // Black on white whatever the theme: a phone cannot read light on dark.
+      this._code = {
+        link,
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="240" height="240" role="img" aria-label="The set-up code as a QR code" shape-rendering="crispEdges" style="border-radius: 8px; flex: none;"><rect width="${size}" height="${size}" fill="#ffffff"/><path d="${path}" fill="#000000"/></svg>`,
+      }
+    } catch (error) {
+      this._code = null
+    }
   }
 
   async _appDo(work) {
@@ -3230,9 +3274,18 @@ class RytonSetupForm extends HTMLElement {
       setup = `
         <div class="card">
           <h3>Set-up code</h3>
-          <p>In the Ryton Home app, choose <strong>Enter the code by hand</strong> and type this code and the house's address.</p>
-          <p style="font-size: 1.8rem; font-weight: 700; letter-spacing: 0.08em; margin: 0;">${esc(app.setup.code)}</p>
-          <p class="muted">Good until ${esc(this._when(app.setup.until, false))}, for one phone. Pressing the button again makes a new code and ends this one.</p>
+          <div class="row" style="align-items: flex-start; gap: 16px;">
+            ${this._code && this._code.link === app.setup.link ? this._code.svg : ''}
+            <div style="flex: 1 1 240px; display: grid; gap: 10px;">
+              ${
+                this._code && this._code.link === app.setup.link
+                  ? '<p style="margin: 0;">In the Ryton Home app, choose <strong>Scan the set-up code</strong> and point the phone at this.</p><p class="muted" style="margin: 0;">Or choose <strong>Enter the set-up code by hand</strong>, and type this code and the house&#39;s address at home, below.</p>'
+                  : '<p style="margin: 0;">In the Ryton Home app, choose <strong>Enter the set-up code by hand</strong>, and type this code and the house&#39;s address at home, below.</p>'
+              }
+              <p style="font-size: 1.8rem; font-weight: 700; letter-spacing: 0.08em; margin: 0;">${esc(app.setup.code)}</p>
+              <p class="muted" style="margin: 0;">Good until ${esc(this._when(app.setup.until, false))}, for one phone. Making a new code ends this one.</p>
+            </div>
+          </div>
           ${app.setup.replaces ? '<p class="error">Using this code starts over: the new email and password take the place of the account below, and every phone is signed out.</p>' : ''}
         </div>`
     }
@@ -3260,7 +3313,7 @@ class RytonSetupForm extends HTMLElement {
         </div>`
     } else {
       account = `
-        <p>This house has no account for the app yet. The first phone makes it: press the button, and enter the code in the Ryton Home app.</p>
+        <p>This house has no account for the app yet. The first phone makes it: press the button, and scan the code with the Ryton Home app.</p>
         <div class="row"><button class="btn" data-app="setup" ${this._busy ? 'disabled' : ''}>${app.setup ? 'Make a new set-up code' : 'Set up the app'}</button></div>`
     }
 
