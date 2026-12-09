@@ -43,8 +43,11 @@ EMAIL = "family@example.com"
 PASSWORD = "a long enough password"
 
 
-async def _restart(house, entry_data):
-    """Start the integration again with a web server, as a real house has."""
+async def _restart(house, entry_data, owner=True):
+    """Start the integration again with a web server and an owner, as a real house has."""
+    if owner:
+        # The first user Home Assistant is given is its owner: whoever set the house up.
+        await house.hass.auth.async_create_user("The installer", group_ids=["system-admin"])
     await house.hass.config_entries.async_remove(house.entry.entry_id)
     await house.hass.async_block_till_done()
     house.entry = None
@@ -177,6 +180,21 @@ async def test_the_apps_user_is_no_administrator_and_has_no_password_in_home_ass
     assert not user.system_generated
     # Nothing Home Assistant's own login page could check.
     assert user.credentials == []
+
+
+async def test_a_home_assistant_with_no_owner_yet_makes_no_account(house, hass_client_no_auth):
+    """Else the app's user would be the first user, and Home Assistant makes that one the owner."""
+    await _restart(house, {}, owner=False)
+    hass = house.hass
+    client = await hass_client_no_auth()
+    setup = await admin(hass, "app_setup_code")
+    answer = await client.post(
+        f"{API}/account",
+        json={"setup_code": setup["code"], "email": EMAIL, "password": PASSWORD, "phone": "x"},
+    )
+    assert answer.status == 503 and (await answer.json())["code"] == "not_ready"
+    assert [user for user in await hass.auth.async_get_users() if user.name == APP_USER_NAME] == []
+    assert (await admin(hass, "app_status"))["account"] is False
 
 
 async def test_the_password_is_not_kept_as_it_was_typed(paired, hass_client_no_auth, hass_storage):

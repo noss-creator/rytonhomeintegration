@@ -173,6 +173,12 @@ class AppAccount:
         user_id = self._kept.get("user_id")
         user = await self.hass.auth.async_get_user(user_id) if user_id else None
         if user is None and create:
+            # Home Assistant makes the first user it is given the owner, who
+            # is an administrator. The app's user must never be that.
+            if not any(known.is_owner for known in await self.hass.auth.async_get_users()):
+                raise AccountError(
+                    "not_ready", "Home Assistant has no owner yet. Finish setting it up first."
+                )
             user = await self.hass.auth.async_create_user(APP_USER_NAME, group_ids=[GROUP_ID_USER])
             self._kept["user_id"] = user.id
             await self._store.async_save(self._kept)
@@ -227,10 +233,10 @@ class AppAccount:
         # Checked last, so that a mistyped email does not use the code up.
         self._door.use_setup_code(data.get("setup_code"), time.time())
 
-        kept = await self.hass.async_add_executor_job(scramble, password)
-        # Starting over: every phone of the account before is signed out.
         user = await self._async_user(create=True)
         assert user is not None
+        kept = await self.hass.async_add_executor_job(scramble, password)
+        # Starting over: every phone of the account before is signed out.
         for token in list(user.refresh_tokens.values()):
             self.hass.auth.async_remove_refresh_token(token)
         self._kept.update(
