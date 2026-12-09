@@ -63,6 +63,8 @@ class Syncer:
         self._services_read = False
         self._interval: CALLBACK_TYPE | None = None
         self.last_result = "not synced yet"
+        # The Ryton Home app's account, which tells the website its email and addresses.
+        self.app_account: Any = None
 
     @property
     def paired(self) -> bool:
@@ -101,6 +103,18 @@ class Syncer:
             self.hass, function, {"house_key": self._house_key, **payload}
         )
 
+    async def async_call_website(self, function: str, **payload: Any) -> Any:
+        """Call one of the house functions with this house's key."""
+        return await self._async_call(function, **payload)
+
+    async def async_send_once(self, what: str, function: str, mark: str, **payload: Any) -> None:
+        """Send something to the website unless this exact thing was sent already."""
+        await self._async_send(what, function, mark, **payload)
+
+    def was_sent(self, what: str) -> bool:
+        """Whether something of this kind was ever sent to the website."""
+        return what in self._sent
+
     # --- one round of syncing ---------------------------------------------
 
     async def async_sync(self) -> str:
@@ -114,6 +128,8 @@ class Syncer:
             await self._async_send_preview()
             await self._async_send_report()
             await self._async_send_climate_log()
+            if self.app_account is not None:
+                await self.app_account.async_tell_website()
         except WebsiteRefused as err:
             # The key no longer works, or the website refused something.
             self.last_result = f"the website refused: {err}"

@@ -266,6 +266,28 @@
           "description": "Or a clock time, the same every night."
         }
       }
+    },
+    "app_status": {
+      "name": "Ryton Home app: status",
+      "description": "For administrators. The app's account as it stands: its email, the phones signed in, and the house's addresses."
+    },
+    "app_setup_code": {
+      "name": "Ryton Home app: set-up code",
+      "description": "For administrators. Makes the set-up code the first phone scans. It is good for 15 minutes and for one use. Used while the house has an account, it starts over: every phone is signed out."
+    },
+    "app_sign_out_phone": {
+      "name": "Ryton Home app: sign a phone out",
+      "description": "For administrators. Signs one phone out of the app.",
+      "fields": {
+        "phone": {
+          "name": "Phone",
+          "description": "The phone's id, from the status."
+        }
+      }
+    },
+    "app_remove_account": {
+      "name": "Ryton Home app: remove the account",
+      "description": "For administrators. Removes the app's account. Every phone is signed out."
     }
   }
 }

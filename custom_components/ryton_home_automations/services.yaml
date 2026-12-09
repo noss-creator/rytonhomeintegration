@@ -210,3 +210,16 @@ set_room_night:
       required: false
       selector:
         time:
+
+app_status:
+
+app_setup_code:
+
+app_sign_out_phone:
+  fields:
+    phone:
+      required: true
+      selector:
+        text:
+
+app_remove_account:

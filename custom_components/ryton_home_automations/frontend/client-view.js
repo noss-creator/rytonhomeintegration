@@ -1,5 +1,5 @@
-// The client's view of Ryton Home Automations, and the administrator's link
-// to the setup form. Plain JavaScript, with no build step and nothing fetched
+// The client's view of Ryton Home Automations, and the administrator's page:
+// the link to the setup form and the Ryton Home app's account. Plain JavaScript, with no build step and nothing fetched
 // from the internet.
 //
 // The view reads the upcoming schedule from the integration and makes
@@ -3093,6 +3093,10 @@ class RytonClientView extends HTMLElement {
   }
 }
 
+/**
+ * The administrator's page: the link to the setup form on the website, and
+ * the Ryton Home app's account. Clients do not see this page.
+ */
 class RytonSetupForm extends HTMLElement {
   set panel(panel) {
     this._panel = panel
@@ -3100,9 +3104,11 @@ class RytonSetupForm extends HTMLElement {
   }
 
   set hass(hass) {
+    const first = !this._hass
     this._hass = hass
     const button = this.shadowRoot && this.shadowRoot.querySelector('ha-menu-button')
     if (button) button.hass = hass
+    if (first) this._loadApp()
   }
 
   set narrow(narrow) {
@@ -3110,8 +3116,163 @@ class RytonSetupForm extends HTMLElement {
   }
 
   connectedCallback() {
-    if (!this.shadowRoot) this.attachShadow({ mode: 'open' })
+    if (!this.shadowRoot) {
+      this.attachShadow({ mode: 'open' })
+      this.shadowRoot.addEventListener('click', (event) => this._onClick(event))
+    }
     this._render()
+    if (this._hass) this._loadApp()
+    // A set-up code runs out by itself, so the page looks again while one is out.
+    this._timer = setInterval(() => {
+      if (this._app && this._app.setup) this._loadApp()
+    }, 30000)
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._timer)
+  }
+
+  async _appService(service, data = {}, wantAnswer = true) {
+    const answer = await this._hass.callWS({
+      type: 'call_service',
+      domain: DOMAIN,
+      service,
+      service_data: data,
+      return_response: wantAnswer,
+    })
+    return answer && answer.response
+  }
+
+  async _loadApp() {
+    if (!this._hass) return
+    try {
+      this._app = await this._appService('app_status')
+      this._appError = ''
+    } catch (error) {
+      this._appError = `The app's account could not be read: ${error.message || error}`
+    }
+    this._render()
+  }
+
+  async _appDo(work) {
+    this._busy = true
+    this._ask = null
+    this._appError = ''
+    this._render()
+    try {
+      await work()
+    } catch (error) {
+      this._appError = String(error.message || error)
+    }
+    this._busy = false
+    await this._loadApp()
+  }
+
+  _onClick(event) {
+    const target = event.target.closest('[data-app]')
+    if (!target || this._busy) return
+    const id = target.dataset.id
+    switch (target.dataset.app) {
+      case 'ask':
+        this._ask = { what: target.dataset.what, id }
+        return this._render()
+      case 'cancel':
+        this._ask = null
+        return this._render()
+      case 'setup':
+        return this._appDo(() => this._appService('app_setup_code'))
+      case 'sign-out':
+        return this._appDo(() => this._appService('app_sign_out_phone', { phone: id }, false))
+      case 'remove':
+        return this._appDo(() => this._appService('app_remove_account', {}, false))
+      default:
+        return undefined
+    }
+  }
+
+  _when(iso, withDate = true) {
+    if (!iso) return 'never'
+    const at = new Date(iso)
+    const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    return withDate ? `${at.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}, ${time}` : time
+  }
+
+  /** A button that asks first: pressed once it shows what will happen, with Yes and Cancel. */
+  _asking(what, id, button, warning, yes, action) {
+    const ask = this._ask
+    if (ask && ask.what === what && (ask.id || '') === (id || '')) {
+      return `<div class="row"><span>${esc(warning)}</span>
+        <button class="btn danger" data-app="${action}" data-id="${esc(id || '')}">${esc(yes)}</button>
+        <button class="btn ghost" data-app="cancel">Cancel</button></div>`
+    }
+    return `<button class="btn ghost" data-app="ask" data-what="${what}" data-id="${esc(id || '')}" ${this._busy ? 'disabled' : ''}>${esc(button)}</button>`
+  }
+
+  _appCard() {
+    const app = this._app
+    const error = this._appError ? `<p class="error" role="alert">${esc(this._appError)}</p>` : ''
+    if (!app) {
+      return `<section class="card"><h2>The Ryton Home app</h2>${error || '<p class="muted">Reading the house…</p>'}</section>`
+    }
+    const addresses = `
+      <div class="facts">
+        <span class="muted">At home</span>
+        <span>${app.home ? esc(app.home) : '<span class="error">Home Assistant gave no address. Set its local network address under Settings, System, Network.</span>'}</span>
+        <span class="muted">From outside</span>
+        <span>${app.outside ? esc(app.outside) : 'None. The app will work only at home until an outside address is entered in the setup form\'s Settings and published.'}</span>
+      </div>`
+    const paired = app.paired
+      ? ''
+      : '<p class="muted">This house is not paired with the website, so it cannot email a code: only the first phone can be set up.</p>'
+
+    let setup = ''
+    if (app.setup) {
+      setup = `
+        <div class="card">
+          <h3>Set-up code</h3>
+          <p>In the Ryton Home app, choose <strong>Enter the code by hand</strong> and type this code and the house's address.</p>
+          <p style="font-size: 1.8rem; font-weight: 700; letter-spacing: 0.08em; margin: 0;">${esc(app.setup.code)}</p>
+          <p class="muted">Good until ${esc(this._when(app.setup.until, false))}, for one phone. Pressing the button again makes a new code and ends this one.</p>
+          ${app.setup.replaces ? '<p class="error">Using this code starts over: the new email and password take the place of the account below, and every phone is signed out.</p>' : ''}
+        </div>`
+    }
+
+    let account
+    if (app.account) {
+      const phones = app.phones.length
+        ? app.phones
+            .map(
+              (phone) => `
+            <div class="line" style="cursor: default;">
+              <span><strong>${esc(phone.name)}</strong><br><span class="muted">Signed in ${esc(this._when(phone.added))} · last used ${esc(this._when(phone.last_used))}</span></span>
+              ${this._asking('sign-out', phone.id, 'Sign out', 'Sign this phone out?', 'Yes, sign it out', 'sign-out')}
+            </div>`,
+            )
+            .join('')
+        : '<p class="muted">No phone is signed in.</p>'
+      account = `
+        <p>The account's email is <strong>${esc(app.email)}</strong>. Another phone signs in with that email, the password, and a code sent to the email. It needs no set-up code.</p>
+        <h3>Phones signed in</h3>
+        ${phones}
+        <div class="row">
+          ${this._asking('setup', '', 'Start over with a new account…', 'This makes a set-up code. Once it is used, every phone is signed out.', 'Make the code', 'setup')}
+          ${this._asking('remove', '', 'Remove the account…', 'This signs every phone out, and the app cannot be used until an account is made again.', 'Yes, remove it', 'remove')}
+        </div>`
+    } else {
+      account = `
+        <p>This house has no account for the app yet. The first phone makes it: press the button, and enter the code in the Ryton Home app.</p>
+        <div class="row"><button class="btn" data-app="setup" ${this._busy ? 'disabled' : ''}>${app.setup ? 'Make a new set-up code' : 'Set up the app'}</button></div>`
+    }
+
+    return `<section class="card">
+        <h2>The Ryton Home app</h2>
+        ${error}
+        ${setup}
+        ${account}
+        <h3>This house's addresses</h3>
+        ${addresses}
+        ${paired}
+      </section>`
   }
 
   _render() {
@@ -3126,6 +3287,7 @@ class RytonSetupForm extends HTMLElement {
           <p>This house's schedule is set up on the Ryton Home Automations website. It opens in a new tab and needs the installer's login.</p>
           <div><a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open the setup form</a></div>
         </section>
+        ${this._appCard()}
       </main>`
     const button = this.shadowRoot.querySelector('ha-menu-button')
     if (button) {

@@ -13,13 +13,14 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.start import async_at_started
 from homeassistant.loader import async_get_integration
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .app import AppAccount, async_forget_app, async_remove_app, async_setup_app
 from .calendar_reader import async_read_calendar
 from .const import DEFAULT_SCHEDULE_FILE, DOMAIN
 from .engine.calendar_snapshot import CalendarDataError
@@ -57,6 +58,17 @@ SERVICE_END_AWAY = "end_away"
 SERVICE_SUSPEND_CLIMATE = "suspend_climate"
 SERVICE_RESUME_CLIMATE = "resume_climate"
 SERVICE_SET_CLIMATE = "set_climate"
+# The Ryton Home app's account, for administrators only.
+SERVICE_APP_STATUS = "app_status"
+SERVICE_APP_SETUP_CODE = "app_setup_code"
+SERVICE_APP_SIGN_OUT_PHONE = "app_sign_out_phone"
+SERVICE_APP_REMOVE_ACCOUNT = "app_remove_account"
+APP_SERVICES = (
+    SERVICE_APP_STATUS,
+    SERVICE_APP_SETUP_CODE,
+    SERVICE_APP_SIGN_OUT_PHONE,
+    SERVICE_APP_REMOVE_ACCOUNT,
+)
 
 ADD_CHANGE_SCHEMA = vol.Schema({vol.Required("change"): dict})
 REMOVE_CHANGE_SCHEMA = vol.Schema({vol.Required("id"): cv.string})
@@ -108,6 +120,7 @@ SET_CLIMATE_SCHEMA = vol.Schema(
         vol.Optional("wake_up"): cv.boolean,
     }
 )
+APP_SIGN_OUT_PHONE_SCHEMA = vol.Schema({vol.Required("phone"): cv.string})
 DAYS_IN_DATES_SCHEMA = vol.Schema(
     {vol.Required("from"): cv.date, vol.Required("until"): cv.date}
 )
@@ -183,6 +196,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     integration = await async_get_integration(hass, DOMAIN)
     await async_setup_view(hass, scheduler, syncer, str(integration.version))
+    app_account = AppAccount(hass, entry, syncer, scheduler, str(integration.version))
+    await app_account.async_load()
+    syncer.app_account = app_account
+    async_setup_app(hass, app_account)
 
     async def handle_preview(call: ServiceCall) -> ServiceResponse:
         """Work out the day and the times of a span of dates. Switches nothing."""
@@ -435,7 +452,44 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "days": [{"day": day_id, "dates": dates} for day_id, dates in found.items()]
         }
 
+    async def require_admin(call: ServiceCall) -> None:
+        """The app's account is the administrator's to set up, not a client's or a phone's."""
+        if call.context.user_id is None:
+            return
+        user = await hass.auth.async_get_user(call.context.user_id)
+        if user is None or not user.is_admin:
+            raise Unauthorized(context=call.context)
+
+    async def handle_app_status(call: ServiceCall) -> ServiceResponse:
+        """The app's account as it stands: its email, the phones signed in, the addresses."""
+        await require_admin(call)
+        return await app_account.async_status()
+
+    async def handle_app_setup_code(call: ServiceCall) -> ServiceResponse:
+        """Make the set-up code the first phone scans. Good for some minutes, and for one use."""
+        await require_admin(call)
+        return app_account.async_new_setup_code()
+
+    async def handle_app_sign_out_phone(call: ServiceCall) -> ServiceResponse:
+        await require_admin(call)
+        return {"signed_out": await app_account.async_sign_out_phone(call.data["phone"])}
+
+    async def handle_app_remove_account(call: ServiceCall) -> ServiceResponse:
+        """Remove the app's account. Every phone is signed out."""
+        await require_admin(call)
+        await app_account.async_remove_account()
+        return {"removed": True}
+
     for name, handler, schema, response in (
+        (SERVICE_APP_STATUS, handle_app_status, None, SupportsResponse.ONLY),
+        (SERVICE_APP_SETUP_CODE, handle_app_setup_code, None, SupportsResponse.ONLY),
+        (
+            SERVICE_APP_SIGN_OUT_PHONE,
+            handle_app_sign_out_phone,
+            APP_SIGN_OUT_PHONE_SCHEMA,
+            SupportsResponse.OPTIONAL,
+        ),
+        (SERVICE_APP_REMOVE_ACCOUNT, handle_app_remove_account, None, SupportsResponse.OPTIONAL),
         (SERVICE_ADD_CHANGE, handle_add_change, ADD_CHANGE_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_REMOVE_CHANGE, handle_remove_change, REMOVE_CHANGE_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_LIST_CHANGES, handle_list_changes, None, SupportsResponse.ONLY),
@@ -521,6 +575,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """
     for name in ("state", "sync", "changes", "climate"):
         await Store(hass, 1, f"{DOMAIN}.{name}").async_remove()
+    await async_forget_app(hass)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -528,6 +583,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
     async_remove_view(hass)
+    async_remove_app(hass)
     hass.services.async_remove(DOMAIN, SERVICE_PREVIEW)
     hass.services.async_remove(DOMAIN, SERVICE_RELOAD_SCHEDULE)
     hass.services.async_remove(DOMAIN, SERVICE_RUN_THROUGH)
@@ -546,6 +602,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         SERVICE_SUSPEND_CLIMATE,
         SERVICE_RESUME_CLIMATE,
         SERVICE_SET_CLIMATE,
+        *APP_SERVICES,
     ):
         hass.services.async_remove(DOMAIN, name)
     return True

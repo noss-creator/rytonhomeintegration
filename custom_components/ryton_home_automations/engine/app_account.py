@@ -1,0 +1,285 @@
+"""The Ryton Home app's account: its password, the set-up code, and the codes
+emailed to a phone that is signing in.
+
+A house has one account, an email and a password. The first phone makes it
+with a set-up code an administrator is shown. Every phone after that signs
+in with the email, the password and a code sent to the email.
+
+Nothing here knows of Home Assistant, the website or the clock: the moment is
+passed in, in seconds, so every rule can be tested. What is kept between a
+phone's steps is kept in memory only. After a restart a phone starts its
+sign-in again.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import re
+import secrets
+from typing import Any
+
+# How long a set-up code is good for, and how many wrong tries end it.
+SETUP_SECONDS = 15 * 60
+SETUP_TRIES = 5
+# How long an emailed code is good for, and how many wrong tries end it.
+CODE_SECONDS = 10 * 60
+CODE_TRIES = 5
+# This many wrong passwords within the span lock signing in for the span.
+WRONG_PASSWORDS = 5
+LOCK_SECONDS = 15 * 60
+# The most emails sent in an hour.
+EMAILS_AN_HOUR = 5
+
+MIN_PASSWORD = 8
+MAX_PASSWORD = 200
+MAX_EMAIL = 200
+MAX_PHONE_NAME = 60
+
+# No 0, 1, I or O: a set-up code can be read off a screen and typed.
+_SETUP_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+_SETUP_LENGTH = 10
+
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+# What scrambling a password costs. Kept with each password, so that it can
+# be raised later without locking anyone out.
+_SCRYPT = {"n": 2**14, "r": 8, "p": 1}
+
+
+class AccountError(Exception):
+    """A phone's request was refused. ``code`` is for the app, ``message`` for a person."""
+
+    def __init__(self, code: str, message: str, retry_after: int | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.retry_after = retry_after
+
+
+# --- what a phone sends -----------------------------------------------------
+
+
+def clean_email(email: Any) -> str:
+    """An email as it is kept and compared: trimmed, in small letters."""
+    if not isinstance(email, str):
+        raise AccountError("bad_email", "Enter an email address.")
+    cleaned = email.strip().lower()
+    if len(cleaned) > MAX_EMAIL or not _EMAIL.match(cleaned):
+        raise AccountError("bad_email", "That does not look like an email address.")
+    return cleaned
+
+
+def check_new_password(password: Any) -> str:
+    if not isinstance(password, str) or len(password) < MIN_PASSWORD:
+        raise AccountError(
+            "weak_password", f"The password needs at least {MIN_PASSWORD} characters."
+        )
+    if len(password) > MAX_PASSWORD:
+        raise AccountError("weak_password", "That password is too long.")
+    return password
+
+
+def clean_phone_name(name: Any) -> str:
+    """The name a phone gives itself, as shown to the administrator."""
+    if not isinstance(name, str):
+        return "A phone"
+    cleaned = " ".join(name.split())[:MAX_PHONE_NAME]
+    return cleaned or "A phone"
+
+
+def clean_setup_code(code: Any) -> str:
+    """A set-up code as typed: any dashes and spaces are dropped."""
+    if not isinstance(code, str):
+        return ""
+    return re.sub(r"[\s-]", "", code).upper()
+
+
+def show_setup_code(code: str) -> str:
+    """A set-up code as shown, in two halves: ABCDE-FGHJK."""
+    half = len(code) // 2
+    return f"{code[:half]}-{code[half:]}"
+
+
+# --- the password -----------------------------------------------------------
+
+
+def scramble(password: str, salt: bytes | None = None) -> dict[str, Any]:
+    """A password as it is kept. The password cannot be read back from it."""
+    salt = salt if salt is not None else secrets.token_bytes(16)
+    made = hashlib.scrypt(password.encode("utf-8"), salt=salt, dklen=32, **_SCRYPT)
+    return {"salt": salt.hex(), "hash": made.hex(), **_SCRYPT}
+
+
+def matches(password: Any, kept: Any) -> bool:
+    """Whether a password is the one that was scrambled."""
+    if not isinstance(password, str) or not isinstance(kept, dict):
+        return False
+    try:
+        made = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=bytes.fromhex(kept["salt"]),
+            dklen=32,
+            n=int(kept["n"]),
+            r=int(kept["r"]),
+            p=int(kept["p"]),
+        )
+        return hmac.compare_digest(made, bytes.fromhex(kept["hash"]))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+# --- what is remembered between a phone's steps ---------------------------------
+
+
+class Door:
+    """The set-up code, the wrong passwords counted, and the emailed codes waiting."""
+
+    def __init__(self) -> None:
+        self._setup: dict[str, Any] | None = None
+        self._wrong: list[float] = []
+        self._locked_until = 0.0
+        self._emails: list[float] = []
+        self._waiting: dict[str, dict[str, Any]] = {}
+
+    # The set-up code.
+
+    def new_setup_code(self, now: float) -> tuple[str, float]:
+        """Make a set-up code, in place of any made before. Returns it and when it ends."""
+        code = "".join(secrets.choice(_SETUP_LETTERS) for _ in range(_SETUP_LENGTH))
+        self._setup = {"code": code, "until": now + SETUP_SECONDS, "tries": 0}
+        return code, self._setup["until"]
+
+    def setup_code(self, now: float) -> tuple[str, float] | None:
+        """The set-up code that is good now, if there is one."""
+        if self._setup is None or now >= self._setup["until"]:
+            self._setup = None
+            return None
+        return self._setup["code"], self._setup["until"]
+
+    def use_setup_code(self, code: Any, now: float) -> None:
+        """Accept a set-up code, once. A wrong one counts against the code that is out."""
+        refused = AccountError(
+            "bad_code",
+            "That set-up code is not right, or it has run out. Ask for a new one.",
+        )
+        if self.setup_code(now) is None:
+            raise refused
+        assert self._setup is not None
+        if not hmac.compare_digest(clean_setup_code(code), self._setup["code"]):
+            self._setup["tries"] += 1
+            if self._setup["tries"] >= SETUP_TRIES:
+                self._setup = None
+            raise refused
+        self._setup = None
+
+    # Wrong passwords.
+
+    def check_not_locked(self, now: float) -> None:
+        if now < self._locked_until:
+            wait = int(self._locked_until - now) + 1
+            raise AccountError(
+                "locked",
+                "Too many wrong tries. Signing in is locked for a while.",
+                retry_after=wait,
+            )
+
+    def wrong_password(self, now: float) -> None:
+        self._wrong = [at for at in self._wrong if now - at < LOCK_SECONDS] + [now]
+        if len(self._wrong) >= WRONG_PASSWORDS:
+            self._wrong = []
+            self._locked_until = now + LOCK_SECONDS
+
+    def right_password(self) -> None:
+        self._wrong = []
+
+    # Emailed codes.
+
+    def new_challenge(self, purpose: str, phone: str, now: float) -> tuple[str, str]:
+        """Start waiting for a code. Returns the challenge's name and the code to email."""
+        self._emails = [at for at in self._emails if now - at < 3600]
+        if len(self._emails) >= EMAILS_AN_HOUR:
+            raise AccountError(
+                "too_many_emails",
+                "Too many codes were sent. Wait an hour and try again.",
+                retry_after=int(3600 - (now - self._emails[0])) + 1,
+            )
+        self._emails.append(now)
+        self._waiting = {
+            name: held for name, held in self._waiting.items() if now < held["until"]
+        }
+        name = secrets.token_urlsafe(24)
+        code = f"{secrets.randbelow(10**6):06d}"
+        self._waiting[name] = {
+            "purpose": purpose,
+            "phone": phone,
+            "code": code,
+            "until": now + CODE_SECONDS,
+            "tries": 0,
+        }
+        return name, code
+
+    @staticmethod
+    def empty_challenge() -> str:
+        """A challenge's name that no code answers, for an email that has no account.
+
+        The phone is answered the same way whether or not the email is known.
+        """
+        return secrets.token_urlsafe(24)
+
+    def forget_challenge(self, name: str) -> None:
+        """Stop waiting, where the email could not be sent."""
+        self._waiting.pop(name, None)
+        if self._emails:
+            self._emails.pop()
+
+    def answer(self, name: Any, code: Any, purpose: str, now: float) -> str:
+        """Accept an emailed code, once. Returns the phone's name."""
+        refused = AccountError("bad_code", "That code is not right.")
+        held = self._waiting.get(name) if isinstance(name, str) else None
+        if held is None or held["purpose"] != purpose:
+            raise refused
+        if now >= held["until"]:
+            del self._waiting[name]
+            raise AccountError("expired", "That code has run out. Start again.")
+        given = re.sub(r"\s", "", code) if isinstance(code, str) else ""
+        if not hmac.compare_digest(given, held["code"]):
+            held["tries"] += 1
+            if held["tries"] >= CODE_TRIES:
+                del self._waiting[name]
+                raise AccountError(
+                    "expired", "Too many wrong tries. Start again for a new code."
+                )
+            raise refused
+        del self._waiting[name]
+        return held["phone"]
+
+
+# --- the set-up code as a QR code ---------------------------------------------
+
+
+def setup_link(
+    code: str, house_id: str, name: str, home: str | None, outside: str | None
+) -> str:
+    """What the QR code holds: the set-up code, and where the house is.
+
+    The app reads it; it is also a link that opens the app.
+    """
+    from urllib.parse import urlencode
+
+    parts = {"v": "1", "c": code, "h": house_id, "n": name}
+    if home:
+        parts["i"] = home
+    if outside:
+        parts["o"] = outside
+    return f"rytonhome://setup?{urlencode(parts)}"
+
+
+def clean_address(address: Any) -> str | None:
+    """An address of the house as the app uses it: http or https, no path, no ending slash."""
+    if not isinstance(address, str):
+        return None
+    found = re.match(r"^\s*(https?://[^/\s?#]+)/?\s*$", address, re.IGNORECASE)
+    if found is None:
+        return None
+    return found.group(1)
