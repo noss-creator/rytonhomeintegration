@@ -40,7 +40,7 @@ from .engine.away import (
     schedule_presets,
 )
 from .engine.changes import AWAY, MEAL_OUT
-from .engine.day_list import build_day_list
+from .engine.day_list import build_day_list, resolve_schedule_day
 from .engine.preview import LOOK_AHEAD_DAYS, LOOK_BACK_DAYS
 from .engine.describe import (
     automation_title,
@@ -239,8 +239,39 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
                     }
             except Exception:  # noqa: BLE001 - the view still shows the rest
                 shabbos = None
+        # The Shabbos before Shabbos Hagadol, in the week it ends: whether the
+        # client can have it, and its Friday, run as Shabbos Hagadol.
+        hagadol = None
+        if calendar is not None:
+            saturday = today + timedelta(days=(5 - today.weekday()) % 7)
+            try:
+                can = [
+                    day
+                    for day in (saturday - timedelta(days=1), saturday)
+                    if resolve_schedule_day(schedule, day, calendar).can_be_hagadol
+                ]
+                if saturday in can:
+                    mine = next(
+                        (
+                            change
+                            for change in changes
+                            if isinstance(change, dict)
+                            and change.get("kind") == "day_as"
+                            and change.get("day") == "shabbos_hagadol"
+                            and change.get("until") == saturday.isoformat()
+                        ),
+                        None,
+                    )
+                    hagadol = {
+                        "from": can[0].isoformat(),
+                        "shabbos": saturday.isoformat(),
+                        "id": mine["id"] if mine else None,
+                    }
+            except Exception:  # noqa: BLE001 - the view still shows the rest
+                hagadol = None
         return {
             "shabbos": shabbos,
+            "before_hagadol": hagadol,
             "away": away,
             "away_planned": planned,
             # Home for some dates inside an away with no end, on now or planned.
@@ -410,6 +441,7 @@ async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> 
                 # Why this date runs Sunday, or this Friday Sunday's Morning:
                 # "client" or "holiday". And whether the client can choose it.
                 "as_sunday": day_list.day.as_sunday,
+                "as_hagadol": day_list.day.as_hagadol,
                 "sunday_morning": day_list.day.sunday_morning,
                 "can_be_sunday": day_list.day.can_be_sunday,
                 "rooms_off": sorted(day_list.rooms_off),

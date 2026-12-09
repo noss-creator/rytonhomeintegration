@@ -38,13 +38,14 @@ from .changes import (
     SHABBOS,
     SIMCHA,
     TIME,
+    runs_as_hagadol,
     runs_as_sunday,
     active_changes,
     rooms_off_for,
 )
 from .calendar_snapshot import CalendarDataError
 from .calendar_source import CalendarSource
-from .day_resolver import ResolvedDay, UnresolvedDayError, resolve_day
+from .day_resolver import ResolvedDay, UnresolvedDayError, matches, resolve_day
 from .scenes import expand_scenes, schedule_scenes
 from .day_tables import CHOL_HAMOED, FRIDAY, WEEKDAY, table_for
 from .legal_holidays import is_legal_holiday
@@ -445,8 +446,14 @@ def resolve_schedule_day(
     source: CalendarSource,
     lenient: bool = False,
     as_sunday: bool = False,
+    as_hagadol: bool = False,
 ) -> Any:
     """Return which of the schedule's days ``day`` is. No times are worked out.
+
+    ``as_hagadol`` says that a change of the client's has the Shabbos before
+    Shabbos Hagadol, and its Friday, run as Shabbos Hagadol and its Friday.
+    It is so only where the schedule leaves that date a regular Shabbos or
+    Friday, and has Shabbos Hagadol, or its Friday, switched on.
 
     ``as_sunday`` says that a change of the client's has this date run as
     Sunday. It is so only on a plain weekday; on a plain Friday, only the
@@ -466,6 +473,21 @@ def resolve_schedule_day(
         lambda day_id: isinstance(schedule["days"].get(day_id), Mapping)
         and schedule["days"][day_id].get("enabled") is False,
     )
+    like = _HAGADOL_FOR.get(resolved.regular_day)
+    if resolved.occasion is None and resolved.day_id == resolved.regular_day and like:
+        before, hagadol = like
+        theirs = schedule["days"].get(hagadol)
+        if (
+            isinstance(theirs, Mapping)
+            and theirs.get("enabled") is not False
+            and any(
+                variant.id == before and matches(variant, source.hebrew_date(day), day.weekday())
+                for variant in (*table.shabbos_variants, *table.friday_variants)
+            )
+        ):
+            resolved = replace(resolved, can_be_hagadol=True)
+            if as_hagadol:
+                resolved = replace(resolved, day_id=hagadol, as_hagadol=True)
     sunday = schedule["days"].get(SUNDAY)
     sunday_on = isinstance(sunday, Mapping) and sunday.get("enabled") is not False
     # A legal holiday runs Sunday where the house has that on, and the client
@@ -508,6 +530,13 @@ def resolve_schedule_day(
 
 
 SUNDAY = "sunday"
+
+# For a regular Shabbos and Friday: the day it is a week before Shabbos
+# Hagadol, and the day it runs as where the client chooses so.
+_HAGADOL_FOR = {
+    "shabbos": ("shabbos_before_hagadol", "shabbos_hagadol"),
+    FRIDAY: ("erev_shabbos_before_hagadol", "erev_shabbos_hagadol"),
+}
 
 # The days of the week a day can be added on, by ``date.weekday()``.
 _WEEKDAYS = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3}
@@ -768,7 +797,12 @@ def _base_list(
 
     table = table_for(settings.get("yom_tov_days"), settings.get("purim"))
     resolved = resolve_schedule_day(
-        schedule, day, source, lenient, as_sunday=runs_as_sunday(changes, day)
+        schedule,
+        day,
+        source,
+        lenient,
+        as_sunday=runs_as_sunday(changes, day),
+        as_hagadol=runs_as_hagadol(changes, day),
     )
     entry = _day_entry(schedule, resolved.day_id, lenient)
     if resolved.sunday_morning:

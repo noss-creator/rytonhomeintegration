@@ -26,8 +26,11 @@ SIMCHA = "simcha"
 AWAY = "away"
 MEAL_OUT = "meal_out"
 DAY_PARTY = "day_party"
-# One date runs as another day of the schedule: a weekday as Sunday.
+# A date runs as another day of the schedule: a weekday as Sunday, or the
+# Shabbos before Shabbos Hagadol, with its Friday, as Shabbos Hagadol.
 DAY_AS = "day_as"
+AS_SUNDAY = "sunday"
+AS_HAGADOL = "shabbos_hagadol"
 KINDS = (TIME, ROOM, ROOM_SWITCH, SHABBOS, SIMCHA, AWAY, MEAL_OUT, DAY_PARTY, DAY_AS)
 
 _MEALS = ("night", "day", "shalosh_seudos", "first_seuda", "seuda_hamafsekes", "seuda")
@@ -184,9 +187,13 @@ def check_change(change: Any) -> None:
         if change["from"] != change["until"]:
             raise ChangeError("A day party is for one date")
     elif kind == DAY_AS:
-        if change.get("day") != "sunday":
-            raise ChangeError("A date can be run as Sunday only")
-        if change["from"] != change["until"]:
+        if change.get("day") == AS_HAGADOL:
+            # The Friday and its Shabbos, or the Shabbos alone.
+            if _date(change, "until") - _date(change, "from") > timedelta(days=1):
+                raise ChangeError("Running Shabbos as Shabbos Hagadol is for a Friday and its Shabbos")
+        elif change.get("day") != AS_SUNDAY:
+            raise ChangeError("A date can be run as Sunday or as Shabbos Hagadol only")
+        elif change["from"] != change["until"]:
             raise ChangeError("Running a date as Sunday is for one date")
     elif kind == SIMCHA:
         # The time the client entered. One with none uses the schedule's simcha time.
@@ -252,16 +259,25 @@ def active_changes(changes: Iterable[Any], day: date, day_id: str) -> list[Chang
     return found
 
 
-def runs_as_sunday(changes: Iterable[Any], day: date) -> bool:
-    """Whether a change of the client's has ``day`` run as Sunday."""
+def _runs_as(changes: Iterable[Any], day: date, what: str) -> bool:
     for change in changes:
         try:
             check_change(change)
         except ChangeError:
             continue
-        if change["kind"] == DAY_AS and covers(change, day):
+        if change["kind"] == DAY_AS and change["day"] == what and covers(change, day):
             return True
     return False
+
+
+def runs_as_sunday(changes: Iterable[Any], day: date) -> bool:
+    """Whether a change of the client's has ``day`` run as Sunday."""
+    return _runs_as(changes, day, AS_SUNDAY)
+
+
+def runs_as_hagadol(changes: Iterable[Any], day: date) -> bool:
+    """Whether a change of the client's has ``day`` run as Shabbos Hagadol or its Friday."""
+    return _runs_as(changes, day, AS_HAGADOL)
 
 
 def still_wanted(changes: Iterable[Any], today: date) -> list[Any]:

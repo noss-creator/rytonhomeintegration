@@ -457,6 +457,8 @@ class RytonClientView extends HTMLElement {
       what = change.week === 'late' ? 'Late Shabbos (at candle lighting)' : `Early Shabbos, starting at ${(change.start || {}).at ? this._t(change.start.at) : '?'}`
     } else if (change.kind === 'day_party') {
       what = `Day party: After day seuda at ${this._t(String(change.at || '').slice(0, 5))} in the day party rooms`
+    } else if (change.kind === 'day_as' && change.day === 'shabbos_hagadol') {
+      what = 'This Shabbos runs like Shabbos Hagadol'
     } else if (change.kind === 'day_as') {
       what = "Runs the Sunday schedule (on a Friday, Sunday's Morning)"
     } else if (change.kind === 'simcha') {
@@ -835,6 +837,7 @@ class RytonClientView extends HTMLElement {
           ${day.day_name ? `<span class="tag">${esc(day.day_name)}</span>` : ''}
           ${day.shabbos_start ? `<span class="tag">Shabbos starts ${esc(this._t(day.shabbos_start.slice(11, 16)))}</span>` : ''}
           ${day.as_sunday === 'holiday' ? `<span class="tag">Legal holiday: ${day.sunday_morning ? "Sunday's Morning" : 'Sunday schedule'}</span>` : ''}
+          ${day.as_hagadol ? '<span class="tag">Like Shabbos Hagadol, by your choice</span>' : ''}
           ${day.as_sunday === 'client' ? `<span class="tag">${day.sunday_morning ? "Sunday's Morning, by your choice" : 'Sunday schedule, by your choice'}</span>` : ''}
         </div>
         ${this._sundayChoice(day)}
@@ -848,7 +851,7 @@ class RytonClientView extends HTMLElement {
     const off = this._busy ? 'disabled' : ''
     const today = day.date === this._data.today
     if (day.as_sunday === 'client') {
-      const mine = (this._data.changes || []).find((c) => c.kind === 'day_as' && c.from === day.date)
+      const mine = (this._data.changes || []).find((c) => c.kind === 'day_as' && c.day === 'sunday' && c.from === day.date)
       if (!mine) return ''
       return `<div class="row"><button type="button" class="btn ghost" data-do="sunday-off" data-id="${esc(mine.id)}" ${off}>Back to the usual ${day.sunday_morning ? 'Friday Morning' : 'schedule'}</button></div>`
     }
@@ -1230,6 +1233,31 @@ class RytonClientView extends HTMLElement {
       </section>`
   }
 
+  /**
+   * The Shabbos before Shabbos Hagadol, in the week it ends: the client can
+   * have it, and its Friday, run as Shabbos Hagadol. Shown only where the
+   * house says that Shabbos is otherwise a regular one.
+   */
+  _hagadolSection() {
+    const h = this._data.before_hagadol
+    if (!h) return []
+    const off = this._busy ? 'disabled' : ''
+    const state = h.id
+      ? '<p>You have set this Shabbos to run <strong>like Shabbos Hagadol</strong>.</p>'
+      : '<p>This Shabbos will run as a <strong>regular Shabbos</strong>.</p>'
+    const button = h.id
+      ? `<button class="btn" data-do="hagadol-off" data-id="${esc(h.id)}" ${off}>Back to a regular Shabbos</button>`
+      : `<button class="btn" data-do="hagadol-on" ${off}>Run this Shabbos like Shabbos Hagadol</button>`
+    return [['q-hagadol', 'Shabbos before Pesach', `
+      <section class="card">
+        <h2>Shabbos before Pesach</h2>
+        <p>Next week is Shabbos Hagadol. If the house is already set for Pesach this Shabbos, as when the meals are in another room, this Shabbos, ${esc(this._date(h.shabbos))}, and its Friday can run the Shabbos Hagadol schedule.</p>
+        ${state}
+        <div class="row">${button}</div>
+        <p class="muted">The change is for this week only.</p>
+      </section>`]]
+  }
+
   _earlyPopup() {
     const { sh, clock, start } = this._week()
     const at = this._popup.at !== undefined ? this._popup.at : start
@@ -1521,6 +1549,7 @@ class RytonClientView extends HTMLElement {
         ${this._changeList(['shabbos', 'simcha', 'day_party', 'day_as', 'time', 'room'])}
       </section>`],
       ['q-shabbos', 'Early Shabbos', this._shabbosCard()],
+      ...this._hagadolSection(),
       ['q-away', 'Away/Vacation Mode', this._awayCard()],
       ['q-meal', 'Away for a meal', this._mealCard()],
       ['q-night', 'Night party', this._nightPartyCard()],
@@ -2532,6 +2561,21 @@ class RytonClientView extends HTMLElement {
           this._dayDetail = {}
           this._yearAt = 0
         }, 'Saved for that date.')
+      case 'hagadol-on': {
+        const h = this._data.before_hagadol
+        if (!h) return undefined
+        return this._do(async () => {
+          await this._add({ kind: 'day_as', day: 'shabbos_hagadol' }, h.from, h.shabbos)
+          this._dayDetail = {}
+          this._yearAt = 0
+        }, 'This Shabbos will run like Shabbos Hagadol.')
+      }
+      case 'hagadol-off':
+        return this._do(async () => {
+          await this._service('remove_change', { id })
+          this._dayDetail = {}
+          this._yearAt = 0
+        }, 'This Shabbos is back to a regular Shabbos.')
       case 'sunday-off':
         return this._do(async () => {
           await this._service('remove_change', { id })
