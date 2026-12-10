@@ -20,7 +20,14 @@ from homeassistant.loader import async_get_integration
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .app import AppAccount, async_forget_app, async_remove_app, async_setup_app
+from .app import (
+    NO_CODE_MAX_DAYS,
+    AppAccount,
+    async_forget_app,
+    async_remove_app,
+    async_setup_app,
+)
+from .engine.app_account import AccountError
 from .calendar_reader import async_read_calendar
 from .const import DEFAULT_SCHEDULE_FILE, DOMAIN
 from .engine.calendar_snapshot import CalendarDataError
@@ -63,11 +70,13 @@ SERVICE_APP_STATUS = "app_status"
 SERVICE_APP_SETUP_CODE = "app_setup_code"
 SERVICE_APP_SIGN_OUT_PHONE = "app_sign_out_phone"
 SERVICE_APP_REMOVE_ACCOUNT = "app_remove_account"
+SERVICE_APP_SKIP_CODE = "app_skip_code"
 APP_SERVICES = (
     SERVICE_APP_STATUS,
     SERVICE_APP_SETUP_CODE,
     SERVICE_APP_SIGN_OUT_PHONE,
     SERVICE_APP_REMOVE_ACCOUNT,
+    SERVICE_APP_SKIP_CODE,
 )
 
 ADD_CHANGE_SCHEMA = vol.Schema({vol.Required("change"): dict})
@@ -121,6 +130,9 @@ SET_CLIMATE_SCHEMA = vol.Schema(
     }
 )
 APP_SIGN_OUT_PHONE_SCHEMA = vol.Schema({vol.Required("phone"): cv.string})
+APP_SKIP_CODE_SCHEMA = vol.Schema(
+    {vol.Required("days"): vol.All(vol.Coerce(int), vol.Range(min=0, max=NO_CODE_MAX_DAYS))}
+)
 DAYS_IN_DATES_SCHEMA = vol.Schema(
     {vol.Required("from"): cv.date, vol.Required("until"): cv.date}
 )
@@ -480,8 +492,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await app_account.async_remove_account()
         return {"removed": True}
 
+    async def handle_app_skip_code(call: ServiceCall) -> ServiceResponse:
+        """Leave the emailed code out of signing in for some days, or ask for it again."""
+        await require_admin(call)
+        try:
+            await app_account.async_set_no_code(call.data["days"])
+        except AccountError as err:
+            raise ServiceValidationError(str(err)) from err
+        return await app_account.async_status()
+
     for name, handler, schema, response in (
         (SERVICE_APP_STATUS, handle_app_status, None, SupportsResponse.ONLY),
+        (SERVICE_APP_SKIP_CODE, handle_app_skip_code, APP_SKIP_CODE_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_APP_SETUP_CODE, handle_app_setup_code, None, SupportsResponse.ONLY),
         (
             SERVICE_APP_SIGN_OUT_PHONE,

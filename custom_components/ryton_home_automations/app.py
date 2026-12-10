@@ -11,6 +11,14 @@ shown. Every phone after that signs in with the email, the password and a
 code the website emails when this house asks it to. The password is checked
 here and nowhere else; the website never sees it.
 
+An administrator can leave the emailed code out for a number of days, as for
+someone who has to look the app over and cannot read the account's email.
+Until then a phone signs in with the email and the password alone; after it
+the code is asked for again, with nothing to be done. It is kept in this
+house and is this house's alone. A forgotten password always needs the code.
+An app from before this still shows its page for the code: nothing is
+emailed, and whatever is typed there signs the phone in.
+
 A phone that is not signed in can reach only the few addresses below. What
 it may try, and how often, is decided in ``engine/app_account.py``.
 
@@ -73,6 +81,9 @@ APP_CLIENT_ID = "https://rytonhome.com/app"
 PHONE_PREFIX = "Ryton Home app: "
 
 API = "/api/ryton_home_app"
+
+# The longest the emailed code can be left out for.
+NO_CODE_MAX_DAYS = 90
 
 # What a refused request is answered with.
 _STATUS = {
@@ -147,6 +158,13 @@ class AppAccount:
     @property
     def has_account(self) -> bool:
         return bool(self._kept.get("email") and self._kept.get("password"))
+
+    def no_code_until(self, now: float) -> float | None:
+        """Until when a phone signs in with no emailed code, where that is so now."""
+        until = self._kept.get("no_code_until")
+        if not self.has_account or not isinstance(until, (int, float)) or until <= now:
+            return None
+        return float(until)
 
     def hello(self) -> dict[str, Any]:
         """What anyone who reaches the house is told: enough to know it is the right house."""
@@ -242,6 +260,8 @@ class AppAccount:
         self._kept.update(
             email=email, password=kept, user_id=user.id, made=datetime.now(UTC).isoformat()
         )
+        # A new account asks for the emailed code, whatever the one before did.
+        self._kept.pop("no_code_until", None)
         await self._store.async_save(self._kept)
         self._door = Door()
         tokens = await self._async_tokens(phone, remote_ip)
@@ -266,14 +286,29 @@ class AppAccount:
         return bool(self.has_account and right and email == self._kept["email"])
 
     async def async_sign_in(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
-        """A later phone, first step: the email and password. A code is emailed."""
+        """A later phone, first step: the email and password. A code is emailed.
+
+        While the administrator has left the code out, this step signs the
+        phone in where the app says it can take that (``skip_code``), and the
+        answer is the one the code's step gives. An app from before that is
+        answered as always, with nothing emailed, and whatever it sends as the
+        code signs it in. Wrong passwords are counted, and lock signing in,
+        as always.
+        """
         now = time.time()
         self._door.check_not_locked(now)
         if not await self._async_right(data.get("email"), data.get("password")):
             self._door.wrong_password(now)
             raise _wrong()
         self._door.right_password()
-        return await self._async_send_code("sign_in", clean_phone_name(data.get("phone")), now)
+        phone = clean_phone_name(data.get("phone"))
+        if self.no_code_until(now) is not None:
+            _LOGGER.info("A phone is signing in to the app with no emailed code: %s", phone)
+            if data.get("skip_code") is True:
+                return await self._async_tokens(phone, remote_ip)
+            challenge, _ = self._door.new_challenge("sign_in", phone, now, any_code=True)
+            return {"challenge": challenge, "minutes": CODE_SECONDS // 60}
+        return await self._async_send_code("sign_in", phone, now)
 
     async def async_sign_in_code(
         self, data: dict[str, Any], remote_ip: str | None
@@ -314,6 +349,7 @@ class AppAccount:
 
     async def _async_send_code(self, purpose: str, phone: str, now: float) -> dict[str, Any]:
         challenge, code = self._door.new_challenge(purpose, phone, now)
+        assert code is not None
         try:
             await self._async_email(code, purpose)
         except AccountError:
@@ -378,8 +414,11 @@ class AppAccount:
         user = await self._async_user()
         now = time.time()
         out = self._door.setup_code(now)
+        no_code = self.no_code_until(now)
         return {
             "account": self.has_account,
+            # Until when a phone signs in with the email and password alone.
+            "no_code_until": datetime.fromtimestamp(no_code, UTC).isoformat() if no_code else None,
             "email": self._kept.get("email") if self.has_account else None,
             "phones": [
                 {
@@ -413,6 +452,16 @@ class AppAccount:
         """Make a set-up code for the first phone. It takes the place of any made before."""
         return self._setup_shown(*self._door.new_setup_code(time.time()))
 
+    async def async_set_no_code(self, days: int) -> None:
+        """Leave the emailed code out for so many days from now. None: ask for it again."""
+        if days <= 0:
+            self._kept.pop("no_code_until", None)
+        else:
+            if not self.has_account:
+                raise AccountError("not_ready", "This house has no account for the app yet.")
+            self._kept["no_code_until"] = time.time() + min(days, NO_CODE_MAX_DAYS) * 86400
+        await self._store.async_save(self._kept)
+
     async def async_sign_out_phone(self, phone_id: str) -> bool:
         user = await self._async_user()
         for token in self._phones(user):
@@ -426,7 +475,7 @@ class AppAccount:
         user = await self._async_user()
         if user is not None:
             await self.hass.auth.async_remove_user(user)
-        for key in ("email", "password", "user_id", "made"):
+        for key in ("email", "password", "user_id", "made", "no_code_until"):
             self._kept.pop(key, None)
         await self._store.async_save(self._kept)
         self._door = Door()

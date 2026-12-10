@@ -288,6 +288,16 @@
     "app_remove_account": {
       "name": "Ryton Home app: remove the account",
       "description": "For administrators. Removes the app's account. Every phone is signed out."
+    },
+    "app_skip_code": {
+      "name": "Ryton Home app: sign in with no emailed code",
+      "description": "For administrators. For so many days, a phone signs in with the account's email and password alone, with no code emailed. For someone who has to look the app over and cannot read the account's email. After the days, the code is asked for again by itself. A forgotten password always needs an emailed code. An app from before 10 December 2026 still shows its page for the code: nothing is emailed, and whatever is typed there signs the phone in.",
+      "fields": {
+        "days": {
+          "name": "Days",
+          "description": "How many days from now, up to 90. None: the emailed code is asked for again at once."
+        }
+      }
     }
   }
 }

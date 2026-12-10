@@ -223,3 +223,13 @@ app_sign_out_phone:
         text:
 
 app_remove_account:
+
+app_skip_code:
+  fields:
+    days:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 90
+          mode: box

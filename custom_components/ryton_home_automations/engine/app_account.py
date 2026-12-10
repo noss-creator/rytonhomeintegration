@@ -195,21 +195,30 @@ class Door:
 
     # Emailed codes.
 
-    def new_challenge(self, purpose: str, phone: str, now: float) -> tuple[str, str]:
-        """Start waiting for a code. Returns the challenge's name and the code to email."""
-        self._emails = [at for at in self._emails if now - at < 3600]
-        if len(self._emails) >= EMAILS_AN_HOUR:
-            raise AccountError(
-                "too_many_emails",
-                "Too many codes were sent. Wait an hour and try again.",
-                retry_after=int(3600 - (now - self._emails[0])) + 1,
-            )
-        self._emails.append(now)
+    def new_challenge(
+        self, purpose: str, phone: str, now: float, any_code: bool = False
+    ) -> tuple[str, str | None]:
+        """Start waiting for a code. Returns the challenge's name and the code to email.
+
+        With ``any_code`` nothing is emailed and whatever is typed is taken:
+        for a house whose administrator left the code out, and an app that
+        shows its page for the code all the same. The code returned is None.
+        """
+        code: str | None = None
+        if not any_code:
+            self._emails = [at for at in self._emails if now - at < 3600]
+            if len(self._emails) >= EMAILS_AN_HOUR:
+                raise AccountError(
+                    "too_many_emails",
+                    "Too many codes were sent. Wait an hour and try again.",
+                    retry_after=int(3600 - (now - self._emails[0])) + 1,
+                )
+            self._emails.append(now)
+            code = f"{secrets.randbelow(10**6):06d}"
         self._waiting = {
             name: held for name, held in self._waiting.items() if now < held["until"]
         }
         name = secrets.token_urlsafe(24)
-        code = f"{secrets.randbelow(10**6):06d}"
         self._waiting[name] = {
             "purpose": purpose,
             "phone": phone,
@@ -243,7 +252,7 @@ class Door:
             del self._waiting[name]
             raise AccountError("expired", "That code has run out. Start again.")
         given = re.sub(r"\s", "", code) if isinstance(code, str) else ""
-        if not hmac.compare_digest(given, held["code"]):
+        if held["code"] is not None and not hmac.compare_digest(given, held["code"]):
             held["tries"] += 1
             if held["tries"] >= CODE_TRIES:
                 del self._waiting[name]

@@ -3229,6 +3229,8 @@ class RytonSetupForm extends HTMLElement {
         return this._appDo(() => this._appService('app_sign_out_phone', { phone: id }, false))
       case 'remove':
         return this._appDo(() => this._appService('app_remove_account', {}, false))
+      case 'code-back':
+        return this._appDo(() => this._appService('app_skip_code', { days: 0 }, false))
       default:
         return undefined
     }
@@ -3303,8 +3305,16 @@ class RytonSetupForm extends HTMLElement {
             )
             .join('')
         : '<p class="muted">No phone is signed in.</p>'
+      // Left out by the service app_skip_code, for someone who has to look the app over.
+      const noCode = app.no_code_until
+        ? `<div class="card">
+            <p class="error" style="margin: 0;">Until ${esc(this._when(app.no_code_until))}, a phone signs in with the email and the password alone: no code is emailed. An older copy of the app still shows its page for the code, and whatever is typed there signs the phone in. After that date the code is asked for again by itself.</p>
+            <div class="row">${this._asking('code-back', '', 'Ask for the emailed code again…', 'From now on a phone that signs in is emailed a code again.', 'Yes, ask for the code', 'code-back')}</div>
+          </div>`
+        : ''
       account = `
         <p>The account's email is <strong>${esc(app.email)}</strong>. Another phone signs in with that email, the password, and a code sent to the email. It needs no set-up code.</p>
+        ${noCode}
         <h3>Phones signed in</h3>
         ${phones}
         <div class="row">

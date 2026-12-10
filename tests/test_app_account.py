@@ -287,3 +287,22 @@ def test_an_address_is_kept_with_no_path_and_no_ending_slash():
     assert clean_address("http://192.168.1.20:8123") == "http://192.168.1.20:8123"
     for bad in ("cohen.example.com", "ftp://x.example.com", "https://x.example.com/lovelace", "", None, 5, "https://"):
         assert clean_address(bad) is None
+
+
+def test_a_challenge_that_takes_any_code_is_not_emailed_and_is_good_once():
+    door = Door()
+    for _ in range(EMAILS_AN_HOUR + 2):
+        name, code = door.new_challenge("sign_in", "A reviewer", 0, any_code=True)
+        assert code is None
+    assert door.answer(name, "000000", "sign_in", 1) == "A reviewer"
+    with pytest.raises(AccountError):
+        door.answer(name, "000000", "sign_in", 2)
+    # It does not answer a reset, and it runs out like any other.
+    name, _ = door.new_challenge("sign_in", "A reviewer", 0, any_code=True)
+    with pytest.raises(AccountError):
+        door.answer(name, "000000", "reset", 1)
+    with pytest.raises(AccountError) as refused:
+        door.answer(name, "000000", "sign_in", CODE_SECONDS)
+    assert refused.value.code == "expired"
+    # None of them counted as an email.
+    door.new_challenge("sign_in", "A phone", 0)

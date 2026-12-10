@@ -17,13 +17,14 @@ import pytest
 pytest.importorskip("pytest_homeassistant_custom_component.common")
 
 from homeassistant.core import Context  # noqa: E402
-from homeassistant.exceptions import Unauthorized  # noqa: E402
+from homeassistant.exceptions import ServiceValidationError, Unauthorized  # noqa: E402
 from homeassistant.setup import async_setup_component  # noqa: E402
 
 from custom_components.ryton_home_automations.app import (  # noqa: E402
     API,
     APP_CLIENT_ID,
     APP_USER_NAME,
+    DATA_APP,
 )
 from custom_components.ryton_home_automations.const import DOMAIN, WEBSITE_URL  # noqa: E402
 
@@ -333,6 +334,93 @@ async def test_the_password_alone_does_not_sign_a_phone_in(
     assert len((await admin(hass, "app_status"))["phones"]) == 1
 
 
+async def test_with_the_code_left_out_the_email_and_password_sign_a_phone_in(
+    paired, hass_client_no_auth, aioclient_mock
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await first_phone(hass, client)
+    status = await admin(hass, "app_skip_code", {"days": 60})
+    assert status["no_code_until"] is not None
+    emails = len(calls_to(aioclient_mock, "automations_send_app_code"))
+
+    answer = await client.post(
+        f"{API}/sign_in",
+        json={"email": EMAIL, "password": PASSWORD, "phone": "A reviewer", "skip_code": True},
+    )
+    assert answer.status == 200, await answer.text()
+    tokens = await answer.json()
+    assert "challenge" not in tokens
+    assert await gets_in(client, tokens)
+
+    # An app from before this shows its page for the code: whatever is typed signs it in.
+    started = await client.post(
+        f"{API}/sign_in", json={"email": EMAIL, "password": PASSWORD, "phone": "An older app"}
+    )
+    said = await started.json()
+    assert set(said) == {"challenge", "minutes"}
+    older = await client.post(
+        f"{API}/sign_in/code", json={"challenge": said["challenge"], "code": "000000"}
+    )
+    assert older.status == 200, await older.text()
+    assert await gets_in(client, await older.json())
+
+    assert len(calls_to(aioclient_mock, "automations_send_app_code")) == emails
+    names = [phone["name"] for phone in (await admin(hass, "app_status"))["phones"]]
+    assert "A reviewer" in names and "An older app" in names
+
+    # A wrong password is still refused, and a forgotten password still needs the code.
+    wrong = await client.post(
+        f"{API}/sign_in", json={"email": EMAIL, "password": "a wrong guess", "phone": "x"}
+    )
+    assert wrong.status == 403
+    reset = await client.post(f"{API}/reset", json={"email": EMAIL, "phone": "x"})
+    assert set(await reset.json()) == {"challenge", "minutes"}
+
+
+async def test_the_code_is_asked_for_again_when_the_days_are_over_or_it_is_turned_back(
+    paired, hass_client_no_auth
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await first_phone(hass, client)
+    body = {"email": EMAIL, "password": PASSWORD, "phone": "x"}
+
+    await admin(hass, "app_skip_code", {"days": 60})
+    # The days are over.
+    hass.data[DATA_APP]._kept["no_code_until"] = 1.0
+    assert (await admin(hass, "app_status"))["no_code_until"] is None
+    assert set(await (await client.post(f"{API}/sign_in", json=body)).json()) == {
+        "challenge",
+        "minutes",
+    }
+
+    await admin(hass, "app_skip_code", {"days": 60})
+    status = await admin(hass, "app_skip_code", {"days": 0})
+    assert status["no_code_until"] is None
+    body = {**body, "skip_code": True}
+    assert set(await (await client.post(f"{API}/sign_in", json=body)).json()) == {
+        "challenge",
+        "minutes",
+    }
+
+
+async def test_a_new_account_asks_for_the_code_whatever_the_one_before_did(
+    paired, hass_client_no_auth
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await first_phone(hass, client)
+    await admin(hass, "app_skip_code", {"days": 60})
+    await first_phone(hass, client, phone="Starting over")
+    assert (await admin(hass, "app_status"))["no_code_until"] is None
+
+
+async def test_a_house_with_no_account_cannot_leave_the_code_out(paired):
+    with pytest.raises(ServiceValidationError):
+        await admin(paired.hass, "app_skip_code", {"days": 60})
+
+
 async def test_a_wrong_email_and_a_wrong_password_are_answered_alike(
     paired, hass_client_no_auth, aioclient_mock
 ):
@@ -611,6 +699,7 @@ async def test_only_an_administrator_sets_the_account_up(paired, hass_client_no_
             ("app_setup_code", {}),
             ("app_sign_out_phone", {"phone": "x"}),
             ("app_remove_account", {}),
+            ("app_skip_code", {"days": 60}),
         ):
             with pytest.raises(Unauthorized):
                 await hass.services.async_call(
