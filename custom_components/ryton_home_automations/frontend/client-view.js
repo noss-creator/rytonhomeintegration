@@ -3281,8 +3281,8 @@ class RytonSetupForm extends HTMLElement {
             <div style="flex: 1 1 240px; display: grid; gap: 10px;">
               ${
                 this._code && this._code.link === app.setup.link
-                  ? '<p style="margin: 0;">In the Ryton Home app, choose <strong>Scan the set-up code</strong> and point the phone at this.</p><p class="muted" style="margin: 0;">Or choose <strong>Enter the set-up code by hand</strong>, and type this code and the house&#39;s address at home, below.</p>'
-                  : '<p style="margin: 0;">In the Ryton Home app, choose <strong>Enter the set-up code by hand</strong>, and type this code and the house&#39;s address at home, below.</p>'
+                  ? '<p style="margin: 0;">In the Ryton Home app, choose <strong>Scan the set-up code</strong> and point the phone at this.</p><p class="muted" style="margin: 0;">Or choose <strong>Enter manually</strong>, and type this code and the house&#39;s address at home, below.</p>'
+                  : '<p style="margin: 0;">In the Ryton Home app, choose <strong>Enter manually</strong>, and type this code and the house&#39;s address at home, below.</p>'
               }
               <p style="font-size: 1.8rem; font-weight: 700; letter-spacing: 0.08em; margin: 0;">${esc(app.setup.code)}</p>
               <p class="muted" style="margin: 0;">Good until ${esc(this._when(app.setup.until, false))}, for one phone. Making a new code ends this one.</p>
