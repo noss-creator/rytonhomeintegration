@@ -1623,8 +1623,8 @@ class RytonClientView extends HTMLElement {
     const planned = data.away_planned
     if (planned) {
       state += `
-        <p><strong>Planned:</strong> ${esc(planned.name)}, from ${esc(this._moment(planned.starts_at))} ${planned.no_end ? 'with no end date' : `until ${esc(this._moment(planned.ends_at))}`}.</p>
-        <div><button class="btn danger" data-do="remove" data-id="${esc(planned.id)}" ${off}>Cancel the planned away</button></div>`
+        <p><strong>Planned vacation:</strong> ${esc(planned.name)}, from ${esc(this._moment(planned.starts_at))} ${planned.no_end ? 'with no end date' : `until ${esc(this._moment(planned.ends_at))}`}.</p>
+        <div><button class="btn danger" data-do="remove" data-id="${esc(planned.id)}" ${off}>Cancel the planned vacation</button></div>`
     }
     return `
       <section class="card">
@@ -2771,7 +2771,7 @@ class RytonClientView extends HTMLElement {
         const planned = this._data.away_planned
         if (now && now.by === 'client') lines.push(`Away mode is on now, ${now.no_end ? 'with no end date' : `until ${this._moment(now.ends_at)}`}. The new choice will take over from the moment it starts.`)
         else if (now) lines.push("Away mode is on now by this house's yearly dates. The new choice will take over from them while it lasts.")
-        if (planned) lines.push(`An away is planned: ${planned.name}, from ${this._moment(planned.starts_at)} ${planned.no_end ? 'with no end date' : `until ${this._moment(planned.ends_at)}`}. Where the two share dates, the new choice will win.`)
+        if (planned) lines.push(`A vacation is planned: ${planned.name}, from ${this._moment(planned.starts_at)} ${planned.no_end ? 'with no end date' : `until ${this._moment(planned.ends_at)}`}. Where the two share dates, the new choice will win.`)
         return this._guard(lines, () => this._do(async () => {
           await this._service('start_away', data)
           this._popup = null
