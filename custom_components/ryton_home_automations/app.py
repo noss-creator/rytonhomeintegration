@@ -97,6 +97,7 @@ _STATUS = {
     "locked": HTTPStatus.TOO_MANY_REQUESTS,
     "too_many_emails": HTTPStatus.TOO_MANY_REQUESTS,
     "no_email": HTTPStatus.SERVICE_UNAVAILABLE,
+    "email_unproved": HTTPStatus.FORBIDDEN,
     "not_ready": HTTPStatus.SERVICE_UNAVAILABLE,
 }
 # Refusals that count as a failed login for Home Assistant's own guard.
@@ -121,6 +122,10 @@ class AppAccount:
         self._store: Store[dict[str, Any]] = Store(hass, 1, STORE_NAME)
         self._kept: dict[str, Any] = {}
         self._door = Door()
+        # A new account's email waiting for its code, by the code's challenge; and,
+        # once proved, the ticket that makes the account with it.
+        self._proving: dict[str, str] = {}
+        self._tickets: dict[str, dict[str, Any]] = {}
         # A password nobody has, so that a wrong email takes as long to refuse as a wrong password.
         self._no_password: dict[str, Any] | None = None
 
@@ -244,13 +249,87 @@ class AppAccount:
 
     # --- a phone's steps --------------------------------------------------------
 
-    async def async_create(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
-        """The first phone: make the account with a set-up code, and sign that phone in."""
+    # --- the first phone: the set-up code, the email proved, then the password ----
+    #
+    # Nosson, 13 December 2026: after the code is scanned the app first asks
+    # the house whether it can be used ("check"); and where the house can
+    # email, the account's email is proved with an emailed code ("start",
+    # "verify") before a password is chosen ("account"). A house with no
+    # website cannot email, and makes the account with no code, as before.
+
+    async def async_setup_check(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
+        """The set-up code scanned: whether it can make the account here. It is not used up."""
+        self._door.check_setup_code(data.get("setup_code"), time.time())
+        await self._async_owner_known()
+        return {
+            "ok": True,
+            "name": self.name,
+            # An account is there already: making one starts over.
+            "replaces": self.has_account,
+            # Whether the email will be proved with an emailed code.
+            "email_code": self._syncer.paired,
+        }
+
+    async def async_create_start(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
+        """The account's email: a code is emailed to it, to prove it is the client's."""
+        now = time.time()
         email = clean_email(data.get("email"))
-        password = check_new_password(data.get("password"))
         phone = clean_phone_name(data.get("phone"))
-        # Checked last, so that a mistyped email does not use the code up.
+        self._door.check_setup_code(data.get("setup_code"), now)
+        await self._async_owner_known()
+        if not self._syncer.paired:
+            return {"email_code": False}
+        challenge, code = self._door.new_challenge("create", phone, now)
+        assert code is not None
+        try:
+            await self._async_email(code, "create", send_to=email)
+        except AccountError:
+            self._door.forget_challenge(challenge)
+            raise
+        self._proving[challenge] = email
+        return {"email_code": True, "challenge": challenge, "minutes": CODE_SECONDS // 60}
+
+    async def async_create_verify(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
+        """The emailed code: the email is the client's. Returns a ticket for making the account."""
+        now = time.time()
+        challenge = data.get("challenge")
+        phone = self._door.answer(challenge, data.get("code"), "create", now)
+        email = self._proving.pop(challenge, None) if isinstance(challenge, str) else None
+        if email is None:
+            raise AccountError("expired", "That code has run out. Start again.")
+        self._tickets = {name: held for name, held in self._tickets.items() if now < held["until"]}
+        ticket = uuid.uuid4().hex
+        self._tickets[ticket] = {"email": email, "phone": phone, "until": now + CODE_SECONDS}
+        return {"ticket": ticket, "email": email}
+
+    async def _async_owner_known(self) -> None:
+        """Home Assistant makes the first user it is given the owner: it must have one already."""
+        if not any(known.is_owner for known in await self.hass.auth.async_get_users()):
+            raise AccountError(
+                "not_ready", "Home Assistant has no owner yet. Finish setting it up first."
+            )
+
+    async def async_create(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
+        """The first phone: make the account with a set-up code, and sign that phone in.
+
+        Where the house can email, the email is the one proved by the emailed
+        code (``ticket``); with none the account is not made.
+        """
+        if self._syncer.paired:
+            held = self._tickets.get(data.get("ticket")) if isinstance(data.get("ticket"), str) else None
+            if held is None or time.time() >= held["until"]:
+                raise AccountError(
+                    "email_unproved", "Confirm the email with the code sent to it first."
+                )
+            email = held["email"]
+            phone = held["phone"]
+        else:
+            email = clean_email(data.get("email"))
+            phone = clean_phone_name(data.get("phone"))
+        password = check_new_password(data.get("password"))
+        # Checked last, so that a mistyped password does not use the code up.
         self._door.use_setup_code(data.get("setup_code"), time.time())
+        self._tickets.pop(data.get("ticket"), None)
 
         user = await self._async_user(create=True)
         assert user is not None
@@ -358,8 +437,9 @@ class AppAccount:
             raise
         return {"challenge": challenge, "minutes": CODE_SECONDS // 60}
 
-    async def _async_email(self, code: str, purpose: str) -> None:
-        """Ask the website to email a code to the account's email."""
+    async def _async_email(self, code: str, purpose: str, send_to: str | None = None) -> None:
+        """Ask the website to email a code: to the account's email, or for a new
+        account (``create``) to the email being proved."""
         if not self._syncer.paired:
             raise AccountError(
                 "no_email",
@@ -370,11 +450,17 @@ class AppAccount:
             "The email with the code could not be sent. Check the house's internet and try again.",
         )
         try:
-            # The website emails only the address it holds for this house.
-            await self._async_put_account()
-            await self._syncer.async_call_website(
-                "automations_send_app_code", code=code, purpose=purpose
-            )
+            if purpose == "create":
+                # The only email the website sends to an address it does not hold.
+                await self._syncer.async_call_website(
+                    "automations_send_app_code", code=code, purpose=purpose, send_to=send_to
+                )
+            else:
+                # The website emails only the address it holds for this house.
+                await self._async_put_account()
+                await self._syncer.async_call_website(
+                    "automations_send_app_code", code=code, purpose=purpose
+                )
         except WebsiteError as err:
             _LOGGER.warning("The app's code could not be emailed: %s", err)
             raise failed from err
@@ -556,6 +642,24 @@ class _StepView(HomeAssistantView):
         return self.json(answer, headers={"Cache-Control": "no-store"})
 
 
+class _SetupCheckView(_StepView):
+    url = f"{API}/account/check"
+    name = "api:ryton_home_app:account_check"
+    step = "async_setup_check"
+
+
+class _CreateStartView(_StepView):
+    url = f"{API}/account/start"
+    name = "api:ryton_home_app:account_start"
+    step = "async_create_start"
+
+
+class _CreateVerifyView(_StepView):
+    url = f"{API}/account/verify"
+    name = "api:ryton_home_app:account_verify"
+    step = "async_create_verify"
+
+
 class _CreateView(_StepView):
     url = f"{API}/account"
     name = "api:ryton_home_app:account"
@@ -637,6 +741,9 @@ def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
         return
     for view in (
         _HelloView,
+        _SetupCheckView,
+        _CreateStartView,
+        _CreateVerifyView,
         _CreateView,
         _SignInView,
         _SignInCodeView,

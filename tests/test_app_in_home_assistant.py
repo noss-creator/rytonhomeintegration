@@ -74,6 +74,8 @@ async def paired(house, aioclient_mock):
     ):
         aioclient_mock.post(f"{RPC}/{function}", status=204)
     await _restart(house, {"house_id": HOUSE_ID, "house_name": "Test house", "house_key": HOUSE_KEY})
+    # Where the emailed codes are read from, for making the account.
+    house.hass.data["test_aioclient_mock"] = aioclient_mock
     return house
 
 
@@ -96,13 +98,35 @@ async def admin(hass, service: str, data=None):
     )
 
 
-async def first_phone(hass, client, phone="Tatty's phone", email=EMAIL, password=PASSWORD):
-    """Set the account up as the first phone does. Returns what the phone is given."""
-    setup = await admin(hass, "app_setup_code")
-    answer = await client.post(
-        f"{API}/account",
-        json={"setup_code": setup["code"], "email": email, "password": password, "phone": phone},
+async def prove(hass, client, code, email=EMAIL, phone="Tatty's phone"):
+    """The email proved with the code the house asked the website to email. Returns the ticket."""
+    started = await client.post(
+        f"{API}/account/start", json={"setup_code": code, "email": email, "phone": phone}
     )
+    assert started.status == 200, await started.text()
+    emailed = calls_to(hass.data["test_aioclient_mock"], "automations_send_app_code")[-1]
+    assert emailed["purpose"] == "create" and emailed["send_to"] == email
+    verified = await client.post(
+        f"{API}/account/verify",
+        json={"challenge": (await started.json())["challenge"], "code": emailed["code"]},
+    )
+    assert verified.status == 200, await verified.text()
+    return (await verified.json())["ticket"]
+
+
+async def first_phone(hass, client, phone="Tatty's phone", email=EMAIL, password=PASSWORD):
+    """Set the account up as the first phone does. Returns what the phone is given.
+
+    A house with a website proves the email with an emailed code first; one
+    with none makes the account at once.
+    """
+    setup = await admin(hass, "app_setup_code")
+    body = {"setup_code": setup["code"], "email": email, "password": password, "phone": phone}
+    checked = await client.post(f"{API}/account/check", json={"setup_code": setup["code"]})
+    assert checked.status == 200, await checked.text()
+    if (await checked.json())["email_code"]:
+        body["ticket"] = await prove(hass, client, setup["code"], email, phone)
+    answer = await client.post(f"{API}/account", json=body)
     assert answer.status == 200, await answer.text()
     return await answer.json()
 
@@ -225,21 +249,21 @@ async def test_a_wrong_set_up_code_makes_no_account(paired, hass_client_no_auth)
     hass = paired.hass
     client = await hass_client_no_auth()
     await admin(hass, "app_setup_code")
-    answer = await client.post(
-        f"{API}/account",
-        json={"setup_code": "WRONG-WRONG", "email": EMAIL, "password": PASSWORD, "phone": "x"},
-    )
+    answer = await client.post(f"{API}/account/check", json={"setup_code": "WRONG-WRONG"})
     assert answer.status == 403
     assert (await answer.json())["code"] == "bad_code"
+    started = await client.post(
+        f"{API}/account/start", json={"setup_code": "WRONG-WRONG", "email": EMAIL, "phone": "x"}
+    )
+    assert started.status == 403
+    # Nothing was emailed.
+    assert calls_to(hass.data["test_aioclient_mock"], "automations_send_app_code") == []
     assert (await admin(hass, "app_status"))["account"] is False
 
 
 async def test_with_no_set_up_code_out_no_account_can_be_made(paired, hass_client_no_auth):
     client = await hass_client_no_auth()
-    answer = await client.post(
-        f"{API}/account",
-        json={"setup_code": "ABCDE-FGHJK", "email": EMAIL, "password": PASSWORD, "phone": "x"},
-    )
+    answer = await client.post(f"{API}/account/check", json={"setup_code": "ABCDE-FGHJK"})
     assert answer.status == 403
 
 
@@ -247,9 +271,11 @@ async def test_a_set_up_code_is_good_for_one_use(paired, hass_client_no_auth):
     hass = paired.hass
     client = await hass_client_no_auth()
     setup = await admin(hass, "app_setup_code")
-    body = {"setup_code": setup["code"], "email": EMAIL, "password": PASSWORD, "phone": "One"}
-    assert (await client.post(f"{API}/account", json=body)).status == 200
-    assert (await client.post(f"{API}/account", json={**body, "phone": "Two"})).status == 403
+    first = await prove(hass, client, setup["code"])
+    second = await prove(hass, client, setup["code"])
+    body = {"setup_code": setup["code"], "password": PASSWORD}
+    assert (await client.post(f"{API}/account", json={**body, "ticket": first})).status == 200
+    assert (await client.post(f"{API}/account", json={**body, "ticket": second})).status == 403
 
 
 async def test_a_mistyped_email_or_short_password_does_not_use_the_set_up_code_up(
@@ -258,12 +284,46 @@ async def test_a_mistyped_email_or_short_password_does_not_use_the_set_up_code_u
     hass = paired.hass
     client = await hass_client_no_auth()
     setup = await admin(hass, "app_setup_code")
-    body = {"setup_code": setup["code"], "email": EMAIL, "password": PASSWORD, "phone": "One"}
-    bad_email = await client.post(f"{API}/account", json={**body, "email": "family"})
+    bad_email = await client.post(
+        f"{API}/account/start", json={"setup_code": setup["code"], "email": "family", "phone": "One"}
+    )
     assert bad_email.status == 400 and (await bad_email.json())["code"] == "bad_email"
+    body = {"setup_code": setup["code"], "password": PASSWORD, "ticket": await prove(hass, client, setup["code"])}
     short = await client.post(f"{API}/account", json={**body, "password": "short"})
     assert short.status == 400 and (await short.json())["code"] == "weak_password"
     assert (await client.post(f"{API}/account", json=body)).status == 200
+
+
+async def test_the_set_up_code_is_checked_first_and_not_used_up(paired, hass_client_no_auth):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    setup = await admin(hass, "app_setup_code")
+    for _ in range(2):
+        checked = await client.post(f"{API}/account/check", json={"setup_code": setup["code"]})
+        said = await checked.json()
+        assert checked.status == 200 and said["ok"] is True
+        assert said["name"] == "Test house" and said["replaces"] is False and said["email_code"] is True
+    # The code still makes the account.
+    await first_phone(hass, client)
+
+
+async def test_with_a_website_the_email_must_be_proved(paired, hass_client_no_auth):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    setup = await admin(hass, "app_setup_code")
+    unproved = await client.post(
+        f"{API}/account",
+        json={"setup_code": setup["code"], "email": EMAIL, "password": PASSWORD, "phone": "x"},
+    )
+    assert unproved.status == 403 and (await unproved.json())["code"] == "email_unproved"
+    started = await client.post(
+        f"{API}/account/start", json={"setup_code": setup["code"], "email": EMAIL, "phone": "x"}
+    )
+    wrong = await client.post(
+        f"{API}/account/verify", json={"challenge": (await started.json())["challenge"], "code": "000000"}
+    )
+    assert wrong.status == 403 and (await wrong.json())["code"] == "bad_code"
+    assert (await admin(hass, "app_status"))["account"] is False
 
 
 async def test_what_is_not_a_request_is_refused(paired, hass_client_no_auth):

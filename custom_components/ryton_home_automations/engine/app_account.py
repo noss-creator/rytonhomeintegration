@@ -157,8 +157,9 @@ class Door:
             return None
         return self._setup["code"], self._setup["until"]
 
-    def use_setup_code(self, code: Any, now: float) -> None:
-        """Accept a set-up code, once. A wrong one counts against the code that is out."""
+    def check_setup_code(self, code: Any, now: float) -> None:
+        """Whether a set-up code is the one out, without using it up. A wrong one
+        counts against the code that is out, as when it is used."""
         refused = AccountError(
             "bad_code",
             "That set-up code is not right, or it has run out. Ask for a new one.",
@@ -171,6 +172,10 @@ class Door:
             if self._setup["tries"] >= SETUP_TRIES:
                 self._setup = None
             raise refused
+
+    def use_setup_code(self, code: Any, now: float) -> None:
+        """Accept a set-up code, once. A wrong one counts against the code that is out."""
+        self.check_setup_code(code, now)
         self._setup = None
 
     # Wrong passwords.
