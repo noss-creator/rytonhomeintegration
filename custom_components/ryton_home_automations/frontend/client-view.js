@@ -2349,9 +2349,9 @@ class RytonClientView extends HTMLElement {
     const { night, own } = this._nightTonight(room.id)
     const from = own || night
     const tonight = own
-      ? `Tonight this room's Night is set for ${this._t(own)} (the house's is at ${this._t(night)})`
-      : `Tonight the house's Night is at ${this._t(night)}`
-    const whose = own ? "this room's usual Night" : "the house's Night"
+      ? `Tonight this room's Night is set for ${this._t(own)} (the scheduled "Night" is at ${this._t(night)})`
+      : `Tonight the scheduled "Night" is at ${this._t(night)}`
+    const whose = own ? "this room's usual Night" : 'the scheduled "Night"'
     const rollover = String(this._data.rollover || '04:00').slice(0, 5)
     const apart = Number(d.hours) * 60 + Number(d.minutes)
     const mins = (clock) => {
@@ -2367,7 +2367,7 @@ class RytonClientView extends HTMLElement {
       const room_left = (((mins(rollover) - mins(from)) % 1440) + 1440) % 1440
       computed =
         adult && apart >= room_left
-          ? `${tonight}, and this would be at ${this._t(clock)}, which is not before the house's day starts over at ${this._t(rollover)}. On such a night the room will keep its usual time.`
+          ? `${tonight}, and this would be at ${this._t(clock)}, which is not before the schedule resets at ${this._t(rollover)}. On such a night the room will keep its usual time.`
           : `${tonight}, so with this it will be at <strong>${this._t(clock)}</strong>.`
     } else if (night) {
       computed = `${tonight}.`
@@ -2391,25 +2391,25 @@ class RytonClientView extends HTMLElement {
     } else if (d.choice === 'clock') {
       detail = `
           <input type="time" data-child="at" data-id="${esc(room.id)}" value="${esc(d.at)}" aria-label="Clock time of this room's Night">
-          <p class="muted">${night ? `${tonight}. ` : ''}Setting a clock time will not change from night to night. It will be the same on Shabbos and Yom Tov, whatever time the rest of the house's Night is then.${
+          <p class="muted">${night ? `${tonight}. ` : ''}Setting a clock time will not change from night to night. It will be the same on Shabbos and Yom Tov, whatever time the scheduled "Night" is then.${
             d.at && adult
-              ? ` The time you entered is later than the house's Night tonight. It must be before the house's day starts over at ${this._t(rollover)}; on a night when it is earlier than the house's Night, the room will run later with the house.`
+              ? ` The time you entered is later than the scheduled "Night" tonight. It must be before the schedule resets at ${this._t(rollover)}; on a night when it is earlier than the scheduled "Night", the room will run at the scheduled "Night".`
               : ''
           }</p>
-          ${d.at && !adult ? `<p class="muted">The time you entered is earlier than the house's Night for tonight; on a night when it is later, the room will run with the house at the house's time.</p>` : ''}`
+          ${d.at && !adult ? `<p class="muted">The time you entered is earlier than the scheduled "Night" for tonight; on a night when it is later, the room will run at the scheduled "Night".</p>` : ''}`
     }
     const effect = !d.choice
       ? ''
       : adult
-        ? "The house's Night will leave this room as it is, and the room's Night will run at its own, later time."
-        : "From this room's own Night until the house's Night, automations will skip this room, so it will stay as its Night left it."
+        ? 'The "Night" schedule will leave this room as it is, and the room\'s Night will run at its own, later time.'
+        : 'From this room\'s own Night until the scheduled "Night", automations will skip this room, so it will stay as its Night left it.'
     return `
       <section class="card">
         <h2>Adjust <u>${esc(room.name)}</u> night-time</h2>
-        <p class="muted">When this room has its Night: with the house, earlier, or later.</p>
+        <p class="muted">When this room's "Night" automation will run: as scheduled, earlier, or later.</p>
         <label class="field">${esc(room.name)} should enter night mode at
           <select data-child="choice" data-id="${esc(room.id)}" ${off}>
-            ${option('', 'With the house')}
+            ${option('', 'As scheduled')}
             ${option('earlier', 'Earlier than scheduled')}
             ${option('later', 'Later than scheduled')}
             ${option('clock', 'At a clock time')}
@@ -2424,7 +2424,7 @@ class RytonClientView extends HTMLElement {
             : ''
         }
         ${effect ? `<p class="muted">${effect}</p>` : ''}
-        <p><strong>This change has no end date.</strong> It will apply every night, Shabbos and Yom Tov included, until you change it here or set it back to "With the house".</p>
+        <p><strong>This change has no end date.</strong> It will apply every night, Shabbos and Yom Tov included, until you change it here or set it back to "As scheduled".</p>
       </section>`
   }
 
@@ -3048,7 +3048,7 @@ class RytonClientView extends HTMLElement {
           return this._do(async () => {
             await this._service('set_room_night', { room })
             delete this._child[room]
-          }, "This room has the house's Night again.")
+          }, 'This room will go back to the scheduled "Night".')
         }
       } else if (key === 'hours') d.hours = Math.min(12, Math.max(0, Math.round(Number(el.value) || 0)))
       else if (key === 'minutes') d.minutes = Math.min(59, Math.max(0, Math.round(Number(el.value) || 0)))
