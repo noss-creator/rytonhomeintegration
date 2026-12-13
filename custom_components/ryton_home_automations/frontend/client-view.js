@@ -1291,7 +1291,7 @@ class RytonClientView extends HTMLElement {
     return [['q-hagadol', 'Shabbos before Pesach', `
       <section class="card">
         <h2>Shabbos before Pesach</h2>
-        <p>Next week is Shabbos Hagadol. If the house is already set for Pesach this Shabbos, as when the meals are in another room, this Shabbos, ${esc(this._date(h.shabbos))}, and its Friday can run the Shabbos Hagadol schedule.</p>
+        <p>Do you want the Shabbos Hagadol schedule to run this week (dining room already cleaned)?</p>
         ${state}
         <div class="row">${button}</div>
         <p class="muted">The change is for this week only.</p>
@@ -1638,7 +1638,7 @@ class RytonClientView extends HTMLElement {
           ? `Only these rooms run: ${now.rooms.map((r) => this._roomName(r)).join(', ') || 'none'}. Everything else is off.`
           : now.run === 'off'
             ? 'Everything is off and nothing runs.'
-            : `The house runs its "${now.name}" schedule.`
+            : `The "${now.name}" schedule is running.`
       state =
         now.by === 'client'
           ? `<p><strong>Away mode is on.</strong> ${esc(which)}</p>
