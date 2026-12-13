@@ -28,6 +28,7 @@ from custom_components.ryton_home_automations.app import (  # noqa: E402
     APP_CLIENT_ID,
     APP_USER_NAME,
     DATA_APP,
+    USER_PREFIX,
 )
 from custom_components.ryton_home_automations.const import DOMAIN, WEBSITE_URL  # noqa: E402
 
@@ -70,6 +71,7 @@ async def paired(house, aioclient_mock):
         "automations_put_preview",
         "automations_put_report",
         "automations_put_app_account",
+        "automations_put_app_people",
         "automations_send_app_code",
         "automations_put_email_proof",
     ):
@@ -87,6 +89,15 @@ async def unpaired(house):
     """The test house run from a file, with no website."""
     await _restart(house, {})
     return house
+
+
+async def app_users(hass):
+    """The Home Assistant users of the app's people."""
+    return [
+        user
+        for user in await hass.auth.async_get_users()
+        if user.name == APP_USER_NAME or user.name.startswith(USER_PREFIX)
+    ]
 
 
 def calls_to(aioclient_mock, function: str):
@@ -204,7 +215,7 @@ async def test_the_apps_user_is_no_administrator_and_has_no_password_in_home_ass
 ):
     hass = paired.hass
     await first_phone(hass, await hass_client_no_auth())
-    users = [user for user in await hass.auth.async_get_users() if user.name == APP_USER_NAME]
+    users = (await app_users(hass))
     assert len(users) == 1
     user = users[0]
     assert user.is_active and not user.is_admin and not user.is_owner
@@ -224,7 +235,7 @@ async def test_a_home_assistant_with_no_owner_yet_makes_no_account(house, hass_c
         json={"setup_code": setup["code"], "email": EMAIL, "password": PASSWORD, "phone": "x"},
     )
     assert answer.status == 503 and (await answer.json())["code"] == "not_ready"
-    assert [user for user in await hass.auth.async_get_users() if user.name == APP_USER_NAME] == []
+    assert (await app_users(hass)) == []
     assert (await admin(hass, "app_status"))["account"] is False
 
 
@@ -233,7 +244,7 @@ async def test_the_password_is_not_kept_as_it_was_typed(paired, hass_client_no_a
     await first_phone(hass, await hass_client_no_auth())
     await hass.async_block_till_done()
     kept = hass_storage[f"{DOMAIN}.app"]["data"]
-    assert kept["email"] == EMAIL
+    assert kept["people"][0]["email"] == EMAIL
     assert PASSWORD not in str(kept)
 
 
@@ -351,7 +362,7 @@ async def test_starting_over_signs_every_phone_out(paired, hass_client_no_auth):
     assert status["email"] == "other@example.com"
     assert [phone["name"] for phone in status["phones"]] == ["New phone"]
     # Still the one Home Assistant user.
-    users = [user for user in await hass.auth.async_get_users() if user.name == APP_USER_NAME]
+    users = (await app_users(hass))
     assert len(users) == 1
 
 
@@ -375,8 +386,8 @@ async def test_a_later_phone_signs_in_with_the_emailed_code(
     assert asked["house_key"] == HOUSE_KEY and asked["purpose"] == "sign_in"
     assert len(asked["code"]) == 6 and PASSWORD not in str(asked)
     # And it was first told whose house this is, and where.
-    told = calls_to(aioclient_mock, "automations_put_app_account")[-1]
-    assert told["email"] == EMAIL and told["house_key"] == HOUSE_KEY
+    told = calls_to(aioclient_mock, "automations_put_app_people")[-1]
+    assert told["emails"] == [EMAIL] and told["house_key"] == HOUSE_KEY
     assert PASSWORD not in str(told)
 
 
@@ -693,20 +704,20 @@ async def test_the_website_is_told_the_email_and_addresses_and_again_when_they_c
     hass = paired.hass
     await first_phone(hass, await hass_client_no_auth())
     await hass.async_block_till_done()
-    told = calls_to(aioclient_mock, "automations_put_app_account")
+    told = calls_to(aioclient_mock, "automations_put_app_people")
     assert len(told) == 1
-    assert told[0]["email"] == EMAIL and told[0]["outside_address"] is None
+    assert told[0]["emails"] == [EMAIL] and told[0]["outside_address"] is None
 
     # Nothing changed: the next sync says nothing more.
     await hass.services.async_call(DOMAIN, "sync_now", {}, blocking=True)
-    assert len(calls_to(aioclient_mock, "automations_put_app_account")) == 1
+    assert len(calls_to(aioclient_mock, "automations_put_app_people")) == 1
 
     schedule = make_schedule()
     schedule["settings"]["outside_address"] = "https://test-house.example.com"
     paired.write_schedule(schedule)
     await paired.reload_schedule()
     await hass.services.async_call(DOMAIN, "sync_now", {}, blocking=True)
-    told = calls_to(aioclient_mock, "automations_put_app_account")
+    told = calls_to(aioclient_mock, "automations_put_app_people")
     assert len(told) == 2
     assert told[1]["outside_address"] == "https://test-house.example.com"
 
@@ -714,6 +725,176 @@ async def test_the_website_is_told_the_email_and_addresses_and_again_when_they_c
 async def test_a_house_with_no_account_tells_the_website_nothing_of_one(paired, aioclient_mock):
     await paired.hass.services.async_call(DOMAIN, "sync_now", {}, blocking=True)
     assert calls_to(aioclient_mock, "automations_put_app_account") == []
+    assert calls_to(aioclient_mock, "automations_put_app_people") == []
+
+
+# --- separate logins for each person (Nosson, 13 December 2026) ------------------------
+
+
+async def test_the_one_account_from_before_becomes_the_owner_and_its_phones_stay_in(
+    paired, hass_client_no_auth
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    first = await first_phone(hass, client)
+    await hass.async_block_till_done()
+    account = hass.data[DATA_APP]
+    owner = account._kept["people"][0]
+    # As a house before 0.52.0 kept it.
+    account._kept = {
+        "local_id": account._kept["local_id"],
+        "email": owner["email"],
+        "password": owner["password"],
+        "user_id": owner["user_id"],
+        "made": owner["made"],
+    }
+    await account._store.async_save(account._kept)
+    await account.async_load()
+    assert [(one["email"], one["role"]) for one in account._kept["people"]] == [(EMAIL, "owner")]
+    assert "email" not in account._kept
+    assert await gets_in(client, first)
+    answer = await client.post(f"{API}/sign_in", json={"email": EMAIL, "password": PASSWORD, "phone": "x"})
+    assert answer.status == 200 and "challenge" in await answer.json()
+
+
+async def join(hass, client, email, password="another long password", phone="Her phone"):
+    """An invited person joins from their phone, with the code the house had emailed."""
+    started = await client.post(f"{API}/join", json={"email": email, "phone": phone})
+    assert started.status == 200, await started.text()
+    emailed = calls_to(hass.data["test_aioclient_mock"], "automations_send_app_code")[-1]
+    assert emailed["purpose"] == "join" and emailed["send_to"] == email
+    answer = await client.post(
+        f"{API}/join/code",
+        json={"challenge": (await started.json())["challenge"], "code": emailed["code"], "password": password},
+    )
+    assert answer.status == 200, await answer.text()
+    return await answer.json()
+
+
+async def test_an_owner_adds_a_person_who_joins_with_their_own_login(
+    paired, hass_client_no_auth, hass_ws_client, aioclient_mock
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    first = await first_phone(hass, client)
+    socket = await hass_ws_client(hass, first["access_token"])
+    await socket.send_json(
+        {"id": 1, "type": f"{DOMAIN}/app/add_person", "email": "Sister@Example.com", "role": "member"}
+    )
+    added = (await socket.receive_json())["result"]
+    assert added["email"] == "sister@example.com" and added["invited"] is True and added["emailed"] is True
+    invite = calls_to(aioclient_mock, "automations_send_app_code")[-1]
+    assert invite["purpose"] == "invite" and invite["send_to"] == "sister@example.com"
+    assert calls_to(aioclient_mock, "automations_put_app_people")[-1]["emails"] == [
+        EMAIL,
+        "sister@example.com",
+    ]
+    # Not yet joined: no password signs in with that email.
+    refused = await client.post(
+        f"{API}/sign_in", json={"email": "sister@example.com", "password": "x" * 10, "phone": "x"}
+    )
+    assert refused.status == 403
+
+    joined = await join(hass, client, "sister@example.com")
+    assert joined["email"] == "sister@example.com" and joined["role"] == "member"
+    users = await app_users(hass)
+    assert len(users) == 2 and not any(user.is_admin for user in users)
+
+    # A member cannot manage people.
+    member = await hass_ws_client(hass, joined["access_token"])
+    await member.send_json({"id": 1, "type": f"{DOMAIN}/app/people"})
+    answer = await member.receive_json()
+    assert answer["success"] is False and answer["error"]["code"] == "not_owner"
+    await socket.send_json({"id": 2, "type": f"{DOMAIN}/app/people"})
+    listed = (await socket.receive_json())["result"]["people"]
+    assert [(one["email"], one["role"], one["invited"]) for one in listed] == [
+        (EMAIL, "owner", False),
+        ("sister@example.com", "member", False),
+    ]
+    # Each signs in with their own password; the owner's does not open her login.
+    wrong = await client.post(
+        f"{API}/sign_in", json={"email": "sister@example.com", "password": PASSWORD, "phone": "x"}
+    )
+    assert wrong.status == 403
+
+    # She deletes her own login: the owner and his phones stay.
+    await member.send_json(
+        {"id": 2, "type": f"{DOMAIN}/app/delete_account", "password": "another long password"}
+    )
+    assert (await member.receive_json())["result"] == {"deleted": True}
+    await member.close()
+    await socket.close()
+    await paired.move_to(dt_util.now() + timedelta(seconds=2))
+    status = await admin(hass, "app_status")
+    assert [one["email"] for one in status["people"]] == [EMAIL]
+    assert await gets_in(client, first)
+    assert not await gets_in(client, joined)
+
+
+async def test_a_home_with_others_in_it_keeps_an_owner(
+    paired, hass_client_no_auth, hass_ws_client
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    first = await first_phone(hass, client)
+    await admin(hass, "app_add_person", {"email": "member@example.com", "role": "member"})
+    joined = await join(hass, client, "member@example.com")
+    socket = await hass_ws_client(hass, first["access_token"])
+    await socket.send_json({"id": 1, "type": f"{DOMAIN}/app/delete_account", "password": PASSWORD})
+    answer = await socket.receive_json()
+    assert answer["success"] is False and answer["error"]["code"] == "last_owner"
+    owner_id = (await admin(hass, "app_status"))["people"][0]["id"]
+    await socket.send_json({"id": 2, "type": f"{DOMAIN}/app/set_role", "person": owner_id, "role": "member"})
+    answer = await socket.receive_json()
+    assert answer["success"] is False and answer["error"]["code"] == "last_owner"
+    # Made an owner, she can; then he can leave.
+    member_id = (await admin(hass, "app_status"))["people"][1]["id"]
+    await socket.send_json({"id": 3, "type": f"{DOMAIN}/app/set_role", "person": member_id, "role": "owner"})
+    assert (await socket.receive_json())["success"] is True
+    await socket.send_json({"id": 4, "type": f"{DOMAIN}/app/delete_account", "password": PASSWORD})
+    assert (await socket.receive_json())["result"] == {"deleted": True}
+    await socket.close()
+    await paired.move_to(dt_util.now() + timedelta(seconds=2))
+    status = await admin(hass, "app_status")
+    assert [(one["email"], one["role"]) for one in status["people"]] == [("member@example.com", "owner")]
+    assert await gets_in(client, joined)
+
+
+async def test_a_kiosk_has_no_account_pages_and_the_administrator_removes_people(
+    paired, hass_client_no_auth, hass_ws_client
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await first_phone(hass, client)
+    await admin(hass, "app_add_person", {"email": "kiosk@example.com", "role": "kiosk"})
+    kiosk = await join(hass, client, "kiosk@example.com", phone="Wall iPad")
+    assert kiosk["role"] == "kiosk"
+    socket = await hass_ws_client(hass, kiosk["access_token"])
+    for number, kind in ((1, "check_password"), (2, "set_password"), (3, "delete_account")):
+        await socket.send_json(
+            {"id": number, "type": f"{DOMAIN}/app/{kind}", "password": "another long password"}
+        )
+        answer = await socket.receive_json()
+        assert answer["success"] is False and answer["error"]["code"] == "not_owner"
+    await socket.close()
+    kiosk_id = (await admin(hass, "app_status"))["people"][1]["id"]
+    status = await admin(hass, "app_remove_person", {"person": kiosk_id})
+    assert [one["email"] for one in status["people"]] == [EMAIL]
+    assert not await gets_in(client, kiosk)
+    assert len(await app_users(hass)) == 1
+
+
+async def test_joining_with_an_email_not_invited_sends_nothing(paired, hass_client_no_auth, aioclient_mock):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await first_phone(hass, client)
+    sent = len(calls_to(aioclient_mock, "automations_send_app_code"))
+    answer = await client.post(f"{API}/join", json={"email": "stranger@example.com", "phone": "x"})
+    assert answer.status == 200 and "challenge" in await answer.json()
+    # Nor for someone who has joined already.
+    answer = await client.post(f"{API}/join", json={"email": EMAIL, "phone": "x"})
+    assert answer.status == 200
+    assert len(calls_to(aioclient_mock, "automations_send_app_code")) == sent
 
 
 # --- the administrator ---------------------------------------------------------------
@@ -746,8 +927,8 @@ async def test_removing_the_account_signs_every_phone_out_and_tells_the_website(
     assert not await gets_in(client, first)
     status = await admin(hass, "app_status")
     assert status["account"] is False and status["email"] is None and status["phones"] == []
-    assert [user for user in await hass.auth.async_get_users() if user.name == APP_USER_NAME] == []
-    assert calls_to(aioclient_mock, "automations_put_app_account")[-1]["email"] is None
+    assert (await app_users(hass)) == []
+    assert calls_to(aioclient_mock, "automations_put_app_people")[-1]["emails"] == []
     answer = await client.post(
         f"{API}/sign_in", json={"email": EMAIL, "password": PASSWORD, "phone": "x"}
     )
@@ -777,8 +958,8 @@ async def test_a_phone_deletes_the_account_with_its_password(
     await paired.move_to(dt_util.now() + timedelta(seconds=2))
     status = await admin(hass, "app_status")
     assert status["account"] is False and status["email"] is None
-    assert [user for user in await hass.auth.async_get_users() if user.name == APP_USER_NAME] == []
-    assert calls_to(aioclient_mock, "automations_put_app_account")[-1]["email"] is None
+    assert (await app_users(hass)) == []
+    assert calls_to(aioclient_mock, "automations_put_app_people")[-1]["emails"] == []
     assert not await gets_in(client, first)
 
 
@@ -866,9 +1047,7 @@ async def test_only_a_phone_of_the_account_can_delete_it(paired, hass_client_no_
 async def test_only_an_administrator_sets_the_account_up(paired, hass_client_no_auth):
     hass = paired.hass
     await first_phone(hass, await hass_client_no_auth())
-    app_user = next(
-        user for user in await hass.auth.async_get_users() if user.name == APP_USER_NAME
-    )
+    app_user = (await app_users(hass))[0]
     child = await hass.auth.async_create_user("A child", group_ids=["system-users"])
     for user in (app_user, child):
         for service, data in (
@@ -897,5 +1076,5 @@ async def test_removing_the_integration_removes_the_account_and_its_user(
     await first_phone(hass, await hass_client_no_auth())
     await hass.config_entries.async_remove(paired.entry.entry_id)
     await hass.async_block_till_done()
-    assert [user for user in await hass.auth.async_get_users() if user.name == APP_USER_NAME] == []
+    assert (await app_users(hass)) == []
     assert f"{DOMAIN}.app" not in hass_storage

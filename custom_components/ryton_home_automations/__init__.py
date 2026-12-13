@@ -74,12 +74,18 @@ SERVICE_APP_SETUP_CODE = "app_setup_code"
 SERVICE_APP_SIGN_OUT_PHONE = "app_sign_out_phone"
 SERVICE_APP_REMOVE_ACCOUNT = "app_remove_account"
 SERVICE_APP_SKIP_CODE = "app_skip_code"
+SERVICE_APP_ADD_PERSON = "app_add_person"
+SERVICE_APP_REMOVE_PERSON = "app_remove_person"
+SERVICE_APP_SET_ROLE = "app_set_role"
 APP_SERVICES = (
     SERVICE_APP_STATUS,
     SERVICE_APP_SETUP_CODE,
     SERVICE_APP_SIGN_OUT_PHONE,
     SERVICE_APP_REMOVE_ACCOUNT,
     SERVICE_APP_SKIP_CODE,
+    SERVICE_APP_ADD_PERSON,
+    SERVICE_APP_REMOVE_PERSON,
+    SERVICE_APP_SET_ROLE,
 )
 
 ADD_CHANGE_SCHEMA = vol.Schema({vol.Required("change"): dict})
@@ -149,6 +155,13 @@ SET_CLIMATE_SCHEMA = vol.Schema(
     }
 )
 APP_SIGN_OUT_PHONE_SCHEMA = vol.Schema({vol.Required("phone"): cv.string})
+APP_ADD_PERSON_SCHEMA = vol.Schema(
+    {vol.Required("email"): cv.string, vol.Required("role"): vol.In(["owner", "member", "kiosk"])}
+)
+APP_REMOVE_PERSON_SCHEMA = vol.Schema({vol.Required("person"): cv.string})
+APP_SET_ROLE_SCHEMA = vol.Schema(
+    {vol.Required("person"): cv.string, vol.Required("role"): vol.In(["owner", "member", "kiosk"])}
+)
 APP_SKIP_CODE_SCHEMA = vol.Schema(
     {vol.Required("days"): vol.All(vol.Coerce(int), vol.Range(min=0, max=NO_CODE_MAX_DAYS))}
 )
@@ -541,6 +554,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await app_account.async_remove_account()
         return {"removed": True}
 
+    async def handle_app_add_person(call: ServiceCall) -> ServiceResponse:
+        """Add a person to the app by email (Nosson, 13 December 2026). They join from their phone."""
+        await require_admin(call)
+        try:
+            await app_account.async_add_person(None, call.data["email"], call.data["role"])
+        except AccountError as err:
+            raise ServiceValidationError(err.message) from err
+        return await app_account.async_status()
+
+    async def handle_app_remove_person(call: ServiceCall) -> ServiceResponse:
+        """Remove a person from the app, and every phone of theirs."""
+        await require_admin(call)
+        try:
+            await app_account.async_remove_person(None, call.data["person"])
+        except AccountError as err:
+            raise ServiceValidationError(err.message) from err
+        return await app_account.async_status()
+
+    async def handle_app_set_role(call: ServiceCall) -> ServiceResponse:
+        """Make a person an owner, a member or a kiosk."""
+        await require_admin(call)
+        try:
+            await app_account.async_set_role(None, call.data["person"], call.data["role"])
+        except AccountError as err:
+            raise ServiceValidationError(err.message) from err
+        return await app_account.async_status()
+
     async def handle_app_skip_code(call: ServiceCall) -> ServiceResponse:
         """Leave the emailed code out of signing in for some days, or ask for it again."""
         await require_admin(call)
@@ -561,6 +601,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             SupportsResponse.OPTIONAL,
         ),
         (SERVICE_APP_REMOVE_ACCOUNT, handle_app_remove_account, None, SupportsResponse.OPTIONAL),
+        (SERVICE_APP_ADD_PERSON, handle_app_add_person, APP_ADD_PERSON_SCHEMA, SupportsResponse.OPTIONAL),
+        (
+            SERVICE_APP_REMOVE_PERSON,
+            handle_app_remove_person,
+            APP_REMOVE_PERSON_SCHEMA,
+            SupportsResponse.OPTIONAL,
+        ),
+        (SERVICE_APP_SET_ROLE, handle_app_set_role, APP_SET_ROLE_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_ADD_CHANGE, handle_add_change, ADD_CHANGE_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_REMOVE_CHANGE, handle_remove_change, REMOVE_CHANGE_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_LIST_CHANGES, handle_list_changes, None, SupportsResponse.ONLY),

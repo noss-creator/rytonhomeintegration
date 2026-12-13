@@ -265,6 +265,41 @@ app_sign_out_phone:
 
 app_remove_account:
 
+app_add_person:
+  fields:
+    email:
+      required: true
+      selector:
+        text:
+          type: email
+    role:
+      required: true
+      selector:
+        select:
+          options:
+            - owner
+            - member
+            - kiosk
+app_remove_person:
+  fields:
+    person:
+      required: true
+      selector:
+        text:
+app_set_role:
+  fields:
+    person:
+      required: true
+      selector:
+        text:
+    role:
+      required: true
+      selector:
+        select:
+          options:
+            - owner
+            - member
+            - kiosk
 app_skip_code:
   fields:
     days:

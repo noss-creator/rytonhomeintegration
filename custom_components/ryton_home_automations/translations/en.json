@@ -199,18 +199,36 @@
       "name": "Set an entity now",
       "description": "Sets one entity now, as the Ryton Home app does. With a number of minutes or a time, no automation sets it until then, and then it goes back to what it would have been; with neither, it stays until the schedule next sets it.",
       "fields": {
-        "room": {"name": "Room", "description": "The entity's room."},
-        "entity_id": {"name": "Entity", "description": "The entity to set."},
-        "action": {"name": "Setting", "description": "What to set it to, as in the schedule: {\"state\": \"on\", \"brightness_pct\": 40} and so on."},
-        "minutes": {"name": "For minutes", "description": "Hold it so for this many minutes."},
-        "until": {"name": "Until", "description": "Hold it so until this time, the next time it comes."}
+        "room": {
+          "name": "Room",
+          "description": "The entity's room."
+        },
+        "entity_id": {
+          "name": "Entity",
+          "description": "The entity to set."
+        },
+        "action": {
+          "name": "Setting",
+          "description": "What to set it to, as in the schedule: {\"state\": \"on\", \"brightness_pct\": 40} and so on."
+        },
+        "minutes": {
+          "name": "For minutes",
+          "description": "Hold it so for this many minutes."
+        },
+        "until": {
+          "name": "Until",
+          "description": "Hold it so until this time, the next time it comes."
+        }
       }
     },
     "end_hold": {
       "name": "End a setting for a while",
       "description": "Ends a setting made for a while now: the entity goes back to what it would have been.",
       "fields": {
-        "entity_id": {"name": "Entity", "description": "The entity."}
+        "entity_id": {
+          "name": "Entity",
+          "description": "The entity."
+        }
       }
     },
     "set_climate": {
@@ -322,6 +340,44 @@
         "days": {
           "name": "Days",
           "description": "How many days from now, up to 90. None: the emailed code is asked for again at once."
+        }
+      }
+    },
+    "app_add_person": {
+      "name": "Ryton Home app: add a person",
+      "description": "For administrators. Adds a person to the Ryton Home app by email. They are emailed that they were added, and join from their phone with \"I was added to a home\".",
+      "fields": {
+        "email": {
+          "name": "Email",
+          "description": "The person's email."
+        },
+        "role": {
+          "name": "Kind of login",
+          "description": "owner: adds and removes people. member: the whole app, but not people. kiosk: a wall tablet, with no account pages."
+        }
+      }
+    },
+    "app_remove_person": {
+      "name": "Ryton Home app: remove a person",
+      "description": "For administrators. Removes a person's login, and signs out every phone of theirs.",
+      "fields": {
+        "person": {
+          "name": "Person",
+          "description": "The person's id, as app_status lists it."
+        }
+      }
+    },
+    "app_set_role": {
+      "name": "Ryton Home app: change a person's kind of login",
+      "description": "For administrators. Makes a person an owner, a member or a kiosk. A home with people in it keeps an owner.",
+      "fields": {
+        "person": {
+          "name": "Person",
+          "description": "The person's id, as app_status lists it."
+        },
+        "role": {
+          "name": "Kind of login",
+          "description": "owner, member or kiosk."
         }
       }
     }

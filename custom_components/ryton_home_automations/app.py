@@ -66,15 +66,18 @@ from .engine.app_account import (
     setup_link,
     show_setup_code,
 )
-from .website import WebsiteError
+from .engine import app_people as people
+from .website import WebsiteError, WebsiteRefused
 
 _LOGGER = logging.getLogger(__name__)
 
 DATA_APP = f"{DOMAIN}_app"
 STORE_NAME = f"{DOMAIN}.app"
 
-# The Home Assistant user every phone signs in as.
+# The Home Assistant user the first account signs in as, from before people
+# (0.52.0); each person added since has their own, named by this and their email.
 APP_USER_NAME = "Ryton Home app"
+USER_PREFIX = "Ryton Home: "
 # Home Assistant ties a token to the client it was made for, named by an
 # address. The app names itself by this one each time it renews its token.
 APP_CLIENT_ID = "https://rytonhome.com/app"
@@ -99,6 +102,10 @@ _STATUS = {
     "no_email": HTTPStatus.SERVICE_UNAVAILABLE,
     "email_unproved": HTTPStatus.FORBIDDEN,
     "not_ready": HTTPStatus.SERVICE_UNAVAILABLE,
+    "not_yours": HTTPStatus.FORBIDDEN,
+    "not_owner": HTTPStatus.FORBIDDEN,
+    "last_owner": HTTPStatus.CONFLICT,
+    "already": HTTPStatus.CONFLICT,
 }
 # Refusals that count as a failed login for Home Assistant's own guard.
 _WRONG_LOGIN = ("wrong", "bad_code")
@@ -109,7 +116,7 @@ def _wrong() -> AccountError:
 
 
 class AppAccount:
-    """The house's account for the app, and the phones signed in to it."""
+    """The house's people for the app, and the phones signed in for each."""
 
     def __init__(
         self, hass: HomeAssistant, entry: ConfigEntry, syncer: Any, scheduler: Any, version: str
@@ -122,18 +129,23 @@ class AppAccount:
         self._store: Store[dict[str, Any]] = Store(hass, 1, STORE_NAME)
         self._kept: dict[str, Any] = {}
         self._door = Door()
-        # A new account's email waiting for its code, by the code's challenge; and,
-        # once proved, the ticket that makes the account with it.
+        # A new owner's email waiting for its code, by the code's challenge; and,
+        # once proved, the ticket that makes the login with it.
         self._proving: dict[str, str] = {}
         self._tickets: dict[str, dict[str, Any]] = {}
+        # Whose code a challenge waits for (signing in, a new password, joining), by person id.
+        self._whose: dict[str, str] = {}
         # A password nobody has, so that a wrong email takes as long to refuse as a wrong password.
         self._no_password: dict[str, Any] | None = None
 
     async def async_load(self) -> None:
         self._kept = await self._store.async_load() or {}
+        changed = people.migrate(self._kept)
         if not self._kept.get("local_id"):
             # A name for this house where the website gave it none.
             self._kept["local_id"] = uuid.uuid4().hex
+            changed = True
+        if changed:
             await self._store.async_save(self._kept)
 
     # --- what the house is, and where --------------------------------------
@@ -163,7 +175,12 @@ class AppAccount:
 
     @property
     def has_account(self) -> bool:
-        return bool(self._kept.get("email") and self._kept.get("password"))
+        """Whether anyone has a login here."""
+        return bool(people.joined(self._kept))
+
+    def _owner(self) -> dict[str, Any] | None:
+        found = people.owners(self._kept)
+        return found[0] if found else None
 
     def no_code_until(self, now: float) -> float | None:
         """Until when a phone signs in with no emailed code, where that is so now."""
@@ -181,35 +198,54 @@ class AppAccount:
             "account": self.has_account,
         }
 
-    def info(self) -> dict[str, Any]:
+    def info(self, user_id: str | None = None) -> dict[str, Any]:
         """What a signed-in phone is told each time it connects."""
+        person = people.by_user(self._kept, user_id) if user_id else None
         return {
             "house_id": self.house_id,
             "name": self.name,
             "version": self.version,
             "home": self.home,
             "outside": self.outside,
-            # The account's email: a phone signed in to several homes links
-            # them by it (integration 0.52.0).
-            "email": self._kept.get("email") if self.has_account else None,
+            # The phone's login: a phone signed in to several homes links
+            # them by its email (integration 0.52.0), and its kind of login
+            # says what the app shows.
+            "email": person.get("email") if person else None,
+            "role": person.get("role") if person else None,
         }
 
-    # --- the Home Assistant user and its tokens -------------------------------
+    # --- the Home Assistant users and their tokens ----------------------------
 
-    async def _async_user(self, create: bool = False) -> User | None:
-        user_id = self._kept.get("user_id")
+    async def _async_owner_known(self) -> None:
+        """Home Assistant makes the first user it is given the owner: it must have one already."""
+        if not any(known.is_owner for known in await self.hass.auth.async_get_users()):
+            raise AccountError(
+                "not_ready", "Home Assistant has no owner yet. Finish setting it up first."
+            )
+
+    async def _async_user(self, person: dict[str, Any], create: bool = False) -> User | None:
+        """A person's own Home Assistant user, made where it is asked for and missing."""
+        user_id = person.get("user_id")
         user = await self.hass.auth.async_get_user(user_id) if user_id else None
         if user is None and create:
             # Home Assistant makes the first user it is given the owner, who
-            # is an administrator. The app's user must never be that.
-            if not any(known.is_owner for known in await self.hass.auth.async_get_users()):
-                raise AccountError(
-                    "not_ready", "Home Assistant has no owner yet. Finish setting it up first."
-                )
-            user = await self.hass.auth.async_create_user(APP_USER_NAME, group_ids=[GROUP_ID_USER])
-            self._kept["user_id"] = user.id
+            # is an administrator. The app's users must never be that.
+            await self._async_owner_known()
+            user = await self.hass.auth.async_create_user(
+                f"{USER_PREFIX}{person['email']}", group_ids=[GROUP_ID_USER]
+            )
+            person["user_id"] = user.id
             await self._store.async_save(self._kept)
         return user
+
+    async def _async_remove_user(self, person: dict[str, Any]) -> None:
+        user = await self._async_user(person)
+        if user is not None:
+            try:
+                await self.hass.auth.async_remove_user(user)
+            except ValueError:
+                _LOGGER.debug("A person's Home Assistant user could not be removed", exc_info=True)
+        person["user_id"] = None
 
     @staticmethod
     def _phones(user: User | None) -> list[RefreshToken]:
@@ -220,9 +256,11 @@ class AppAccount:
             key=lambda token: token.created_at,
         )
 
-    async def _async_tokens(self, phone: str, remote_ip: str | None) -> dict[str, Any]:
-        """Sign one phone in: its own token, and what it needs to connect."""
-        user = await self._async_user(create=True)
+    async def _async_tokens(
+        self, person: dict[str, Any], phone: str, remote_ip: str | None
+    ) -> dict[str, Any]:
+        """Sign one phone in for a person: its own token, and what it needs to connect."""
+        user = await self._async_user(person, create=True)
         assert user is not None
         token = await self.hass.auth.async_create_refresh_token(
             user,
@@ -247,34 +285,34 @@ class AppAccount:
             "expires_in": int(token.access_token_expiration.total_seconds()),
             "client_id": APP_CLIENT_ID,
             "phone": token.id,
-            **self.info(),
+            **self.info(user.id),
         }
-
-    # --- a phone's steps --------------------------------------------------------
 
     # --- the first phone: the set-up code, the email proved, then the password ----
     #
     # Nosson, 13 December 2026: after the code is scanned the app first asks
     # the house whether it can be used ("check"); and where the house can
-    # email, the account's email is proved with an emailed code ("start",
-    # "verify") before a password is chosen ("account"). A house with no
-    # website cannot email, and makes the account with no code, as before.
+    # email, the email is proved with an emailed code ("start", "verify")
+    # before a password is chosen ("account"). A house with no website cannot
+    # email, and makes the login with no code, as before. The person made
+    # this way is the home's owner; with people there already, the set-up
+    # code starts over, and every one of them is removed.
 
     async def async_setup_check(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
-        """The set-up code scanned: whether it can make the account here. It is not used up."""
+        """The set-up code scanned: whether it can make the login here. It is not used up."""
         self._door.check_setup_code(data.get("setup_code"), time.time())
         await self._async_owner_known()
         return {
             "ok": True,
             "name": self.name,
-            # An account is there already: making one starts over.
+            # People are there already: making one starts over.
             "replaces": self.has_account,
             # Whether the email will be proved with an emailed code.
             "email_code": self._syncer.paired,
         }
 
     async def async_create_start(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
-        """The account's email: a code is emailed to it, to prove it is the client's."""
+        """The owner's email: a code is emailed to it, to prove it is the client's."""
         now = time.time()
         email = clean_email(data.get("email"))
         phone = clean_phone_name(data.get("phone"))
@@ -293,7 +331,7 @@ class AppAccount:
         return {"email_code": True, "challenge": challenge, "minutes": CODE_SECONDS // 60}
 
     async def async_create_verify(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
-        """The emailed code: the email is the client's. Returns a ticket for making the account."""
+        """The emailed code: the email is the client's. Returns a ticket for making the login."""
         now = time.time()
         challenge = data.get("challenge")
         phone = self._door.answer(challenge, data.get("code"), "create", now)
@@ -305,18 +343,11 @@ class AppAccount:
         self._tickets[ticket] = {"email": email, "phone": phone, "until": now + CODE_SECONDS}
         return {"ticket": ticket, "email": email}
 
-    async def _async_owner_known(self) -> None:
-        """Home Assistant makes the first user it is given the owner: it must have one already."""
-        if not any(known.is_owner for known in await self.hass.auth.async_get_users()):
-            raise AccountError(
-                "not_ready", "Home Assistant has no owner yet. Finish setting it up first."
-            )
-
     async def async_create(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
-        """The first phone: make the account with a set-up code, and sign that phone in.
+        """The first phone: make the owner's login with a set-up code, and sign that phone in.
 
         Where the house can email, the email is the one proved by the emailed
-        code (``ticket``); with none the account is not made.
+        code (``ticket``); with none the login is not made.
         """
         if self._syncer.paired:
             held = self._tickets.get(data.get("ticket")) if isinstance(data.get("ticket"), str) else None
@@ -333,43 +364,62 @@ class AppAccount:
         # Checked last, so that a mistyped password does not use the code up.
         self._door.use_setup_code(data.get("setup_code"), time.time())
         self._tickets.pop(data.get("ticket"), None)
+        await self._async_owner_known()
 
-        user = await self._async_user(create=True)
-        assert user is not None
         kept = await self.hass.async_add_executor_job(scramble, password)
-        # Starting over: every phone of the account before is signed out.
-        for token in list(user.refresh_tokens.values()):
-            self.hass.auth.async_remove_refresh_token(token)
-        self._kept.update(
-            email=email, password=kept, user_id=user.id, made=datetime.now(UTC).isoformat()
-        )
-        # A new account asks for the emailed code, whatever the one before did.
+        # Starting over: the owner from before keeps their Home Assistant user,
+        # with every phone signed out; everyone else is removed.
+        before = self._owner()
+        user_id: str | None = None
+        for person in list(people.people(self._kept)):
+            if person is before:
+                user = await self._async_user(person)
+                if user is not None:
+                    for token in list(user.refresh_tokens.values()):
+                        self.hass.auth.async_remove_refresh_token(token)
+                    user_id = user.id
+                continue
+            await self._async_remove_user(person)
+        owner = {
+            "id": uuid.uuid4().hex,
+            "email": email,
+            "password": kept,
+            "user_id": user_id,
+            "role": people.OWNER,
+            "made": datetime.now(UTC).isoformat(),
+        }
+        self._kept["people"] = [owner]
+        # A new login asks for the emailed code, whatever the one before did.
         self._kept.pop("no_code_until", None)
         await self._store.async_save(self._kept)
         self._door = Door()
-        tokens = await self._async_tokens(phone, remote_ip)
+        tokens = await self._async_tokens(owner, phone, remote_ip)
         self.hass.async_create_task(self.async_tell_website())
         return tokens
 
-    async def _async_right(self, email: Any, password: Any) -> bool:
-        """Whether this is the account's email and password. Takes as long either way."""
+    # --- a person's password ----------------------------------------------------
+
+    async def _async_right(self, email: Any, password: Any) -> dict[str, Any] | None:
+        """The person with this email and password, or None. Takes as long either way."""
         try:
             email = clean_email(email)
         except AccountError:
             email = None
-        if self.has_account:
-            against = self._kept["password"]
+        person = people.by_email(self._kept, email)
+        if person is not None and person.get("password"):
+            against = person["password"]
         else:
+            person = None
             if self._no_password is None:
                 self._no_password = await self.hass.async_add_executor_job(
                     scramble, uuid.uuid4().hex
                 )
             against = self._no_password
         right = await self.hass.async_add_executor_job(matches, password, against)
-        return bool(self.has_account and right and email == self._kept["email"])
+        return person if person is not None and right else None
 
     async def async_sign_in(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
-        """A later phone, first step: the email and password. A code is emailed.
+        """A later phone, first step: the email and password. A code is emailed to that person.
 
         While the administrator has left the code out, this step signs the
         phone in where the app says it can take that (``skip_code``), and the
@@ -380,59 +430,71 @@ class AppAccount:
         """
         now = time.time()
         self._door.check_not_locked(now)
-        if not await self._async_right(data.get("email"), data.get("password")):
+        person = await self._async_right(data.get("email"), data.get("password"))
+        if person is None:
             self._door.wrong_password(now)
             raise _wrong()
         self._door.right_password()
         phone = clean_phone_name(data.get("phone"))
         # The email was just proved at another home with this login: no code is emailed.
-        if data.get("skip_code") is True and await self._async_proof_holds(data.get("proof")):
-            return await self._async_tokens(phone, remote_ip)
+        if data.get("skip_code") is True and await self._async_proof_holds(person, data.get("proof")):
+            return await self._async_tokens(person, phone, remote_ip)
         if self.no_code_until(now) is not None:
             _LOGGER.info("A phone is signing in to the app with no emailed code: %s", phone)
             if data.get("skip_code") is True:
-                return await self._async_tokens(phone, remote_ip)
+                return await self._async_tokens(person, phone, remote_ip)
             challenge, _ = self._door.new_challenge("sign_in", phone, now, any_code=True)
+            self._whose[challenge] = person["id"]
             return {"challenge": challenge, "minutes": CODE_SECONDS // 60}
-        return await self._async_send_code("sign_in", phone, now)
+        return await self._async_send_code("sign_in", person, phone, now)
+
+    def _person_for(self, challenge: Any) -> dict[str, Any]:
+        """Whose code was just answered: the person must still be here."""
+        person_id = self._whose.pop(challenge, None) if isinstance(challenge, str) else None
+        person = people.by_id(self._kept, person_id)
+        if person is None:
+            raise _wrong()
+        return person
 
     async def async_sign_in_code(
         self, data: dict[str, Any], remote_ip: str | None
     ) -> dict[str, Any]:
         """A later phone, second step: the emailed code signs it in."""
-        phone = self._door.answer(data.get("challenge"), data.get("code"), "sign_in", time.time())
-        if not self.has_account:
+        challenge = data.get("challenge")
+        phone = self._door.answer(challenge, data.get("code"), "sign_in", time.time())
+        person = self._person_for(challenge)
+        if not person.get("password"):
             raise _wrong()
-        tokens = await self._async_tokens(phone, remote_ip)
-        proof = await self._async_leave_proof()
+        tokens = await self._async_tokens(person, phone, remote_ip)
+        proof = await self._async_leave_proof(person)
         return {**tokens, "proof": proof} if proof else tokens
 
-    async def _async_leave_proof(self) -> str | None:
-        """Note on the website that the account's email was just proved here.
+    async def _async_leave_proof(self, person: dict[str, Any]) -> str | None:
+        """Note on the website that this person's email was just proved here.
 
         The phone shows the proof to its other homes with the same login, and
         they sign it in with the password alone (migration 0012; Nosson, 13
         December 2026). Where it cannot be left, nothing else changes.
         """
-        if not self._syncer.paired or not self.has_account:
+        if not self._syncer.paired:
             return None
         proof = uuid.uuid4().hex + uuid.uuid4().hex
         try:
             await self._syncer.async_call_website(
-                "automations_put_email_proof", email=self._kept["email"], proof=proof
+                "automations_put_email_proof", email=person["email"], proof=proof
             )
         except WebsiteError as err:
             _LOGGER.debug("The email's proof was not left on the website: %s", err)
             return None
         return proof
 
-    async def _async_proof_holds(self, proof: Any) -> bool:
-        """Whether a proof another home left for this account's email is real and fresh."""
-        if not isinstance(proof, str) or not proof or not self._syncer.paired or not self.has_account:
+    async def _async_proof_holds(self, person: dict[str, Any], proof: Any) -> bool:
+        """Whether a proof another home left for this person's email is real and fresh."""
+        if not isinstance(proof, str) or not proof or not self._syncer.paired:
             return False
         try:
             held = await self._syncer.async_call_website(
-                "automations_check_email_proof", email=self._kept["email"], proof=proof
+                "automations_check_email_proof", email=person["email"], proof=proof
             )
         except WebsiteError as err:
             _LOGGER.debug("The email's proof could not be checked: %s", err)
@@ -440,16 +502,17 @@ class AppAccount:
         return held is True
 
     async def async_reset(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
-        """A forgotten password, first step: a code is emailed to the account's email."""
+        """A forgotten password, first step: a code is emailed to that person's email."""
         try:
             email = clean_email(data.get("email"))
         except AccountError:
             email = None
-        if not self.has_account or email != self._kept["email"]:
+        person = people.by_email(self._kept, email)
+        if person is None or not person.get("password"):
             # Answered as if a code went out, so that nobody learns whose house this is.
             return {"challenge": Door.empty_challenge(), "minutes": CODE_SECONDS // 60}
         return await self._async_send_code(
-            "reset", clean_phone_name(data.get("phone")), time.time()
+            "reset", person, clean_phone_name(data.get("phone")), time.time()
         )
 
     async def async_reset_code(
@@ -458,28 +521,75 @@ class AppAccount:
         """A forgotten password, second step: the code and a new password sign the phone in."""
         # Checked first, so that a password that is too short does not use the code up.
         password = check_new_password(data.get("password"))
-        phone = self._door.answer(data.get("challenge"), data.get("code"), "reset", time.time())
-        if not self.has_account:
-            raise _wrong()
-        self._kept["password"] = await self.hass.async_add_executor_job(scramble, password)
+        challenge = data.get("challenge")
+        phone = self._door.answer(challenge, data.get("code"), "reset", time.time())
+        person = self._person_for(challenge)
+        person["password"] = await self.hass.async_add_executor_job(scramble, password)
         await self._store.async_save(self._kept)
         # Whoever holds the email is in: the count of wrong passwords starts again.
-        self._door = Door()
-        return await self._async_tokens(phone, remote_ip)
+        self._door.right_password()
+        return await self._async_tokens(person, phone, remote_ip)
 
-    async def _async_send_code(self, purpose: str, phone: str, now: float) -> dict[str, Any]:
+    # --- a person an owner added joins from their phone ------------------------
+
+    async def async_join(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
+        """An invited person's email: a code is emailed to it.
+
+        Answered the same way for an email that was not invited, so that
+        nobody learns who was.
+        """
+        try:
+            email = clean_email(data.get("email"))
+        except AccountError:
+            email = None
+        person = people.by_email(self._kept, email)
+        if person is None or person.get("password"):
+            return {"challenge": Door.empty_challenge(), "minutes": CODE_SECONDS // 60}
+        return await self._async_send_code(
+            "join", person, clean_phone_name(data.get("phone")), time.time()
+        )
+
+    async def async_join_code(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
+        """The emailed code and the person's password: their login is made, and the phone signed in.
+
+        A person who has a login at another home of theirs gives the same
+        password; the app checks it there first.
+        """
+        password = check_new_password(data.get("password"))
+        challenge = data.get("challenge")
+        phone = self._door.answer(challenge, data.get("code"), "join", time.time())
+        person = self._person_for(challenge)
+        if person.get("password"):
+            raise _wrong()
+        person["password"] = await self.hass.async_add_executor_job(scramble, password)
+        person["made"] = datetime.now(UTC).isoformat()
+        person.pop("invited", None)
+        await self._store.async_save(self._kept)
+        return await self._async_tokens(person, phone, remote_ip)
+
+    # --- emails --------------------------------------------------------------------
+
+    async def _async_send_code(
+        self, purpose: str, person: dict[str, Any], phone: str, now: float
+    ) -> dict[str, Any]:
         challenge, code = self._door.new_challenge(purpose, phone, now)
         assert code is not None
         try:
-            await self._async_email(code, purpose)
+            await self._async_email(code, purpose, send_to=person["email"])
         except AccountError:
             self._door.forget_challenge(challenge)
             raise
+        self._whose[challenge] = person["id"]
         return {"challenge": challenge, "minutes": CODE_SECONDS // 60}
 
-    async def _async_email(self, code: str, purpose: str, send_to: str | None = None) -> None:
-        """Ask the website to email a code: to the account's email, or for a new
-        account (``create``) to the email being proved."""
+    async def _async_email(self, code: str | None, purpose: str, send_to: str | None = None) -> None:
+        """Ask the website to email a person: a code, or (``invite``) that they were added.
+
+        A new owner's email (``create``) goes to the email being proved; every
+        other email only to one of the house's people, which the website is
+        told first. A website from before migration 0013 takes a sign-in or
+        new-password code with no address, and sends it to the one it holds.
+        """
         if not self._syncer.paired:
             raise AccountError(
                 "no_email",
@@ -487,75 +597,104 @@ class AppAccount:
             )
         failed = AccountError(
             "no_email",
-            "The email with the code could not be sent. Check the house's internet and try again.",
+            "The email could not be sent. Check the house's internet and try again.",
         )
         try:
             if purpose == "create":
-                # The only email the website sends to an address it does not hold.
                 await self._syncer.async_call_website(
                     "automations_send_app_code", code=code, purpose=purpose, send_to=send_to
                 )
-            else:
-                # The website emails only the address it holds for this house.
-                await self._async_put_account()
-                await self._syncer.async_call_website(
-                    "automations_send_app_code", code=code, purpose=purpose
-                )
+                return
+            await self._async_put_people()
+            await self._syncer.async_call_website(
+                "automations_send_app_code", code=code, purpose=purpose, send_to=send_to
+            )
         except WebsiteError as err:
-            _LOGGER.warning("The app's code could not be emailed: %s", err)
+            _LOGGER.warning("The app's email could not be sent: %s", err)
             raise failed from err
 
     # --- what the website is told ------------------------------------------------
 
-    async def _async_put_account(self) -> None:
-        email = self._kept["email"] if self.has_account else None
+    async def _async_put_people(self) -> None:
+        """Send the website every person's email and the house's addresses, where they changed.
+
+        A website from before migration 0013 holds one email for a house: it
+        is then sent the owner's alone.
+        """
+        found = people.emails(self._kept)
         home, outside = self.home, self.outside
-        await self._syncer.async_send_once(
-            "app_account",
-            "automations_put_app_account",
-            f"{email} {home} {outside}",
-            email=email,
-            home_address=home,
-            outside_address=outside,
-        )
+        try:
+            await self._syncer.async_send_once(
+                "app_people",
+                "automations_put_app_people",
+                f"{' '.join(found)} {home} {outside}",
+                emails=found,
+                home_address=home,
+                outside_address=outside,
+            )
+        except WebsiteRefused as err:
+            _LOGGER.debug("The website keeps one email for a house: %s", err)
+            owner = self._owner()
+            email = owner["email"] if owner else None
+            await self._syncer.async_send_once(
+                "app_account",
+                "automations_put_app_account",
+                f"{email} {home} {outside}",
+                email=email,
+                home_address=home,
+                outside_address=outside,
+            )
 
     async def async_tell_website(self) -> None:
-        """Send the website the account's email and the house's addresses, where they changed.
+        """Send the website the people's emails and the house's addresses, where they changed.
 
         The website tells the app which house an email belongs to. It is told
-        nothing else, and never the password.
+        nothing else, and never a password.
         """
         if not self._syncer.paired:
             return
-        if not self.has_account and not self._syncer.was_sent("app_account"):
+        if (
+            not people.people(self._kept)
+            and not self._syncer.was_sent("app_account")
+            and not self._syncer.was_sent("app_people")
+        ):
             return
         try:
-            await self._async_put_account()
+            await self._async_put_people()
         except WebsiteError as err:
             # A website that does not keep accounts yet must not make the sync fail.
-            _LOGGER.debug("The app's account was not sent to the website: %s", err)
+            _LOGGER.debug("The app's people were not sent to the website: %s", err)
 
     # --- the administrator's side ----------------------------------------------
 
     async def async_status(self) -> dict[str, Any]:
-        user = await self._async_user()
         now = time.time()
         out = self._door.setup_code(now)
         no_code = self.no_code_until(now)
-        return {
-            "account": self.has_account,
-            # Until when a phone signs in with the email and password alone.
-            "no_code_until": datetime.fromtimestamp(no_code, UTC).isoformat() if no_code else None,
-            "email": self._kept.get("email") if self.has_account else None,
-            "phones": [
+        shown_people = []
+        all_phones = []
+        for person in people.people(self._kept):
+            phones = [
                 {
                     "id": token.id,
                     "name": (token.client_name or "").removeprefix(PHONE_PREFIX) or "A phone",
                     "added": token.created_at.isoformat(),
                     "last_used": token.last_used_at.isoformat() if token.last_used_at else None,
+                    "email": person.get("email"),
                 }
-                for token in self._phones(user)
-            ],
+                for token in self._phones(await self._async_user(person))
+            ]
+            all_phones.extend(phones)
+            shown_people.append({**people.shown(person), "phones": phones})
+        owner = self._owner()
+        return {
+            "account": self.has_account,
+            # Until when a phone signs in with the email and password alone.
+            "no_code_until": datetime.fromtimestamp(no_code, UTC).isoformat() if no_code else None,
+            # The first owner's email, and every phone: as before people.
+            "email": owner.get("email") if owner else None,
+            "phones": all_phones,
+            "people": shown_people,
             "house_id": self.house_id,
             "name": self.name,
             "home": self.home,
@@ -570,7 +709,7 @@ class AppAccount:
             "link": setup_link(code, self.house_id, self.name, self.home, self.outside),
             "until": datetime.fromtimestamp(until, UTC).isoformat(),
             "minutes": SETUP_SECONDS // 60,
-            # Used while the house has an account, it starts over.
+            # Used while the house has people, it starts over.
             "replaces": self.has_account,
         }
 
@@ -590,57 +729,148 @@ class AppAccount:
         await self._store.async_save(self._kept)
 
     async def async_sign_out_phone(self, phone_id: str) -> bool:
-        user = await self._async_user()
-        for token in self._phones(user):
-            if token.id == phone_id:
-                self.hass.auth.async_remove_refresh_token(token)
-                return True
+        for person in people.people(self._kept):
+            for token in self._phones(await self._async_user(person)):
+                if token.id == phone_id:
+                    self.hass.auth.async_remove_refresh_token(token)
+                    return True
         return False
 
+    # --- people: added and removed by an owner, or the administrator -------------
+
+    def _yours(self, user_id: str | None) -> dict[str, Any]:
+        """The person a signed-in phone belongs to."""
+        person = people.by_user(self._kept, user_id)
+        if person is None:
+            raise AccountError("not_yours", "Only a phone signed in to this home can do that.")
+        return person
+
+    def _owner_of(self, user_id: str | None) -> dict[str, Any]:
+        person = self._yours(user_id)
+        if person.get("role") != people.OWNER:
+            raise AccountError("not_owner", "Only an owner of this home can do that.")
+        return person
+
+    def people_shown(self) -> list[dict[str, Any]]:
+        return [people.shown(one) for one in people.people(self._kept)]
+
+    async def async_people(self, user_id: str | None) -> list[dict[str, Any]]:
+        """Everyone with a login here, for an owner's phone."""
+        self._owner_of(user_id)
+        return self.people_shown()
+
+    async def async_add_person(self, by: str | None, email: Any, role: Any) -> dict[str, Any]:
+        """Add a person by email: they are emailed that they were added, and join from their phone.
+
+        ``by`` is the owner's Home Assistant user, or None for the administrator.
+        """
+        if by is not None:
+            self._owner_of(by)
+        elif not self.has_account:
+            raise AccountError("not_ready", "Make the first login, the owner's, with the set-up code first.")
+        email = clean_email(email)
+        person = people.invite(self._kept, email, role, datetime.now(UTC).isoformat())
+        await self._store.async_save(self._kept)
+        try:
+            await self._async_email(None, "invite", send_to=email)
+        except AccountError as err:
+            # Added all the same; the person can still join, and is told by whoever added them.
+            _LOGGER.info("The email saying a person was added was not sent: %s", err)
+            return {**people.shown(person), "emailed": False}
+        return {**people.shown(person), "emailed": True}
+
+    async def async_remove_person(self, by: str | None, person_id: Any) -> None:
+        """Remove a person, and with them every phone of theirs."""
+        person = people.by_id(self._kept, person_id)
+        if by is not None:
+            me = self._owner_of(by)
+            if person is me:
+                raise AccountError("bad_request", "To remove your own login, use Delete account.")
+        if person is None:
+            raise AccountError("bad_request", "That person is not at this home.")
+        people.may_leave(self._kept, person)
+        await self._async_remove_user(person)
+        people.remove(self._kept, person)
+        await self._store.async_save(self._kept)
+        await self.async_tell_website()
+
+    async def async_set_role(self, by: str | None, person_id: Any, role: Any) -> None:
+        if by is not None:
+            self._owner_of(by)
+        person = people.by_id(self._kept, person_id)
+        if person is None:
+            raise AccountError("bad_request", "That person is not at this home.")
+        people.set_role(self._kept, person, role)
+        await self._store.async_save(self._kept)
+
+    # --- a signed-in phone's own login ------------------------------------------------
+
     async def async_may_delete(self, user_id: str | None, password: Any) -> None:
-        """Whether a phone may delete the account: raises where it may not (Nosson, 13 December 2026).
+        """Whether a phone may delete its person's login: raises where it may not (Nosson, 13 December 2026).
 
         Apple asks that an app with accounts lets one be deleted from the app.
-        Only a phone of this account can, and it gives the password again;
-        wrong passwords are counted, and lock it, as when signing in. It is
-        the house's one account, so every phone is signed out of it.
+        Only a phone of that person can, and it gives the password again;
+        wrong passwords are counted, and lock it, as when signing in. A kiosk
+        is removed by an owner, and the only owner of a home with others in it
+        makes someone else an owner first.
         """
-        await self.async_check_own_password(user_id, password)
+        person = await self.async_check_own_password(user_id, password)
+        people.may_leave(self._kept, person)
 
-    async def async_check_own_password(self, user_id: str | None, password: Any) -> None:
-        """A phone of the account gives its password: raises where it is not the account's.
+    async def async_check_own_password(self, user_id: str | None, password: Any) -> dict[str, Any]:
+        """A phone gives its person's password: raises where it is not theirs.
 
-        For linking another home to the same login, changing the password
-        and deleting the account. Wrong passwords count as when signing in.
+        For linking another home to the same login, changing the password and
+        deleting the login. Wrong passwords count as when signing in. Not for
+        a kiosk, which has no account pages.
         """
-        if not self.has_account or user_id is None or user_id != self._kept.get("user_id"):
-            raise AccountError("not_yours", "Only a phone signed in to this account can do that.")
+        person = self._yours(user_id)
+        if person.get("role") == people.KIOSK:
+            raise AccountError("not_owner", "A kiosk's login is changed by an owner of this home.")
         now = time.time()
         self._door.check_not_locked(now)
-        if not await self._async_right(self._kept.get("email"), password):
+        if await self._async_right(person.get("email"), password) is not person:
             self._door.wrong_password(now)
-            raise AccountError("wrong", "That is not the account's password.")
+            raise AccountError("wrong", "That is not your password.")
         self._door.right_password()
+        return person
 
     async def async_set_password(self, user_id: str | None, password: Any) -> None:
-        """A phone of the account sets a new password (integration 0.52.0).
+        """A phone sets a new password for its person (integration 0.52.0).
 
         The app does it at every home it is signed in to with this login, so
         the homes keep one password. The phones signed in stay signed in.
         """
-        if not self.has_account or user_id is None or user_id != self._kept.get("user_id"):
-            raise AccountError("not_yours", "Only a phone signed in to this account can change it.")
+        person = self._yours(user_id)
+        if person.get("role") == people.KIOSK:
+            raise AccountError("not_owner", "A kiosk's login is changed by an owner of this home.")
         password = check_new_password(password)
-        self._kept["password"] = await self.hass.async_add_executor_job(scramble, password)
+        person["password"] = await self.hass.async_add_executor_job(scramble, password)
         await self._store.async_save(self._kept)
 
+    async def async_delete_person(self, user_id: str | None) -> None:
+        """Delete the login of the person a phone belongs to, once its password was given."""
+        person = people.by_user(self._kept, user_id)
+        if person is None:
+            return
+        await self._async_remove_user(person)
+        people.remove(self._kept, person)
+        if not people.people(self._kept):
+            self._kept.pop("no_code_until", None)
+            self._door = Door()
+        await self._store.async_save(self._kept)
+        await self.async_tell_website()
+
     async def async_remove_account(self) -> None:
-        """Remove the account, and with it every phone's way in."""
-        user = await self._async_user()
+        """Remove every login, and with them every phone's way in (the administrator's start over)."""
+        for person in list(people.people(self._kept)):
+            await self._async_remove_user(person)
+        stray = self._kept.pop("stray_user_id", None)
+        user = await self.hass.auth.async_get_user(stray) if stray else None
         if user is not None:
             await self.hass.auth.async_remove_user(user)
-        for key in ("email", "password", "user_id", "made", "no_code_until"):
-            self._kept.pop(key, None)
+        self._kept["people"] = []
+        self._kept.pop("no_code_until", None)
         await self._store.async_save(self._kept)
         self._door = Door()
         await self.async_tell_website()
@@ -750,6 +980,18 @@ class _ResetCodeView(_StepView):
     step = "async_reset_code"
 
 
+class _JoinView(_StepView):
+    url = f"{API}/join"
+    name = "api:ryton_home_app:join"
+    step = "async_join"
+
+
+class _JoinCodeView(_StepView):
+    url = f"{API}/join/code"
+    name = "api:ryton_home_app:join_code"
+    step = "async_join_code"
+
+
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/app/info"})
 @callback
 def ws_app_info(
@@ -760,7 +1002,7 @@ def ws_app_info(
     if account is None:
         connection.send_error(msg["id"], "not_ready", _NOT_READY.message)
         return
-    connection.send_result(msg["id"], account.info())
+    connection.send_result(msg["id"], account.info(connection.user.id if connection.user else None))
 
 
 @websocket_api.websocket_command(
@@ -784,8 +1026,11 @@ async def ws_app_delete_account(
     # connection, which would otherwise close before the answer is out.
     connection.send_result(msg["id"], {"deleted": True})
 
+    user_id = connection.user.id if connection.user else None
+
     async def remove(_now: Any) -> None:
-        await account.async_remove_account()
+        # Only this person's login: the rest of the home's people keep theirs.
+        await account.async_delete_person(user_id)
 
     async_call_later(hass, DELETE_AFTER_SECONDS, remove)
 
@@ -832,6 +1077,94 @@ async def ws_app_set_password(
     connection.send_result(msg["id"], {"ok": True})
 
 
+async def _owner_errand(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+    errand: Any,
+) -> None:
+    """Run one of an owner's errands on people, and answer the phone."""
+    account: AppAccount | None = hass.data.get(DATA_APP)
+    if account is None:
+        connection.send_error(msg["id"], "not_ready", _NOT_READY.message)
+        return
+    user_id = connection.user.id if connection.user else None
+    try:
+        result = await errand(account, user_id)
+    except AccountError as err:
+        connection.send_error(msg["id"], err.code, err.message)
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/app/people"})
+@websocket_api.async_response
+async def ws_app_people(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Everyone with a login at this home, for an owner."""
+
+    async def errand(account: AppAccount, user_id: str | None) -> Any:
+        return {"people": await account.async_people(user_id)}
+
+    await _owner_errand(hass, connection, msg, errand)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/app/add_person",
+        vol.Required("email"): str,
+        vol.Required("role"): vol.In(people.ROLES),
+    }
+)
+@websocket_api.async_response
+async def ws_app_add_person(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """An owner adds a person by email."""
+
+    async def errand(account: AppAccount, user_id: str | None) -> Any:
+        return await account.async_add_person(user_id, msg["email"], msg["role"])
+
+    await _owner_errand(hass, connection, msg, errand)
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/app/remove_person", vol.Required("person"): str}
+)
+@websocket_api.async_response
+async def ws_app_remove_person(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """An owner removes a person."""
+
+    async def errand(account: AppAccount, user_id: str | None) -> Any:
+        await account.async_remove_person(user_id, msg["person"])
+        return {"ok": True}
+
+    await _owner_errand(hass, connection, msg, errand)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/app/set_role",
+        vol.Required("person"): str,
+        vol.Required("role"): vol.In(people.ROLES),
+    }
+)
+@websocket_api.async_response
+async def ws_app_set_role(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """An owner changes a person's kind of login."""
+
+    async def errand(account: AppAccount, user_id: str | None) -> Any:
+        await account.async_set_role(user_id, msg["person"], msg["role"])
+        return {"ok": True}
+
+    await _owner_errand(hass, connection, msg, errand)
+
+
 @callback
 def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
     """Offer the app's addresses. They are added once and find the account when called."""
@@ -840,6 +1173,10 @@ def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
     websocket_api.async_register_command(hass, ws_app_delete_account)
     websocket_api.async_register_command(hass, ws_app_check_password)
     websocket_api.async_register_command(hass, ws_app_set_password)
+    websocket_api.async_register_command(hass, ws_app_people)
+    websocket_api.async_register_command(hass, ws_app_add_person)
+    websocket_api.async_register_command(hass, ws_app_remove_person)
+    websocket_api.async_register_command(hass, ws_app_set_role)
     # A Home Assistant with no web server, as in some tests, has nothing to add them to.
     if hass.http is None or hass.data.get(f"{DATA_APP}_views"):
         return
@@ -853,6 +1190,8 @@ def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
         _SignInCodeView,
         _ResetView,
         _ResetCodeView,
+        _JoinView,
+        _JoinCodeView,
     ):
         hass.http.register_view(view())
     hass.data[f"{DATA_APP}_views"] = True
@@ -864,14 +1203,17 @@ def async_remove_app(hass: HomeAssistant) -> None:
 
 
 async def async_forget_app(hass: HomeAssistant) -> None:
-    """Removing the integration removes the account and its Home Assistant user."""
+    """Removing the integration removes every login and its Home Assistant user."""
     store: Store[dict[str, Any]] = Store(hass, 1, STORE_NAME)
     kept = await store.async_load() or {}
-    user_id = kept.get("user_id")
-    user = await hass.auth.async_get_user(user_id) if user_id else None
-    if user is not None:
-        try:
-            await hass.auth.async_remove_user(user)
-        except ValueError:
-            _LOGGER.debug("The app's user could not be removed", exc_info=True)
+    user_ids = [kept.get("user_id"), kept.get("stray_user_id")] + [
+        one.get("user_id") for one in people.people(kept)
+    ]
+    for user_id in user_ids:
+        user = await hass.auth.async_get_user(user_id) if user_id else None
+        if user is not None:
+            try:
+                await hass.auth.async_remove_user(user)
+            except ValueError:
+                _LOGGER.debug("An app user could not be removed", exc_info=True)
     await store.async_remove()
