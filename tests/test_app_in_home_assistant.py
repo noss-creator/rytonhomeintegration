@@ -706,6 +706,7 @@ async def test_a_phone_deletes_the_account_with_its_password(
 
     await socket.send_json({"id": 2, "type": f"{DOMAIN}/app/delete_account", "password": PASSWORD})
     assert (await socket.receive_json())["result"] == {"deleted": True}
+    await socket.close()
     # It is removed a moment after the phone has its answer.
     assert (await admin(hass, "app_status"))["account"] is True
     await paired.move_to(dt_util.now() + timedelta(seconds=2))
@@ -724,6 +725,7 @@ async def test_only_a_phone_of_the_account_can_delete_it(paired, hass_client_no_
     await socket.send_json({"id": 1, "type": f"{DOMAIN}/app/delete_account", "password": PASSWORD})
     answer = await socket.receive_json()
     assert answer["success"] is False and answer["error"]["code"] == "not_yours"
+    await socket.close()
     assert (await admin(hass, "app_status"))["account"] is True
 
 
