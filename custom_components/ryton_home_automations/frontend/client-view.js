@@ -87,6 +87,8 @@ const STYLE = `
   .tile { display: grid; gap: 4px; align-content: space-between; aspect-ratio: 1; text-align: left; font: inherit; color: inherit; padding: 12px; border: 1px solid var(--divider-color, #d3d8df); border-radius: 12px; background: var(--secondary-background-color, #f3f4f6); cursor: pointer; }
   .tile-icon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: rgba(45, 91, 227, 0.12); color: var(--primary-color, #2d5be3); }
   .tile:hover, .line:hover { border-color: var(--primary-color, #2d5be3); }
+  /* A room whose scheduling is off: slightly red, with no words (Nosson, 13 December 2026). */
+  .tile.off { background: rgba(219, 68, 55, 0.12); }
   .tile strong { font-size: 1rem; }
   .line { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; text-align: left; font: inherit; color: inherit; padding: 12px; border: 1px solid var(--divider-color, #d3d8df); border-radius: 10px; background: var(--card-background-color, #fff); cursor: pointer; }
   .list { display: grid; gap: 8px; }
@@ -2198,11 +2200,10 @@ class RytonClientView extends HTMLElement {
               .map((room) => {
                 const count = room.entities.filter((e) => !e.entity_id.startsWith('scene.') && !e.hidden).length
                 return `
-                  <button class="tile" data-do="open-room" data-id="${esc(room.id)}">
+                  <button class="tile${off.includes(room.id) ? ' off' : ''}" data-do="open-room" data-id="${esc(room.id)}"${off.includes(room.id) ? ` aria-label="${esc(room.name)}, scheduling off"` : ''}>
                     <span class="tile-icon"><ha-icon icon="${esc(roomIcon(room))}"></ha-icon></span>
                     <span><strong>${esc(room.name)}</strong></span>
                     <span class="muted">${count} ${count === 1 ? 'device' : 'devices'}</span>
-                    ${off.includes(room.id) ? '<span class="state off">Scheduling off</span>' : ''}
                   </button>`
               })
               .join('')}

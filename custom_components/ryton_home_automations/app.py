@@ -816,11 +816,22 @@ class AppAccount:
         Apple asks that an app with accounts lets one be deleted from the app.
         Only a phone of that person can, and it gives the password again;
         wrong passwords are counted, and lock it, as when signing in. A kiosk
-        is removed by an owner, and the only owner of a home with others in it
-        makes someone else an owner first.
+        is removed by an owner. The last owner may always leave: then
+        everyone goes (see ``deletes_everyone``).
         """
-        person = await self.async_check_own_password(user_id, password)
-        people.may_leave(self._kept, person)
+        await self.async_check_own_password(user_id, password)
+
+    def deletes_everyone(self, user_id: str | None) -> bool:
+        """Whether deleting this phone's login deletes every login of the home (Nosson, 13 December 2026).
+
+        So it is where the person is the home's last owner: everyone's login
+        is deleted and every phone signed out, and the installer gives a new
+        set-up code. Where another owner remains, only this login goes.
+        """
+        person = people.by_user(self._kept, user_id)
+        if person is None or person.get("role") != people.OWNER:
+            return False
+        return not any(one is not person for one in people.owners(self._kept))
 
     async def async_check_own_password(self, user_id: str | None, password: Any) -> dict[str, Any]:
         """A phone gives its person's password: raises where it is not theirs.
@@ -857,6 +868,9 @@ class AppAccount:
         """Delete the login of the person a phone belongs to, once its password was given."""
         person = people.by_user(self._kept, user_id)
         if person is None:
+            return
+        if self.deletes_everyone(user_id):
+            await self.async_remove_account()
             return
         await self._async_remove_user(person)
         people.remove(self._kept, person)
@@ -1027,11 +1041,14 @@ async def ws_app_delete_account(
     except AccountError as err:
         connection.send_error(msg["id"], err.code, err.message)
         return
-    # Answered first, and removed a moment later: removing the account ends this
-    # connection, which would otherwise close before the answer is out.
-    connection.send_result(msg["id"], {"deleted": True})
-
     user_id = connection.user.id if connection.user else None
+    # Answered first, and removed a moment later: removing the login ends this
+    # connection, which would otherwise close before the answer is out. The
+    # phone is told whether everyone's login at the home goes with it.
+    connection.send_result(
+        msg["id"], {"deleted": True, "everyone": account.deletes_everyone(user_id)}
+    )
+
 
     async def remove(_now: Any) -> None:
         # Only this person's login: the rest of the home's people keep theirs.

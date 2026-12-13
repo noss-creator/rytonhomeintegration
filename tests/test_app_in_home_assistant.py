@@ -821,7 +821,7 @@ async def test_an_owner_adds_a_person_who_joins_with_their_own_login(
     await member.send_json(
         {"id": 2, "type": f"{DOMAIN}/app/delete_account", "password": "another long password"}
     )
-    assert (await member.receive_json())["result"] == {"deleted": True}
+    assert (await member.receive_json())["result"] == {"deleted": True, "everyone": False}
     await member.close()
     await socket.close()
     await paired.move_to(dt_util.now() + timedelta(seconds=2))
@@ -831,7 +831,28 @@ async def test_an_owner_adds_a_person_who_joins_with_their_own_login(
     assert not await gets_in(client, joined)
 
 
-async def test_a_home_with_others_in_it_keeps_an_owner(
+async def test_the_last_owner_leaving_deletes_every_login_of_the_home(
+    paired, hass_client_no_auth, hass_ws_client
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    first = await first_phone(hass, client)
+    await admin(hass, "app_add_person", {"email": "member@example.com", "role": "member"})
+    joined = await join(hass, client, "member@example.com")
+    await admin(hass, "app_add_person", {"email": "later@example.com", "role": "member"})
+    socket = await hass_ws_client(hass, first["access_token"])
+    await socket.send_json({"id": 1, "type": f"{DOMAIN}/app/delete_account", "password": PASSWORD})
+    assert (await socket.receive_json())["result"] == {"deleted": True, "everyone": True}
+    await socket.close()
+    await paired.move_to(dt_util.now() + timedelta(seconds=2))
+    status = await admin(hass, "app_status")
+    assert status["account"] is False and status["people"] == []
+    assert not await gets_in(client, first)
+    assert not await gets_in(client, joined)
+    assert await app_users(hass) == []
+
+
+async def test_with_another_owner_only_the_leaving_owners_login_goes(
     paired, hass_client_no_auth, hass_ws_client
 ):
     hass = paired.hass
@@ -840,9 +861,6 @@ async def test_a_home_with_others_in_it_keeps_an_owner(
     await admin(hass, "app_add_person", {"email": "member@example.com", "role": "member"})
     joined = await join(hass, client, "member@example.com")
     socket = await hass_ws_client(hass, first["access_token"])
-    await socket.send_json({"id": 1, "type": f"{DOMAIN}/app/delete_account", "password": PASSWORD})
-    answer = await socket.receive_json()
-    assert answer["success"] is False and answer["error"]["code"] == "last_owner"
     owner_id = (await admin(hass, "app_status"))["people"][0]["id"]
     await socket.send_json({"id": 2, "type": f"{DOMAIN}/app/set_role", "person": owner_id, "role": "member"})
     answer = await socket.receive_json()
@@ -852,7 +870,7 @@ async def test_a_home_with_others_in_it_keeps_an_owner(
     await socket.send_json({"id": 3, "type": f"{DOMAIN}/app/set_role", "person": member_id, "role": "owner"})
     assert (await socket.receive_json())["success"] is True
     await socket.send_json({"id": 4, "type": f"{DOMAIN}/app/delete_account", "password": PASSWORD})
-    assert (await socket.receive_json())["result"] == {"deleted": True}
+    assert (await socket.receive_json())["result"] == {"deleted": True, "everyone": False}
     await socket.close()
     await paired.move_to(dt_util.now() + timedelta(seconds=2))
     status = await admin(hass, "app_status")
@@ -951,7 +969,7 @@ async def test_a_phone_deletes_the_account_with_its_password(
     assert (await admin(hass, "app_status"))["account"] is True
 
     await socket.send_json({"id": 2, "type": f"{DOMAIN}/app/delete_account", "password": PASSWORD})
-    assert (await socket.receive_json())["result"] == {"deleted": True}
+    assert (await socket.receive_json())["result"] == {"deleted": True, "everyone": True}
     await socket.close()
     # It is removed a moment after the phone has its answer.
     assert (await admin(hass, "app_status"))["account"] is True
