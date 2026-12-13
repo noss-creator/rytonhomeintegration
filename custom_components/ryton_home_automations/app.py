@@ -509,6 +509,9 @@ def _refusal(view: HomeAssistantView, err: AccountError) -> web.Response:
     )
 
 
+# How long after answering a phone the account it deleted is removed.
+DELETE_AFTER_SECONDS = 1.0
+
 _NOT_READY = AccountError("not_ready", "The house is starting. Try again in a minute.")
 
 
@@ -612,9 +615,15 @@ async def ws_app_delete_account(
     except AccountError as err:
         connection.send_error(msg["id"], err.code, err.message)
         return
-    # Answered first: removing the account ends this connection.
+    # Answered first, and removed a moment later: removing the account ends this
+    # connection, which would otherwise close before the answer is out.
     connection.send_result(msg["id"], {"deleted": True})
-    hass.async_create_task(account.async_remove_account())
+
+    async def remove() -> None:
+        await asyncio.sleep(DELETE_AFTER_SECONDS)
+        await account.async_remove_account()
+
+    hass.async_create_task(remove())
 
 
 @callback
