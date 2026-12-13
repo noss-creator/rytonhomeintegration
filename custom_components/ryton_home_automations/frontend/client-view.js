@@ -2409,7 +2409,7 @@ class RytonClientView extends HTMLElement {
         <p class="muted">When this room's "Night" automation will run: as scheduled, earlier, or later.</p>
         <label class="field">${esc(room.name)} should enter night mode at
           <select data-child="choice" data-id="${esc(room.id)}" ${off}>
-            ${option('', 'As scheduled')}
+            ${d.choice ? '' : '<option value="" selected disabled>Choose…</option>'}
             ${option('earlier', 'Earlier than scheduled')}
             ${option('later', 'Later than scheduled')}
             ${option('clock', 'At a clock time')}
@@ -2420,11 +2420,12 @@ class RytonClientView extends HTMLElement {
             ? `<div class="indent">${detail}</div>
         <div class="row">
           <button class="btn" data-do="child-save" data-id="${esc(room.id)}" ${valid && !same && !this._busy ? '' : 'disabled'}>${saved ? 'Save the change' : 'Turn on'}</button>
+          <button class="btn ghost" data-do="child-cancel" data-id="${esc(room.id)}" ${this._busy ? 'disabled' : ''}>Cancel</button>
         </div>`
             : ''
         }
         ${effect ? `<p class="muted">${effect}</p>` : ''}
-        <p><strong>This change has no end date.</strong> It will apply every night, Shabbos and Yom Tov included, until you change it here or set it back to "As scheduled".</p>
+        <p><strong>This change has no end date.</strong> It will apply every night, Shabbos and Yom Tov included, until you change it here or cancel it.</p>
       </section>`
   }
 
@@ -2584,6 +2585,18 @@ class RytonClientView extends HTMLElement {
         this._tab = id
         this._message = null
         return this._render()
+      case 'child-cancel': {
+        // Back to the scheduled Night: what is saved is taken away, and what is chosen is cleared.
+        const room = id
+        if (!(this._data.room_night || {})[room]) {
+          delete this._child[room]
+          return this._render()
+        }
+        return this._do(async () => {
+          await this._service('set_room_night', { room })
+          delete this._child[room]
+        }, 'This room will go back to the scheduled "Night".')
+      }
       case 'child-save': {
         const d = this._childDraft(id)
         const byAmount = d.choice === 'earlier' || d.choice === 'later'

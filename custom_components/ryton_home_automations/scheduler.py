@@ -565,12 +565,18 @@ class Scheduler:
             raise ChangeError("That time has already passed")
         state = self.hass.states.get(entity_id)
         before = action_from_state(entity_id, state.state if state else None, state.attributes if state else {})
-        failing = await self._async_carry_out(
-            {room: {"entities": {entity_id: dict(action)}}},
-            f"Set from the app: {state.name if state else entity_id}",
+        rooms = {room: {"entities": {entity_id: dict(action)}}}
+        try:
+            # A setting the house cannot understand is refused at once.
+            plan_steps(rooms)
+        except ScheduleError as err:
+            raise ChangeError(str(err)) from err
+        # The app is answered as soon as the command is on its way: the house
+        # sets the device and checks it afterwards, in the order the commands
+        # came, and History says how it went (Nosson, 13 December 2026).
+        self.hass.async_create_task(
+            self._async_carry_out(rooms, f"Set from the app: {state.name if state else entity_id}")
         )
-        if failing and failing[0].startswith("could not run"):
-            raise ChangeError(failing[0])
         held = [c for c in self.changes if c.get("kind") == HOLD and c.get("entity") == entity_id]
         if held:
             self.changes = [c for c in self.changes if c not in held]
@@ -622,7 +628,9 @@ class Scheduler:
         await self._async_save_changes()
         await self._async_changes_made()
         if back is not None:
-            await self._async_carry_out(back.rooms, "Back to the schedule", merged=True)
+            self.hass.async_create_task(
+                self._async_carry_out(back.rooms, "Back to the schedule", merged=True)
+            )
         return True
 
     async def async_set_room_night(self, room: str, how: Mapping[str, Any] | None) -> None:
