@@ -10,7 +10,7 @@ these tests run on Linux.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -198,6 +198,8 @@ async def test_the_view_says_when_the_houses_own_dates_have_it_away(house):
     data = await async_view_data(house.hass, 1)
     assert data["away"]["run"] == "off"
     assert data["away"]["by"] == "dates"
+    # They end at the rollover after their last date, 30 November.
+    assert datetime.fromisoformat(data["away"]["ends_at"]) == local(date(2026, 12, 1), "04:00")
 
 
 async def test_a_meal_whose_automation_has_run_is_no_longer_listed(house):

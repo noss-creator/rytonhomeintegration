@@ -46,7 +46,8 @@ from .engine.calendar_settings import wanted_settings
 from .engine.calendar_snapshot import CalendarDataError
 from .engine.auto_close import auto_close
 from .engine.away import HOME, NO_END, OFF, ROOMS, motzei_end, rollover_at, schedule_date, schedule_presets
-from .engine.changes import AWAY
+from .engine.changes import AWAY, HOLD
+from .engine.hold import action_from_state
 from .engine.changes import FORMAT_VERSION as CHANGES_FORMAT_VERSION
 from .engine.changes import ChangeError, check_change, still_wanted
 from .engine.day_list import (
@@ -201,10 +202,13 @@ class Scheduler:
         ]
         return min(found, key=lambda pair: pair[1].time) if found else None
 
-    async def async_day_lists(self, first: date, last: date) -> list[DayList]:
+    async def async_day_lists(
+        self, first: date, last: date, changes: Collection[Any] | None = None
+    ) -> list[DayList]:
         """Work out the lists of a span of dates, with the client's changes on top.
 
         For showing only. A date whose list cannot be fixed is left out.
+        ``changes`` stands in for the client's changes, to see a list as it would be.
         """
         if self.schedule is None or last < first:
             return []
@@ -217,7 +221,8 @@ class Scheduler:
             )
         except (CalendarDataError, HomeAssistantError):
             return []
-        schedule, changes, rooms_off = self.schedule, list(self.changes), list(self.rooms_off)
+        schedule, rooms_off = self.schedule, list(self.rooms_off)
+        changes = list(self.changes if changes is None else changes)
         house_rooms = self._house_rooms()
         room_night = dict(self.room_night)
 
@@ -539,6 +544,87 @@ class Scheduler:
         await self._async_changes_made()
         return True
 
+    async def async_set_entity(
+        self,
+        room: str,
+        entity_id: str,
+        action: Mapping[str, Any],
+        ends_at: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """Set one entity now, from the app. Return the change stored, if any.
+
+        With ``ends_at`` it is held so until then: no automation sets it, and
+        then it goes back to what it would have been (a change of kind
+        ``hold``). With none it stays until the schedule next sets it. Either
+        way a setting for a while that it had before is ended.
+        """
+        if entity_id.startswith("scene."):
+            raise ChangeError("A scene cannot be set from here")
+        now = dt_util.now()
+        if ends_at is not None and ends_at <= now:
+            raise ChangeError("That time has already passed")
+        state = self.hass.states.get(entity_id)
+        before = action_from_state(entity_id, state.state if state else None, state.attributes if state else {})
+        failing = await self._async_carry_out(
+            {room: {"entities": {entity_id: dict(action)}}},
+            f"Set from the app: {state.name if state else entity_id}",
+        )
+        if failing and failing[0].startswith("could not run"):
+            raise ChangeError(failing[0])
+        held = [c for c in self.changes if c.get("kind") == HOLD and c.get("entity") == entity_id]
+        if held:
+            self.changes = [c for c in self.changes if c not in held]
+            await self._async_save_changes()
+        if ends_at is None:
+            if held:
+                await self._async_changes_made()
+            return None
+        tz = ZoneInfo(self.hass.config.time_zone)
+        change: dict[str, Any] = {
+            "from": schedule_date(now, self.schedule, tz).isoformat(),
+            "until": schedule_date(ends_at, self.schedule, tz).isoformat(),
+            "days": "all",
+            "kind": HOLD,
+            "room": room,
+            "entity": entity_id,
+            "action": dict(action),
+            "starts_at": now.astimezone(tz).isoformat(),
+            "ends_at": ends_at.astimezone(tz).isoformat(timespec="seconds"),
+        }
+        if before is not None:
+            change["before"] = before
+        return await self.async_add_change(change)
+
+    async def async_end_hold(self, entity_id: str) -> bool:
+        """End a setting for a while now: the entity goes back as it would at its end."""
+        held = [c for c in self.changes if c.get("kind") == HOLD and c.get("entity") == entity_id]
+        if not held:
+            return False
+        ids = {f"hold#{c['id']}" for c in held}
+        back = None
+        try:
+            tz = ZoneInfo(self.hass.config.time_zone)
+            now = dt_util.now()
+            # Where it would go back to: as fixed for its end, worked out as if it ended now.
+            for change in held:
+                ending = {**change, "ends_at": now.astimezone(tz).isoformat()}
+                today = schedule_date(now, self.schedule, tz)
+                lists = await self.async_day_lists(
+                    today, today, [*(c for c in self.changes if c not in held), ending]
+                )
+                for day_list in lists:
+                    for item in day_list.switches:
+                        if item.id in ids:
+                            back = item
+        except ENGINE_ERRORS:
+            back = None
+        self.changes = [c for c in self.changes if c not in held]
+        await self._async_save_changes()
+        await self._async_changes_made()
+        if back is not None:
+            await self._async_carry_out(back.rooms, "Back to the schedule", merged=True)
+        return True
+
     async def async_set_room_night(self, room: str, how: Mapping[str, Any] | None) -> None:
         """Give a room its own Night, or with ``None`` take it away. It has no end date."""
         rooms = {other: kept for other, kept in self.room_night.items() if other != room}
@@ -744,6 +830,10 @@ class Scheduler:
 
     def _timer_for(self, automation: ScheduledAutomation):
         key, rooms_off = self._of.get(id(automation), ("", frozenset()))
+        if automation.part_of == "hold":
+            # Going back after a setting for a while is the client's own, and
+            # in a room whose scheduling is off it is what switches it off.
+            rooms_off = frozenset()
 
         async def fire(now: datetime) -> None:
             # A room's own time is named by the room, as "Night, Den".

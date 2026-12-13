@@ -31,7 +31,10 @@ DAY_PARTY = "day_party"
 DAY_AS = "day_as"
 AS_SUNDAY = "sunday"
 AS_HAGADOL = "shabbos_hagadol"
-KINDS = (TIME, ROOM, ROOM_SWITCH, SHABBOS, SIMCHA, AWAY, MEAL_OUT, DAY_PARTY, DAY_AS)
+# One entity set by the client for a while: automations leave it alone until
+# then, and it goes back to what it would have been (Nosson, 13 December 2026).
+HOLD = "hold"
+KINDS = (TIME, ROOM, ROOM_SWITCH, SHABBOS, SIMCHA, AWAY, MEAL_OUT, DAY_PARTY, DAY_AS, HOLD)
 
 _MEALS = ("night", "day", "shalosh_seudos", "first_seuda", "seuda_hamafsekes", "seuda")
 
@@ -205,6 +208,26 @@ def check_change(change: Any) -> None:
                 datetime.strptime(at[:5], "%H:%M")
             except ValueError:
                 raise ChangeError("The simcha time is not a clock time") from None
+    elif kind == HOLD:
+        _text(change, "room")
+        entity_id = _text(change, "entity")
+        if "." not in entity_id or entity_id.startswith("scene."):
+            raise ChangeError(f"{entity_id!r} is not an entity that can be set")
+        if not isinstance(change.get("action"), Mapping) or not change["action"]:
+            raise ChangeError("A setting for a while needs what the entity is set to")
+        before = change.get("before")
+        if before is not None and not (isinstance(before, Mapping) and before):
+            raise ChangeError("What the entity was before is not understood")
+        moments = []
+        for key in ("starts_at", "ends_at"):
+            try:
+                moments.append(datetime.fromisoformat(_text(change, key)))
+            except ValueError:
+                raise ChangeError(f"{change.get(key)!r} is not a date and time") from None
+            if moments[-1].tzinfo is None:
+                raise ChangeError(f"A setting for a while's {key} has no timezone")
+        if moments[1] <= moments[0]:
+            raise ChangeError("A setting for a while ends before it starts")
     else:
         raise ChangeError(f"Unknown kind of temporary change: {kind!r}")
 

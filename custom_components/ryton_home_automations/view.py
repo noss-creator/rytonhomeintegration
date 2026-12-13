@@ -36,6 +36,7 @@ from .engine.away import (
     mode_at,
     motzei_end,
     motzei_name,
+    rollover_at,
     schedule_date,
     schedule_presets,
 )
@@ -157,6 +158,20 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
         away = None
         if mode is not None:
             preset = presets.get(mode.run) or {}
+            ends_at = current["ends_at"] if current else None
+            if current is None:
+                # The house's yearly dates: they end at the rollover of the
+                # first date they no longer cover.
+                try:
+                    day = today + timedelta(days=1)
+                    for _ in range(400):
+                        after = mode_at(schedule, [], rollover_at(day, schedule, tz), tz)
+                        if after is None or after.run != mode.run:
+                            break
+                        day += timedelta(days=1)
+                    ends_at = rollover_at(day, schedule, tz).astimezone(tz).isoformat(timespec="minutes")
+                except ScheduleError:
+                    ends_at = None
             away = {
                 "run": mode.run,
                 "name": {OFF: "Everything off", ROOMS: "Only some rooms"}.get(
@@ -166,7 +181,7 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
                 # The client's own choice, or the dates set up for this house.
                 "by": "client" if current else "dates",
                 "id": current["id"] if current else None,
-                "ends_at": current["ends_at"] if current else None,
+                "ends_at": ends_at,
                 # It runs until the client ends it.
                 "no_end": bool(current and current.get("no_end")),
             }
@@ -485,6 +500,8 @@ async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> 
             "id": room["id"],
             "name": room["name"],
             "floor": floor.get("name"),
+            # The icon the room has in Home Assistant, as "mdi:sofa", or None.
+            "icon": (area.icon if (area := areas.async_get_area(room["id"])) else None),
             "entities": [
                 {**entity, "hidden": True} if entity.get("entity_id") in hidden else entity
                 for entity in room["entities"]

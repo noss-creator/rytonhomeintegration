@@ -195,6 +195,24 @@
         }
       }
     },
+    "set_entity": {
+      "name": "Set an entity now",
+      "description": "Sets one entity now, as the Ryton Home app does. With a number of minutes or a time, no automation sets it until then, and then it goes back to what it would have been; with neither, it stays until the schedule next sets it.",
+      "fields": {
+        "room": {"name": "Room", "description": "The entity's room."},
+        "entity_id": {"name": "Entity", "description": "The entity to set."},
+        "action": {"name": "Setting", "description": "What to set it to, as in the schedule: {\"state\": \"on\", \"brightness_pct\": 40} and so on."},
+        "minutes": {"name": "For minutes", "description": "Hold it so for this many minutes."},
+        "until": {"name": "Until", "description": "Hold it so until this time, the next time it comes."}
+      }
+    },
+    "end_hold": {
+      "name": "End a setting for a while",
+      "description": "Ends a setting made for a while now: the entity goes back to what it would have been.",
+      "fields": {
+        "entity_id": {"name": "Entity", "description": "The entity."}
+      }
+    },
     "set_climate": {
       "name": "Set climate warmer, cooler or to a preset",
       "description": "The client's warmer/cooler button and heating and cooling presets, for the house or for one room. They are kept in the house and have no end.",

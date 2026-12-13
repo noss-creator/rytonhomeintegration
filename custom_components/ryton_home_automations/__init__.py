@@ -65,6 +65,9 @@ SERVICE_END_AWAY = "end_away"
 SERVICE_SUSPEND_CLIMATE = "suspend_climate"
 SERVICE_RESUME_CLIMATE = "resume_climate"
 SERVICE_SET_CLIMATE = "set_climate"
+# One entity set from the app, now or for a while.
+SERVICE_SET_ENTITY = "set_entity"
+SERVICE_END_HOLD = "end_hold"
 # The Ryton Home app's account, for administrators only.
 SERVICE_APP_STATUS = "app_status"
 SERVICE_APP_SETUP_CODE = "app_setup_code"
@@ -95,6 +98,18 @@ ROOM_NIGHT_SCHEMA = vol.Schema(
         vol.Exclusive("at", "how"): cv.string,
     }
 )
+SET_ENTITY_SCHEMA = vol.Schema(
+    {
+        vol.Required("room"): cv.string,
+        vol.Required("entity_id"): cv.entity_id,
+        # A setting as an automation's: {"state": "on", "brightness_pct": 40} and so on.
+        vol.Required("action"): vol.All(dict, vol.Length(min=1)),
+        # For a while: so many minutes, or until a clock time (the next one to come).
+        vol.Exclusive("minutes", "while"): vol.All(vol.Coerce(int), vol.Range(min=1, max=1440)),
+        vol.Exclusive("until", "while"): cv.time,
+    }
+)
+END_HOLD_SCHEMA = vol.Schema({vol.Required("entity_id"): cv.entity_id})
 START_AWAY_SCHEMA = vol.Schema(
     {
         vol.Required("run"): cv.string,
@@ -399,6 +414,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             raise HomeAssistantError(f"Away mode was not turned on: {err}") from err
         return {"change": made}
 
+    async def handle_set_entity(call: ServiceCall) -> ServiceResponse:
+        """Set one entity now, from the app; for a while, or until the schedule next sets it."""
+        now = dt_util.now()
+        ends_at = None
+        if "minutes" in call.data:
+            ends_at = now + timedelta(minutes=call.data["minutes"])
+        elif "until" in call.data:
+            local = now.astimezone(ZoneInfo(hass.config.time_zone))
+            ends_at = local.replace(
+                hour=call.data["until"].hour, minute=call.data["until"].minute, second=0, microsecond=0
+            )
+            if ends_at <= now:
+                ends_at += timedelta(days=1)
+        try:
+            made = await scheduler.async_set_entity(
+                call.data["room"], call.data["entity_id"], call.data["action"], ends_at
+            )
+        except ChangeError as err:
+            raise ServiceValidationError(f"It was not set: {err}") from err
+        except ENGINE_ERRORS as err:
+            raise HomeAssistantError(f"It was not set: {err}") from err
+        return {"change": made}
+
+    async def handle_end_hold(call: ServiceCall) -> ServiceResponse:
+        """End a setting for a while now: the entity goes back to the schedule."""
+        return {"ended": await scheduler.async_end_hold(call.data["entity_id"])}
+
     async def handle_end_away(call: ServiceCall) -> ServiceResponse:
         """End the client's away mode now."""
         return {"ended": await scheduler.async_end_away()}
@@ -532,6 +574,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         (SERVICE_START_AWAY, handle_start_away, START_AWAY_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_SET_ROOM_NIGHT, handle_set_room_night, ROOM_NIGHT_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_END_AWAY, handle_end_away, None, SupportsResponse.OPTIONAL),
+        (SERVICE_SET_ENTITY, handle_set_entity, SET_ENTITY_SCHEMA, SupportsResponse.OPTIONAL),
+        (SERVICE_END_HOLD, handle_end_hold, END_HOLD_SCHEMA, SupportsResponse.OPTIONAL),
         (
             SERVICE_SUSPEND_CLIMATE,
             handle_suspend_climate,
@@ -626,6 +670,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         SERVICE_DAYS_IN_DATES,
         SERVICE_START_AWAY,
         SERVICE_END_AWAY,
+        SERVICE_SET_ENTITY,
+        SERVICE_END_HOLD,
         SERVICE_SET_ROOM_NIGHT,
         SERVICE_SUSPEND_CLIMATE,
         SERVICE_RESUME_CLIMATE,

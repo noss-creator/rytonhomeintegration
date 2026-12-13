@@ -33,6 +33,7 @@ from .away import (
 from .alongside import alongside_for, is_selichos_morning, selichos_room_times
 from .changes import (
     DAY_PARTY,
+    HOLD,
     MEAL_OUT,
     ROOM,
     SHABBOS,
@@ -600,6 +601,136 @@ def date_matches(spec: Mapping[str, Any], day: date, source: CalendarSource) -> 
 
 
 def build_day_list(
+    schedule: Mapping[str, Any],
+    day: date,
+    source: CalendarSource,
+    tz: tzinfo,
+    *,
+    changes: Iterable[Any] = (),
+    **others: Any,
+) -> DayList:
+    """Return the fixed list for ``day``, with away mode and the client's
+    settings of one entity for a while taken into account.
+
+    The other arguments are those of ``_build_day_list``.
+    """
+    changes = list(changes)
+    holds = [c for c in changes if isinstance(c, Mapping) and c.get("kind") == HOLD]
+    if not holds:
+        return _build_day_list(schedule, day, source, tz, changes=changes, **others)
+    rest = [c for c in changes if not (isinstance(c, Mapping) and c.get("kind") == HOLD)]
+    listed = _build_day_list(schedule, day, source, tz, changes=rest, **others)
+    start = rollover_at(day, schedule, tz)
+    end = rollover_at(day + timedelta(days=1), schedule, tz)
+    mine = []
+    for hold in holds:
+        try:
+            began = datetime.fromisoformat(hold["starts_at"])
+            ends = datetime.fromisoformat(hold["ends_at"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if began < end and ends > start:
+            mine.append((hold, began, ends))
+    if not mine:
+        return listed
+    try:
+        before = _build_day_list(
+            schedule, day - timedelta(days=1), source, tz, changes=rest, **others
+        )
+    except _LIST_FAILS:
+        before = None
+    try:
+        scenes = schedule_scenes(schedule)
+    except ScheduleError:
+        scenes = {}
+    return _with_holds(listed, before, mine, start, end, scenes)
+
+
+# The kinds of entity "everything off" switches off.
+_SWITCHED_OFF = ("light", "switch", "input_boolean", "fan")
+
+
+def _sets_entity(automation: ScheduledAutomation, entity_id: str) -> bool:
+    return any(
+        isinstance(body, Mapping)
+        and isinstance(body.get("entities"), Mapping)
+        and entity_id in body["entities"]
+        for body in automation.rooms.values()
+    )
+
+
+def _without_entity(automation: ScheduledAutomation, entity_id: str) -> ScheduledAutomation:
+    rooms = {}
+    for room, body in automation.rooms.items():
+        if isinstance(body, Mapping) and isinstance(body.get("entities"), Mapping) and entity_id in body["entities"]:
+            body = {**body, "entities": {e: a for e, a in body["entities"].items() if e != entity_id}}
+        rooms[room] = body
+    return replace(automation, rooms=rooms)
+
+
+def _with_holds(
+    listed: DayList,
+    before: DayList | None,
+    holds: list[tuple[Mapping[str, Any], datetime, datetime]],
+    start: datetime,
+    end: datetime,
+    scenes: Mapping[str, Any],
+) -> DayList:
+    """The client's settings of one entity for a while, laid on a date's list.
+
+    While one lasts, nothing in the list sets that entity: the client's
+    setting wins. At its end the entity goes back to what it would have been
+    had it not been set: where the schedule has it then, from this date and
+    the one before; with nothing there, as it was before the client set it.
+    In a room whose scheduling is off then, a light, switch, fan or on/off
+    helper goes off, as vacation mode's "everything off" has it, and anything
+    else is left as it is (Nosson, 13 December 2026). The moment it goes back
+    is fixed with the list (rule 8).
+    """
+    automations = list(listed.automations)
+    cycle_steps = list(listed.cycle_steps)
+    switches = list(listed.switches)
+    earlier = [*(before.moments if before is not None else ()), *listed.moments]
+    for hold, began, ends in holds:
+        entity_id = hold["entity"]
+        held = lambda item: began <= item.time < ends and _sets_entity(item, entity_id)  # noqa: E731
+        automations = [_without_entity(a, entity_id) if held(a) else a for a in automations]
+        cycle_steps = [_without_entity(a, entity_id) if held(a) else a for a in cycle_steps]
+        if not start <= ends < end:
+            continue
+        room = hold["room"]
+        if room in listed.rooms_off:
+            action = {"state": "off"} if entity_id.split(".", 1)[0] in _SWITCHED_OFF else None
+        else:
+            ran = sorted((item for item in earlier if item.time < ends), key=lambda a: a.time)
+            action = None
+            try:
+                state = latest_state([expand_scenes(item.rooms, scenes, fade=False) for item in ran])
+            except ScheduleError:
+                state = {}
+            for body in state.values():
+                found = (body.get("entities") or {}).get(entity_id) if isinstance(body, Mapping) else None
+                if isinstance(found, Mapping) and found:
+                    action = found
+            if action is None:
+                action = hold.get("before")
+        if isinstance(action, Mapping) and action:
+            switches.append(
+                ScheduledAutomation(
+                    f"hold#{hold['id']}", "Back to the schedule", ends, 0,
+                    {room: {"entities": {entity_id: dict(action)}}},
+                    part_of="hold", merged=True,
+                )
+            )
+    return replace(
+        listed,
+        automations=tuple(automations),
+        cycle_steps=tuple(sorted(cycle_steps, key=lambda a: a.time)),
+        switches=tuple(sorted(switches, key=lambda a: a.time)),
+    )
+
+
+def _build_day_list(
     schedule: Mapping[str, Any],
     day: date,
     source: CalendarSource,

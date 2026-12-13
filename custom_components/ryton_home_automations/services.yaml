@@ -143,6 +143,39 @@ start_away:
 
 end_away:
 
+set_entity:
+  fields:
+    room:
+      required: true
+      selector:
+        area:
+    entity_id:
+      required: true
+      selector:
+        entity:
+    action:
+      required: true
+      selector:
+        object:
+    minutes:
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 1440
+          mode: box
+    until:
+      required: false
+      selector:
+        time:
+
+end_hold:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+
 suspend_climate:
   fields:
     entity_id:
