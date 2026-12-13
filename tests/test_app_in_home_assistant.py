@@ -10,13 +10,14 @@ these tests run on Linux. The app itself is not tested here.
 
 from __future__ import annotations
 
-import asyncio
-
+from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 pytest.importorskip("pytest_homeassistant_custom_component.common")
+
+from homeassistant.util import dt as dt_util  # noqa: E402
 
 from homeassistant.core import Context  # noqa: E402
 from homeassistant.exceptions import ServiceValidationError, Unauthorized  # noqa: E402
@@ -706,11 +707,8 @@ async def test_a_phone_deletes_the_account_with_its_password(
     await socket.send_json({"id": 2, "type": f"{DOMAIN}/app/delete_account", "password": PASSWORD})
     assert (await socket.receive_json())["result"] == {"deleted": True}
     # It is removed a moment after the phone has its answer.
-    for _ in range(40):
-        await asyncio.sleep(0.1)
-        await hass.async_block_till_done()
-        if not (await admin(hass, "app_status"))["account"]:
-            break
+    assert (await admin(hass, "app_status"))["account"] is True
+    await paired.move_to(dt_util.now() + timedelta(seconds=2))
     status = await admin(hass, "app_status")
     assert status["account"] is False and status["email"] is None
     assert [user for user in await hass.auth.async_get_users() if user.name == APP_USER_NAME] == []

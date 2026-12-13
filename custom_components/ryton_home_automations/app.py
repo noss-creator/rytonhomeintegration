@@ -47,6 +47,7 @@ from homeassistant.components.http import KEY_HASS, HomeAssistantView
 from homeassistant.components.http.ban import process_wrong_login
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.helpers.storage import Store
 
@@ -619,11 +620,10 @@ async def ws_app_delete_account(
     # connection, which would otherwise close before the answer is out.
     connection.send_result(msg["id"], {"deleted": True})
 
-    async def remove() -> None:
-        await asyncio.sleep(DELETE_AFTER_SECONDS)
+    async def remove(_now: Any) -> None:
         await account.async_remove_account()
 
-    hass.async_create_task(remove())
+    async_call_later(hass, DELETE_AFTER_SECONDS, remove)
 
 
 @callback
