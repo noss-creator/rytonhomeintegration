@@ -498,7 +498,9 @@ async def test_a_wrong_email_and_a_wrong_password_are_answered_alike(
     )
     assert wrong_password.status == wrong_email.status == 403
     assert await wrong_password.json() == await wrong_email.json()
-    assert calls_to(aioclient_mock, "automations_send_app_code") == []
+    # No sign-in code was emailed (only the one that proved the email when the account was made).
+    sent = calls_to(aioclient_mock, "automations_send_app_code")
+    assert [call for call in sent if call["purpose"] != "create"] == []
 
 
 async def test_a_house_with_no_account_refuses_every_sign_in(paired, hass_client_no_auth):
