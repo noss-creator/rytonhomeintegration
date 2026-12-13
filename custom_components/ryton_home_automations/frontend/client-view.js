@@ -3219,6 +3219,14 @@ class RytonSetupForm extends HTMLElement {
     if (!this.shadowRoot) {
       this.attachShadow({ mode: 'open' })
       this.shadowRoot.addEventListener('click', (event) => this._onClick(event))
+      // A person's kind of login, chosen from a list.
+      this.shadowRoot.addEventListener('change', (event) => {
+        const target = event.target.closest('[data-app-role]')
+        if (!target || this._busy) return
+        const person = target.dataset.appRole
+        const role = target.value
+        this._appDo(() => this._appService('app_set_role', { person, role }, false))
+      })
     }
     this._render()
     if (this._hass) this._loadApp()
@@ -3331,6 +3339,17 @@ class RytonSetupForm extends HTMLElement {
         return this._appDo(() => this._appService('app_remove_account', {}, false))
       case 'code-back':
         return this._appDo(() => this._appService('app_skip_code', { days: 0 }, false))
+      case 'add-person': {
+        const email = (this.shadowRoot.querySelector('#app-person-email') || {}).value || ''
+        const role = (this.shadowRoot.querySelector('#app-person-role') || {}).value || 'member'
+        if (!email.trim()) {
+          this._appError = 'Enter the email of the person to add.'
+          return this._render()
+        }
+        return this._appDo(() => this._appService('app_add_person', { email: email.trim(), role }, false))
+      }
+      case 'remove-person':
+        return this._appDo(() => this._appService('app_remove_person', { person: id }, false))
       default:
         return undefined
     }
@@ -3388,23 +3407,53 @@ class RytonSetupForm extends HTMLElement {
               <p class="muted" style="margin: 0;">Good until ${esc(this._when(app.setup.until, false))}, for one phone. Making a new code ends this one.</p>
             </div>
           </div>
-          ${app.setup.replaces ? '<p class="error">Using this code starts over: the new email and password take the place of the account below, and every phone is signed out.</p>' : ''}
+          ${app.setup.replaces ? '<p class="error">Using this code starts over: the new email and password become the only login, everyone below is removed, and every phone is signed out.</p>' : ''}
         </div>`
     }
 
     let account
     if (app.account) {
-      const phones = app.phones.length
-        ? app.phones
-            .map(
-              (phone) => `
-            <div class="line" style="cursor: default;">
+      const phoneLine = (phone) => `
+            <div class="line" style="cursor: default; padding-left: 16px;">
               <span><strong>${esc(phone.name)}</strong><br><span class="muted">Signed in ${esc(this._when(phone.added))} · last used ${esc(this._when(phone.last_used))}</span></span>
               ${this._asking('sign-out', phone.id, 'Sign out', 'Sign this phone out?', 'Yes, sign it out', 'sign-out')}
-            </div>`,
+            </div>`
+      // Each person's own login (integration 0.52.0); an older house sends one account and its phones.
+      const roles = [
+        ['owner', 'Owner'],
+        ['member', 'Member'],
+        ['kiosk', 'Kiosk'],
+      ]
+      const roleList = (person) =>
+        `<select data-app-role="${esc(person.id)}" ${this._busy ? 'disabled' : ''} aria-label="Kind of login">${roles
+          .map(([value, label]) => `<option value="${value}" ${person.role === value ? 'selected' : ''}>${label}</option>`)
+          .join('')}</select>`
+      const phones = app.people
+        ? app.people
+            .map(
+              (person) => `
+            <div class="line" style="cursor: default;">
+              <span><strong>${esc(person.email)}</strong><br><span class="muted">${person.invited ? 'Added, not joined yet' : `Joined ${esc(this._when(person.made))}`}</span></span>
+              ${roleList(person)}
+              ${this._asking('remove-person', person.id, 'Remove', `Remove ${person.email}? Every phone of theirs is signed out.`, 'Yes, remove', 'remove-person')}
+            </div>
+            ${(person.phones || []).map(phoneLine).join('') || (person.invited ? '' : '<p class="muted" style="padding-left: 16px;">No phone is signed in.</p>')}`,
             )
             .join('')
-        : '<p class="muted">No phone is signed in.</p>'
+        : app.phones.length
+          ? app.phones.map(phoneLine).join('')
+          : '<p class="muted">No phone is signed in.</p>'
+      const adding = app.people
+        ? `<h3>Add a person</h3>
+          <p class="muted">They are emailed that they were added, and join from their phone with <strong>I was added to a home</strong>. An owner adds and removes people; a member has the whole app but not people; a kiosk is for a wall tablet, with no account pages.</p>
+          <div class="row">
+            <input id="app-person-email" type="email" placeholder="Their email" autocomplete="off" style="flex: 1 1 220px; padding: 8px;">
+            <select id="app-person-role" aria-label="Kind of login">${roles
+              .map(([value, label]) => `<option value="${value}" ${value === 'member' ? 'selected' : ''}>${label}</option>`)
+              .join('')}</select>
+            <button class="btn" data-app="add-person" ${this._busy ? 'disabled' : ''}>Add</button>
+          </div>`
+        : ''
       // Left out by the service app_skip_code, for someone who has to look the app over.
       const noCode = app.no_code_until
         ? `<div class="card">
@@ -3413,13 +3462,14 @@ class RytonSetupForm extends HTMLElement {
           </div>`
         : ''
       account = `
-        <p>The account's email is <strong>${esc(app.email)}</strong>. Another phone signs in with that email, the password, and a code sent to the email. It needs no set-up code.</p>
+        <p>${app.people ? 'Each person signs in with their own email and password, and a code sent to that email. A later phone needs no set-up code.' : `The account's email is <strong>${esc(app.email)}</strong>. Another phone signs in with that email, the password, and a code sent to the email. It needs no set-up code.`}</p>
         ${noCode}
-        <h3>Phones signed in</h3>
+        <h3>${app.people ? 'People and their phones' : 'Phones signed in'}</h3>
         ${phones}
+        ${adding}
         <div class="row">
-          ${this._asking('setup', '', 'Start over with a new account…', 'This makes a set-up code. Once it is used, every phone is signed out.', 'Make the code', 'setup')}
-          ${this._asking('remove', '', 'Remove the account…', 'This signs every phone out, and the app cannot be used until an account is made again.', 'Yes, remove it', 'remove')}
+          ${this._asking('setup', '', 'Start over with a new account…', 'This makes a set-up code. Once it is used, everyone is removed and every phone is signed out.', 'Make the code', 'setup')}
+          ${this._asking('remove', '', app.people ? 'Remove everyone…' : 'Remove the account…', 'This removes every login and signs every phone out. The app cannot be used until a login is made again.', 'Yes, remove it', 'remove')}
         </div>`
     } else {
       account = `
