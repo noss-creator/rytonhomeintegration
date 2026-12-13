@@ -40,7 +40,7 @@ from .engine.away import (
     schedule_presets,
 )
 from .engine.changes import AWAY, MEAL_OUT
-from .engine.day_list import build_day_list, resolve_schedule_day
+from .engine.day_list import build_day_list, meal_carriers, resolve_schedule_day
 from .engine.preview import LOOK_AHEAD_DAYS, LOOK_BACK_DAYS
 from .engine.describe import (
     automation_title,
@@ -73,6 +73,18 @@ def _ended(change: Any, now: Any) -> bool:
         return dt_util.parse_datetime(change["ends_at"]) <= now
     except (KeyError, TypeError, ValueError):
         return True
+
+
+def _meal_passed(listed: Any, meal: str, now: Any) -> bool:
+    """Whether the automation that comes before ``meal`` on that date has run.
+
+    It is the first of the date's automations that set the Meal-Away rooms
+    for the meal. A meal with none of them on the date is never passed.
+    """
+    times = {automation.id: automation.time for automation in listed.automations}
+    carriers = meal_carriers(listed.day.day_id, meal, set(times))
+    moments = [times[carrier] for carrier in carriers if carrier in times]
+    return bool(moments) and min(moments) <= now
 
 
 async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, tz: Any) -> dict[str, Any]:
@@ -188,6 +200,7 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
                 day = today + timedelta(days=n)
                 try:
                     # A meal with an automation of its own is on the dates that have it.
+                    listed = None
                     try:
                         listed = build_day_list(schedule, day, calendar, tz, away=False)
                         ids = [automation.id for automation in listed.automations]
@@ -196,15 +209,20 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
                     found = meals_on(schedule, day, calendar, ids)
                 except Exception:  # noqa: BLE001 - one date must not hide the others
                     continue
-                meals += [
-                    {
-                        "date": day.isoformat(),
-                        "meal": meal,
-                        "name": name,
-                        "out": out.get((day.isoformat(), meal)),
-                    }
-                    for meal, name in found
-                ]
+                for meal, name in found:
+                    # A meal whose automation has run is over for the client:
+                    # marking it away, or a party for it, would change nothing
+                    # (Nosson, 13 December 2026).
+                    if listed is not None and _meal_passed(listed, meal, now):
+                        continue
+                    meals.append(
+                        {
+                            "date": day.isoformat(),
+                            "meal": meal,
+                            "name": name,
+                            "out": out.get((day.isoformat(), meal)),
+                        }
+                    )
             try:
                 last, ends_at = motzei_end(schedule, today, calendar)
                 motzei = {

@@ -124,7 +124,8 @@ const STYLE = `
   .day-parts { display: grid; }
   .day-part { padding: 12px 0; border-top: 1px solid var(--divider-color, #d3d8df); display: grid; gap: 8px; }
   .day-part .day-title h2 { font-size: 1rem; }
-  .day-toggle { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .day-toggle { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: rgba(127, 127, 127, 0.07); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .days-ahead { display: flex; align-items: center; gap: 8px; }
   .or { margin: 4px 0; text-align: left; font-weight: 800; }
   .until-part { display: grid; gap: 10px; }
   .page-title { margin: 0 4px; font-size: 1.5rem; }
@@ -1029,9 +1030,26 @@ class RytonClientView extends HTMLElement {
     return found || '<p class="muted">Nothing in the coming year matches.</p>'
   }
 
+  /** How many days ahead a room's schedule shows: 3, 7 or 14, two weeks unless chosen. */
+  _roomDays() {
+    if (this._roomDaysChosen === undefined) {
+      let kept = null
+      try {
+        kept = window.localStorage.getItem('ryton-room-days')
+      } catch (error) {
+        kept = null
+      }
+      this._roomDaysChosen = Number(kept) || 14
+    }
+    return [3, 7, 14].includes(this._roomDaysChosen) ? this._roomDaysChosen : 14
+  }
+
   /** The coming days, each with its automations: all of them, or only what one room does. */
   _dayCards(only, links = true, editable = false) {
+    // On a room's page, as many days ahead as chosen there.
+    const last = editable ? addDays(this._data.today, this._roomDays() - 1) : null
     return (this._data.days || [])
+      .filter((day) => last === null || day.date <= last)
       .map((day) => {
         const automations = day.automations
           .map((a) => {
@@ -1187,7 +1205,8 @@ class RytonClientView extends HTMLElement {
 
   /** This Shabbos: whether it is early or late this week, as the house has it with the client's change. */
   _week() {
-    const friday = this._friday()
+    // The house's own Friday: this week's until the day rollover after Friday night, then next week's.
+    const friday = this._data.shabbos ? this._data.shabbos.date : this._friday()
     const sh = this._data.shabbos && this._data.shabbos.date === friday ? this._data.shabbos : null
     const mine = (this._data.changes || []).filter((c) => c.kind === 'shabbos' && c.from <= friday && friday <= c.until)
     const last = mine[mine.length - 1]
@@ -1632,7 +1651,7 @@ class RytonClientView extends HTMLElement {
         <p class="muted">Set the house into this mode when you are away for any length of time so that the house won't run while you are not home.</p>
         ${state}
         <div class="row">
-          ${data.motzei ? `<button class="btn" data-do="away-open" data-to="motzei" ${off}>Away until ${esc(data.motzei.name || 'Motzei Shabbos')}</button>` : ''}
+          ${data.motzei ? `<button class="btn" data-do="away-open" data-to="motzei" ${off}>${esc(this._awayFor(data.motzei.name))}</button>` : ''}
           ${data.away_no_end ? `<button class="btn ghost" data-do="home-open" ${off}>Home for some dates</button>` : `<button class="btn ghost" data-do="away-open" data-to="date" ${off}>Away for some dates</button>`}
           <button class="btn ghost" data-do="away-open" data-to="none" ${off}>Away indefinitely</button>
         </div>
@@ -1731,7 +1750,7 @@ class RytonClientView extends HTMLElement {
       ${roomChecks}
       ${climateChecks}
       ${until}
-      <p class="muted">${a.end === 'date' && a.from && a.from > data.today ? `Away mode will start at the beginning of ${esc(this._date(a.from, true))}.` : 'Away mode will start as soon as you turn it on.'}</p>
+      <p class="muted">${this._awayStarts()}</p>
       <div class="row">
         <button class="btn" data-do="start-away" ${canStart ? '' : 'disabled'}>Turn away mode on</button>
         <button class="btn ghost" data-do="popup-close">Cancel</button>
@@ -1831,16 +1850,39 @@ class RytonClientView extends HTMLElement {
   }
 
   /** A month to tap the last date away on. Dates before today cannot be chosen. */
+  /** When away mode will start, in words, from what is chosen in the pop-up. */
+  _awayStarts() {
+    const a = this._away
+    const today = this._data.today
+    if (a.end === 'date' && a.from_time) {
+      const day = a.from || a.date
+      return day ? `Away mode will start at ${esc(this._t(a.from_time))} on ${esc(this._date(day, true))}, or as soon as you turn it on if that has passed.` : 'Away mode will start at the time you entered.'
+    }
+    if (a.end === 'date' && a.from && a.from > today) return `Away mode will start at the beginning of ${esc(this._date(a.from, true))}.`
+    return 'Away mode will start as soon as you turn it on.'
+  }
+
+  /** The button for away until the end of the coming Shabbos or Yom Tov: "Away for Shabbos". */
+  _awayFor(motzei) {
+    return `Away for ${String(motzei || 'Motzei Shabbos').replace(/^Motzei /, '')}`
+  }
+
   _monthPicker() {
-    return this._calendar('away', {
+    const a = this._away
+    return `${this._calendar('away', {
       range: true,
-      from: this._away.from,
-      until: this._away.date,
+      from: a.from,
+      until: a.date,
       from_field: ['away', 'from'],
       until_field: ['away', 'date'],
       label: 'Away',
-      hint: 'Tap the first date away, then the last. Starting today, it will start as soon as you turn it on; a later date will start at the beginning of that day. It will end at the end of the last date.',
-    })
+      hint: 'Tap the first date away, then the last. Then enter the time it starts on the first date and the time it ends on the last.',
+    })}
+      <div class="row">
+        <label class="field">Starts at<input type="time" data-away="from_time" value="${esc(a.from_time || '')}"></label>
+        <label class="field">Ends at<input type="time" data-away="until_time" value="${esc(a.until_time || '')}"></label>
+      </div>
+      <p class="muted">With no start time, it starts as soon as you turn it on, or at the beginning of a later first date. With no end time, it ends at the end of the last date.</p>`
   }
 
   _mealCard() {
@@ -2346,8 +2388,8 @@ class RytonClientView extends HTMLElement {
         <label class="field">${esc(room.name)} should enter night mode at
           <select data-child="choice" data-id="${esc(room.id)}" ${off}>
             ${option('', 'With the house')}
-            ${option('earlier', "Earlier than the house's Night")}
-            ${option('later', "Later than the house's Night")}
+            ${option('earlier', 'Earlier than scheduled')}
+            ${option('later', 'Later than scheduled')}
             ${option('clock', 'At a clock time')}
           </select>
         </label>
@@ -2434,8 +2476,13 @@ class RytonClientView extends HTMLElement {
       ${climate}
       <section class="card" id="sec-schedule">
         <h2>This room's schedule</h2>
-        <p class="muted">What the automations do in this room in the next two weeks. Edit a line to change it for that date only.</p>
-        <div class="day-parts">${this._dayCards(room.id, false, true).trim() || '<p class="muted">Nothing is set in this room in the next two weeks.</p>'}</div>
+        <p class="muted">What the automations do in this room in the coming days. Edit a line to change it for that date only.</p>
+        <label class="days-ahead">Show
+          <select data-room-days>
+            ${[[3, 'the next 3 days'], [7, 'the next week'], [14, 'the next two weeks']].map(([n, words]) => `<option value="${n}" ${this._roomDays() === n ? 'selected' : ''}>${words}</option>`).join('')}
+          </select>
+        </label>
+        <div class="day-parts">${this._dayCards(room.id, false, true).trim() || '<p class="muted">Nothing is set in this room in those days.</p>'}</div>
       </section>
       <section class="card" id="sec-entities">
         <h2>This room's entities</h2>
@@ -2741,7 +2788,7 @@ class RytonClientView extends HTMLElement {
         this._cal[target.dataset.cal] = { ...(this._cal[target.dataset.cal] || {}), month: id }
         return this._render()
       case 'away-open':
-        this._away = { run: 'off', rooms: [], end: target.dataset.to, from: '', date: '' }
+        this._away = { run: 'off', rooms: [], end: target.dataset.to, from: '', date: '', from_time: '', until_time: '' }
         this._popup = { kind: 'away' }
         return this._render()
       case 'night-tap': {
@@ -2759,6 +2806,14 @@ class RytonClientView extends HTMLElement {
         const a = this._away
         const data = { run: a.run, until: a.end === 'motzei' || a.end === 'none' ? a.end : a.date }
         if (a.end === 'date' && a.from && a.from > this._data.today) data.from = a.from
+        if (a.end === 'date' && a.run !== '@home') {
+          // A start and an end time (Nosson, 13 December 2026). A start time is on the first date tapped.
+          if (a.from_time) {
+            data.from = a.from || a.date
+            data.from_time = a.from_time
+          }
+          if (a.until_time) data.until_time = a.until_time
+        }
         if (a.run === 'rooms') data.rooms = a.rooms || []
         if (a.run === '@home') {
           return this._do(async () => {
@@ -2980,6 +3035,16 @@ class RytonClientView extends HTMLElement {
     }
     if (el.dataset.away) {
       this._away[el.dataset.away] = el.value
+      return this._render()
+    }
+    if (el.dataset.roomDays !== undefined) {
+      // How many days a room's schedule shows, kept on this device.
+      try {
+        window.localStorage.setItem('ryton-room-days', el.value)
+      } catch (error) {
+        // A browser that keeps nothing still shows the choice until the page is left.
+      }
+      this._roomDaysChosen = Number(el.value)
       return this._render()
     }
     if (el.dataset.climatePreset) {

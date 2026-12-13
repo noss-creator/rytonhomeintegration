@@ -475,7 +475,7 @@ def meal_names(day):
 
 def test_the_meals_of_a_regular_week():
     assert meal_names(TUESDAY) == []
-    assert meal_names(FRIDAY) == [("night", "Shabbos night")]
+    assert meal_names(FRIDAY) == [("night", "Friday night")]
     assert meal_names(FRIDAY + timedelta(days=1)) == [
         ("day", "Shabbos day"),
         ("shalosh_seudos", "Shalosh seudos"),
@@ -486,7 +486,7 @@ def test_the_meals_of_pesach_that_runs_into_shabbos():
     # 5787: Pesach is Thursday 22 and Friday 23 April 2027.
     assert meal_names(date(2027, 4, 21)) == [("night", "Yom Tov night")]
     assert meal_names(date(2027, 4, 22)) == [("night", "Yom Tov night"), ("day", "Yom Tov day")]
-    assert meal_names(date(2027, 4, 23)) == [("night", "Shabbos night"), ("day", "Yom Tov day")]
+    assert meal_names(date(2027, 4, 23)) == [("night", "Friday night"), ("day", "Yom Tov day")]
     assert meal_names(date(2027, 4, 24)) == [
         ("day", "Shabbos day"),
         ("shalosh_seudos", "Shalosh seudos"),

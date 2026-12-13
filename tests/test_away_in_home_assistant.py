@@ -200,11 +200,22 @@ async def test_the_view_says_when_the_houses_own_dates_have_it_away(house):
     assert data["away"]["by"] == "dates"
 
 
+async def test_a_meal_whose_automation_has_run_is_no_longer_listed(house):
+    await _start(house)
+    # Friday night, after Erev Shabbos has run: that meal is over.
+    await house.move_to(local(FRIDAY, "23:00"))
+    data = await async_view_data(house.hass, 1)
+    assert [(m["date"], m["meal"]) for m in data["meals"]][:2] == [
+        (SHABBOS.isoformat(), "day"),
+        (SHABBOS.isoformat(), "shalosh_seudos"),
+    ]
+
+
 async def test_the_view_lists_the_coming_meals_and_which_are_out(house):
     await _start(house)
     data = await async_view_data(house.hass, 1)
     assert [(m["date"], m["meal"], m["name"]) for m in data["meals"]][:3] == [
-        (FRIDAY.isoformat(), "night", "Shabbos night"),
+        (FRIDAY.isoformat(), "night", "Friday night"),
         (SHABBOS.isoformat(), "day", "Shabbos day"),
         (SHABBOS.isoformat(), "shalosh_seudos", "Shalosh seudos"),
     ]
@@ -279,6 +290,66 @@ async def test_away_can_start_on_a_later_date_at_its_rollover(house):
     assert sorted(house.light_calls) == [(DEN, "turn_off"), (HALL, "turn_off")]
     data = await async_view_data(house.hass, 1)
     assert data["away"]["by"] == "client"
+
+
+async def test_away_for_some_dates_can_start_and_end_at_a_time(house):
+    await _start(house)
+    after = TOMORROW + timedelta(days=1)
+    answer = await house.hass.services.async_call(
+        DOMAIN,
+        "start_away",
+        {
+            "run": "off",
+            "from": TOMORROW.isoformat(),
+            "from_time": "18:30",
+            "until": after.isoformat(),
+            "until_time": "14:00",
+        },
+        blocking=True,
+        return_response=True,
+    )
+    await house.hass.async_block_till_done()
+    change = answer["change"]
+    assert datetime.fromisoformat(change["starts_at"]) == local(TOMORROW, "18:30")
+    assert datetime.fromisoformat(change["ends_at"]) == local(after, "14:00")
+    assert (change["from"], change["until"]) == (TOMORROW.isoformat(), after.isoformat())
+    # Tomorrow runs as usual until the time chosen.
+    await house.move_to(local(TOMORROW, "18:00"))
+    assert house.light_calls == []
+    await house.move_to(local(TOMORROW, "18:30"))
+    assert sorted(house.light_calls) == [(DEN, "turn_off"), (HALL, "turn_off")]
+    data = await async_view_data(house.hass, 1)
+    assert data["away"]["by"] == "client"
+    # It ends at the time chosen on the last date, not at the rollover after it.
+    await house.move_to(local(after, "14:00"))
+    data = await async_view_data(house.hass, 1)
+    assert data["away"] is None
+
+
+async def test_a_start_time_already_past_starts_away_at_once(house):
+    await _start(house)
+    answer = await house.hass.services.async_call(
+        DOMAIN,
+        "start_away",
+        {"run": "off", "from": START.isoformat(), "from_time": "06:00", "until": TOMORROW.isoformat()},
+        blocking=True,
+        return_response=True,
+    )
+    await house.hass.async_block_till_done()
+    assert datetime.fromisoformat(answer["change"]["starts_at"]) == local(START, "08:00")
+    assert sorted(house.light_calls) == [(DEN, "turn_off"), (HALL, "turn_off")]
+
+
+async def test_only_away_until_a_date_can_end_at_a_time(house):
+    await _start(house)
+    with pytest.raises(ServiceValidationError):
+        await house.hass.services.async_call(
+            DOMAIN,
+            "start_away",
+            {"run": "off", "until": "none", "until_time": "14:00"},
+            blocking=True,
+            return_response=True,
+        )
 
 
 async def test_away_with_no_end_runs_until_the_client_ends_it(house):

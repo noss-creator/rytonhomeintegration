@@ -181,6 +181,14 @@
           "name": "First date",
           "description": "A later date to start on, at the day rollover. Left out, away mode starts now."
         },
+        "from_time": {
+          "name": "Start time",
+          "description": "A clock time to start at on the first date, in place of the day rollover. One already past starts now."
+        },
+        "until_time": {
+          "name": "End time",
+          "description": "With a date: a clock time to end at on that date, in place of the day rollover after it."
+        },
         "climate_rooms": {
           "name": "Rooms that run climate",
           "description": "No longer read. With a preset, climate runs in the rooms chosen for it in the setup form, or in every room the preset sets."

@@ -102,6 +102,10 @@ START_AWAY_SCHEMA = vol.Schema(
         vol.Required("until"): vol.Any("motzei", "none", cv.date),
         # A later first date; with none it starts now.
         vol.Optional("from"): cv.date,
+        # A clock time to start on the first date, and to end on the last
+        # date, in place of the house's day rollover.
+        vol.Optional("from_time"): cv.time,
+        vol.Optional("until_time"): cv.time,
         # With a preset: the rooms that run climate. The rest have the away setting.
         # Left out, they are the rooms ticked for that preset in the form.
         vol.Optional("climate_rooms"): [cv.string],
@@ -386,6 +390,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             made = await scheduler.async_start_away(
                 call.data["run"], call.data["rooms"], end, call.data.get("from"),
                 call.data.get("climate_rooms"),
+                call.data.get("from_time"),
+                call.data.get("until_time"),
             )
         except ChangeError as err:
             raise ServiceValidationError(f"Away mode was not turned on: {err}") from err

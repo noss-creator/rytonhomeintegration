@@ -127,6 +127,14 @@ start_away:
       required: true
       selector:
         text:
+    from_time:
+      required: false
+      selector:
+        time:
+    until_time:
+      required: false
+      selector:
+        time:
     climate_rooms:
       required: false
       selector:

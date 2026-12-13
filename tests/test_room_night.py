@@ -295,7 +295,7 @@ def test_a_days_own_meal_comes_before_that_nights_meal():
     assert meals_on(make_schedule(), hoshana_rabba, SOURCE, ["seuda", "erev_yom_tov"]) == [
         ("seuda", "Hoshana rabba seuda"),
         # Shmini Atzeres is on Shabbos that year.
-        ("night", "Shabbos night"),
+        ("night", "Friday night"),
     ]
 
 

@@ -15,7 +15,7 @@ import logging
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Collection, Mapping
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -337,6 +337,8 @@ class Scheduler:
         end: Mapping[str, Any],
         start: date | None = None,
         climate_rooms: Collection[str] | None = None,
+        start_time: time | None = None,
+        end_time: time | None = None,
     ) -> dict[str, Any]:
         """Turn away mode on, until the end asked for. Return the change stored.
 
@@ -348,6 +350,10 @@ class Scheduler:
         at that date's rollover; with none, or today, it starts now.
         ``climate_rooms`` is no longer read: with a preset, the rooms that
         run climate are the preset's own (integration 0.41.0 or later).
+        ``start_time`` starts it at that clock time on ``start`` (or today)
+        in place of the rollover, and at once where that is already past;
+        ``end_time`` ends a date's away at that clock time on its last date
+        in place of the rollover after it (Nosson, 13 December 2026).
         """
         if self.schedule is None:
             raise HomeAssistantError("There is no schedule yet")
@@ -363,6 +369,12 @@ class Scheduler:
         # A later first date starts at its rollover, as the house's day begins.
         first = start if start is not None and start > today else today
         begins = rollover_at(first, self.schedule, tz) if first > today else now
+        if start_time is not None:
+            # A clock time on the date chosen; one already past starts now.
+            begins = max(now, datetime.combine(start or now.date(), start_time, tzinfo=tz))
+            first = schedule_date(begins, self.schedule, tz)
+        if end_time is not None and end.get("kind") != "date":
+            raise ChangeError("Only away mode until a date can end at a time")
         if end.get("kind") == "motzei":
             calendar = await async_read_calendar(
                 self.hass,
@@ -377,9 +389,14 @@ class Scheduler:
             until = end.get("date")
             if not isinstance(until, date):
                 raise ChangeError("Away mode until a date needs the date")
-            if until < first:
+            if end_time is not None:
+                ends_at = datetime.combine(until, end_time, tzinfo=tz)
+                # The house's own date of that moment: before the rollover it is the day before.
+                until = max(first, schedule_date(ends_at, self.schedule, tz))
+            elif until < first:
                 raise ChangeError("Away mode's last date is before its first")
-            ends_at = rollover_at(until + timedelta(days=1), self.schedule, tz)
+            else:
+                ends_at = rollover_at(until + timedelta(days=1), self.schedule, tz)
         elif end.get("kind") == "none":
             # No end: the change is marked, and its end is put too far off to
             # ever come, so every moment is still fixed in advance.

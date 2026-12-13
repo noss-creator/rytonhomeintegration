@@ -341,6 +341,9 @@ def meals_on(
     def name(of: date, meal: str) -> str:
         if of.weekday() != SAT:
             return f"Yom Tov {meal}"
+        # The night meal of Shabbos is called Friday night (Nosson, 13 December 2026).
+        if meal == "night":
+            return "Friday night"
         return f"Shabbos {meal}"
 
     if is_holy(schedule, tomorrow, source) and _occasion(schedule, tomorrow, source) != YOM_KIPPUR:
