@@ -101,10 +101,17 @@ def schedule_presets(schedule: Mapping[str, Any] | None) -> dict[str, Mapping[st
 
 
 def _rooms_set(automations: Any) -> set[str]:
-    """The rooms a list of automations sets something in. One switched off does not count."""
+    """The rooms a list of automations sets something in.
+
+    One switched off does not count, nor a repeating automation (one with
+    ``repeat``): a Roborock cleaning the kitchen once a week does not keep
+    the kitchen's climate running while away (Nosson, 13 December 2026).
+    """
     found: set[str] = set()
     for automation in automations if isinstance(automations, list) else ():
         if not isinstance(automation, Mapping) or automation.get("enabled") is False:
+            continue
+        if isinstance(automation.get("repeat"), Mapping):
             continue
         rooms = automation.get("rooms")
         for room, setting in (rooms.items() if isinstance(rooms, Mapping) else ()):
@@ -122,7 +129,7 @@ def preset_climate_rooms(schedule: Mapping[str, Any], preset_id: str) -> frozens
     Those chosen in the form for the preset (``climate_rooms``, which may
     be none). With no choice made there, every room the preset sets
     something in: in any automation of any of its days that is switched
-    on, and in its running-alongside automations.
+    on, and in its running-alongside automations, its repeating ones aside.
     """
     for preset in schedule.get("presets") or ():
         if isinstance(preset, Mapping) and preset.get("id") == preset_id:

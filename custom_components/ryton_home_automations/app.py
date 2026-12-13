@@ -470,6 +470,23 @@ class AppAccount:
                 return True
         return False
 
+    async def async_may_delete(self, user_id: str | None, password: Any) -> None:
+        """Whether a phone may delete the account: raises where it may not (Nosson, 13 December 2026).
+
+        Apple asks that an app with accounts lets one be deleted from the app.
+        Only a phone of this account can, and it gives the password again;
+        wrong passwords are counted, and lock it, as when signing in. It is
+        the house's one account, so every phone is signed out of it.
+        """
+        if not self.has_account or user_id is None or user_id != self._kept.get("user_id"):
+            raise AccountError("not_yours", "Only a phone signed in to this account can delete it.")
+        now = time.time()
+        self._door.check_not_locked(now)
+        if not await self._async_right(self._kept.get("email"), password):
+            self._door.wrong_password(now)
+            raise AccountError("wrong", "That is not the account's password.")
+        self._door.right_password()
+
     async def async_remove_account(self) -> None:
         """Remove the account, and with it every phone's way in."""
         user = await self._async_user()
@@ -578,11 +595,34 @@ def ws_app_info(
     connection.send_result(msg["id"], account.info())
 
 
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/app/delete_account", vol.Required("password"): str}
+)
+@websocket_api.async_response
+async def ws_app_delete_account(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """A phone signed in to the account deletes it, with its password."""
+    account: AppAccount | None = hass.data.get(DATA_APP)
+    if account is None:
+        connection.send_error(msg["id"], "not_ready", _NOT_READY.message)
+        return
+    try:
+        await account.async_may_delete(connection.user.id if connection.user else None, msg["password"])
+    except AccountError as err:
+        connection.send_error(msg["id"], err.code, err.message)
+        return
+    # Answered first: removing the account ends this connection.
+    connection.send_result(msg["id"], {"deleted": True})
+    hass.async_create_task(account.async_remove_account())
+
+
 @callback
 def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
     """Offer the app's addresses. They are added once and find the account when called."""
     hass.data[DATA_APP] = account
     websocket_api.async_register_command(hass, ws_app_info)
+    websocket_api.async_register_command(hass, ws_app_delete_account)
     # A Home Assistant with no web server, as in some tests, has nothing to add them to.
     if hass.http is None or hass.data.get(f"{DATA_APP}_views"):
         return

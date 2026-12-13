@@ -25,6 +25,7 @@ from .away import (
     away_changes,
     check_away_dates,
     has_away,
+    is_holy,
     mode_at,
     preset_schedule,
     rollover_at,
@@ -48,7 +49,8 @@ from .calendar_snapshot import CalendarDataError
 from .calendar_source import CalendarSource
 from .day_resolver import ResolvedDay, UnresolvedDayError, matches, resolve_day
 from .scenes import expand_scenes, schedule_scenes
-from .day_tables import CHOL_HAMOED, FRIDAY, WEEKDAY, table_for
+from .day_tables import CHOL_HAMOED, FRI as FRI_WEEKDAY, FRIDAY, WEEKDAY, table_for
+from .repeating import REPEAT_PREFIX, is_repeating, repeats_on
 from .legal_holidays import is_legal_holiday
 from .time_resolver import (
     PastRolloverError,
@@ -1188,6 +1190,53 @@ def _base_list(
             ScheduledAutomation(
                 applies.id,
                 automation.get("name", applies.id),
+                when,
+                automation.get("fade_seconds", 0),
+                rooms_now,
+                alongside=True,
+                usual=scheduled if scheduled != when else None,
+                usual_rooms=rooms_scheduled if rooms_now != rooms_scheduled else None,
+            )
+        )
+
+    # Repeating automations Nosson made in the form: on the dates their rule
+    # falls on, never on Shabbos or Yom Tov, nor from candle lighting on the
+    # day before one.
+    holy_from: datetime | None = None
+    holy_checked = False
+    for automation in schedule.get("alongside", ()):
+        if not is_repeating(automation) or automation.get("enabled") is False:
+            continue
+        automation_id = automation.get("id")
+        if (
+            not isinstance(automation_id, str)
+            or not automation_id.startswith(REPEAT_PREFIX)
+            or not repeats_on(automation["repeat"], day)
+        ):
+            continue
+        if is_holy(schedule, day, source):
+            continue
+        spec = automation.get("time")
+        if not runs(spec):
+            continue
+        allow = bool(automation.get("allow_past_rollover"))
+        scheduled = fix(spec, allow)
+        if not holy_checked:
+            holy_checked = True
+            if is_holy(schedule, day + timedelta(days=1), source):
+                holy_from = shabbos_start if day.weekday() == FRI_WEEKDAY else None
+                holy_from = holy_from or source.zman(day, "candle_lighting") or day_start
+        when = changed_time(automation_id, scheduled, allow)
+        if holy_from is not None and (scheduled >= holy_from or when >= holy_from):
+            continue
+        rooms_scheduled = out_for_meal(automation, alongside=True)
+        rooms_now = changed_rooms(automation_id, rooms_scheduled)
+        if isinstance(automation.get("room_times"), Mapping):
+            own_times[automation_id] = automation["room_times"]
+        automations.append(
+            ScheduledAutomation(
+                automation_id,
+                automation.get("name", automation_id),
                 when,
                 automation.get("fade_seconds", 0),
                 rooms_now,

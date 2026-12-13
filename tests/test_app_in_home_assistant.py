@@ -686,6 +686,42 @@ async def test_removing_the_account_signs_every_phone_out_and_tells_the_website(
     assert answer.status == 403
 
 
+async def test_a_phone_deletes_the_account_with_its_password(
+    paired, hass_client_no_auth, hass_ws_client, aioclient_mock
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    first = await first_phone(hass, client)
+    await hass.async_block_till_done()
+    socket = await hass_ws_client(hass, first["access_token"])
+
+    # A wrong password deletes nothing.
+    await socket.send_json({"id": 1, "type": f"{DOMAIN}/app/delete_account", "password": "not it"})
+    answer = await socket.receive_json()
+    assert answer["success"] is False and answer["error"]["code"] == "wrong"
+    assert (await admin(hass, "app_status"))["account"] is True
+
+    await socket.send_json({"id": 2, "type": f"{DOMAIN}/app/delete_account", "password": PASSWORD})
+    assert (await socket.receive_json())["result"] == {"deleted": True}
+    await hass.async_block_till_done()
+    status = await admin(hass, "app_status")
+    assert status["account"] is False and status["email"] is None
+    assert [user for user in await hass.auth.async_get_users() if user.name == APP_USER_NAME] == []
+    assert calls_to(aioclient_mock, "automations_put_app_account")[-1]["email"] is None
+    assert not await gets_in(client, first)
+
+
+async def test_only_a_phone_of_the_account_can_delete_it(paired, hass_client_no_auth, hass_ws_client):
+    hass = paired.hass
+    await first_phone(hass, await hass_client_no_auth())
+    # The house's administrator, in Home Assistant, is not a phone of the account.
+    socket = await hass_ws_client(hass)
+    await socket.send_json({"id": 1, "type": f"{DOMAIN}/app/delete_account", "password": PASSWORD})
+    answer = await socket.receive_json()
+    assert answer["success"] is False and answer["error"]["code"] == "not_yours"
+    assert (await admin(hass, "app_status"))["account"] is True
+
+
 async def test_only_an_administrator_sets_the_account_up(paired, hass_client_no_auth):
     hass = paired.hass
     await first_phone(hass, await hass_client_no_auth())
