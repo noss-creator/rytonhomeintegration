@@ -33,7 +33,7 @@ async def _set(house, **data):
         blocking=True, return_response=True,
     )
     await house.hass.async_block_till_done()
-    return answer["change"]
+    return answer
 
 
 async def test_set_with_no_time_is_set_now_and_kept_nowhere(house):
@@ -78,3 +78,14 @@ async def test_ending_it_now_puts_it_back_now(house):
     await house.hass.async_block_till_done()
     assert answer["ended"] is True
     assert house.light_calls == [(DEN, "turn_on")]
+
+
+async def test_a_device_that_does_not_answer_is_tried_three_times_and_said_to_fail(house):
+    await _start(house, night_switches_the_den_off())
+    # The den's light ignores every command.
+    house.ignore[DEN] = 10
+    answer = await _set(house, action={"state": "off"}, minutes=30)
+    assert answer["ok"] is False and answer["failing"]
+    assert house.light_calls.count((DEN, "turn_off")) == 3
+    # Nothing is held for a device that did not take it.
+    assert "change" not in answer

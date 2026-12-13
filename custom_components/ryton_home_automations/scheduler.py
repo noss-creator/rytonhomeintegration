@@ -81,6 +81,11 @@ JEWISH_CALENDAR = "jewish_calendar"
 TITLE = "Ryton Home Automations"
 STORAGE_VERSION = 1
 
+# How long the house waits before checking a device set from the app, each of three
+# times: a second, and two for a shade or door (Nosson, 13 December 2026).
+APP_CHECK_SECONDS = 1.0
+APP_CHECK_SECONDS_COVER = 2.0
+
 ENGINE_ERRORS = (
     CalendarDataError,
     PastRolloverError,
@@ -550,8 +555,8 @@ class Scheduler:
         entity_id: str,
         action: Mapping[str, Any],
         ends_at: datetime | None = None,
-    ) -> dict[str, Any] | None:
-        """Set one entity now, from the app. Return the change stored, if any.
+    ) -> dict[str, Any]:
+        """Set one entity now, from the app. Return whether it took (``ok``), and the change stored, if any.
 
         With ``ends_at`` it is held so until then: no automation sets it, and
         then it goes back to what it would have been (a change of kind
@@ -571,12 +576,18 @@ class Scheduler:
             plan_steps(rooms)
         except ScheduleError as err:
             raise ChangeError(str(err)) from err
-        # The app is answered as soon as the command is on its way: the house
-        # sets the device and checks it afterwards, in the order the commands
-        # came, and History says how it went (Nosson, 13 December 2026).
-        self.hass.async_create_task(
-            self._async_carry_out(rooms, f"Set from the app: {state.name if state else entity_id}")
+        # The house sets the device and checks it a second later, and again,
+        # three times in all, and tells the app whether it worked: the app
+        # moves its control at once and goes back only if it did not
+        # (Nosson, 13 December 2026). A shade or door on its way has answered.
+        failing = await self._async_carry_out(
+            rooms,
+            f"Set from the app: {state.name if state else entity_id}",
+            check_wait=APP_CHECK_SECONDS_COVER if entity_id.startswith("cover.") else APP_CHECK_SECONDS,
+            get_state=self._moving_counts(entity_id, action),
         )
+        if failing:
+            return {"ok": False, "failing": failing}
         held = [c for c in self.changes if c.get("kind") == HOLD and c.get("entity") == entity_id]
         if held:
             self.changes = [c for c in self.changes if c not in held]
@@ -584,7 +595,7 @@ class Scheduler:
         if ends_at is None:
             if held:
                 await self._async_changes_made()
-            return None
+            return {"ok": True}
         tz = ZoneInfo(self.hass.config.time_zone)
         change: dict[str, Any] = {
             "from": schedule_date(now, self.schedule, tz).isoformat(),
@@ -599,7 +610,7 @@ class Scheduler:
         }
         if before is not None:
             change["before"] = before
-        return await self.async_add_change(change)
+        return {"ok": True, "change": await self.async_add_change(change)}
 
     async def async_end_hold(self, entity_id: str) -> bool:
         """End a setting for a while now: the entity goes back as it would at its end."""
@@ -903,8 +914,13 @@ class Scheduler:
         rooms_off: Collection[str] = (),
         check_wait: float = CHECK_WAIT_SECONDS,
         report: bool = True,
+        get_state: Callable[[str], Any] | None = None,
     ) -> list[str]:
-        """Carry out one automation. Return a line for each entity still failing."""
+        """Carry out one automation. Return a line for each entity still failing.
+
+        ``get_state`` stands in for reading an entity, as for a change from
+        the app, where a shade on its way counts as having answered.
+        """
         pacing = (self.schedule or {}).get("settings", {}).get("pacing", {})
         group_size = pacing.get("group_size", 5)
         pause_seconds = pacing.get("pause_seconds", 1)
@@ -939,7 +955,7 @@ class Scheduler:
             failures = await carry_out(
                 steps,
                 self._async_send,
-                self._get_state,
+                get_state or self._get_state,
                 _sleep,
                 group_size=group_size,
                 pause_seconds=pause_seconds,
@@ -1108,6 +1124,25 @@ class Scheduler:
             {"entity_id": call.entity_id, **call.data},
             blocking=True,
         )
+
+    def _moving_counts(self, entity_id: str, action: Mapping[str, Any]) -> Callable[[str], Any]:
+        """Reading entities as for a change from the app: a shade or door that is
+        opening or closing reads as where it is going."""
+
+        def read(asked: str) -> Any:
+            found = self._get_state(asked)
+            if found is None or asked != entity_id or not asked.startswith("cover."):
+                return found
+            state, attributes = found
+            if state not in ("opening", "closing"):
+                return found
+            going = "open" if state == "opening" else "closed"
+            target = action.get("position")
+            if isinstance(target, (int, float)) and not isinstance(target, bool):
+                attributes = {**attributes, "current_position": target}
+            return going, attributes
+
+        return read
 
     def _get_state(self, entity_id: str):
         state = self.hass.states.get(entity_id)

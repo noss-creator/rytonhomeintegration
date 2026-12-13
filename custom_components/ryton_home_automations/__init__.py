@@ -435,7 +435,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             raise ServiceValidationError(f"It was not set: {err}") from err
         except ENGINE_ERRORS as err:
             raise HomeAssistantError(f"It was not set: {err}") from err
-        return {"change": made}
+        # "ok": whether the device took it within its three tries; "change": a setting for a while.
+        return made
 
     async def handle_end_hold(call: ServiceCall) -> ServiceResponse:
         """End a setting for a while now: the entity goes back to the schedule."""
