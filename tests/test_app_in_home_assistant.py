@@ -890,10 +890,10 @@ async def test_joining_with_an_email_not_invited_sends_nothing(paired, hass_clie
     await first_phone(hass, client)
     sent = len(calls_to(aioclient_mock, "automations_send_app_code"))
     answer = await client.post(f"{API}/join", json={"email": "stranger@example.com", "phone": "x"})
-    assert answer.status == 200 and "challenge" in await answer.json()
+    assert answer.status == 404 and (await answer.json())["code"] == "not_invited"
     # Nor for someone who has joined already.
     answer = await client.post(f"{API}/join", json={"email": EMAIL, "phone": "x"})
-    assert answer.status == 200
+    assert answer.status == 404
     assert len(calls_to(aioclient_mock, "automations_send_app_code")) == sent
 
 

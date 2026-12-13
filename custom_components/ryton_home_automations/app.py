@@ -106,6 +106,7 @@ _STATUS = {
     "not_owner": HTTPStatus.FORBIDDEN,
     "last_owner": HTTPStatus.CONFLICT,
     "already": HTTPStatus.CONFLICT,
+    "not_invited": HTTPStatus.NOT_FOUND,
 }
 # Refusals that count as a failed login for Home Assistant's own guard.
 _WRONG_LOGIN = ("wrong", "bad_code")
@@ -535,8 +536,9 @@ class AppAccount:
     async def async_join(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
         """An invited person's email: a code is emailed to it.
 
-        Answered the same way for an email that was not invited, so that
-        nobody learns who was.
+        An email that was not added here, or has joined already, is told so:
+        the app tries each home the website lists for the email, and the
+        website already says which homes those are.
         """
         try:
             email = clean_email(data.get("email"))
@@ -544,7 +546,10 @@ class AppAccount:
             email = None
         person = people.by_email(self._kept, email)
         if person is None or person.get("password"):
-            return {"challenge": Door.empty_challenge(), "minutes": CODE_SECONDS // 60}
+            raise AccountError(
+                "not_invited",
+                "That email was not added to this home, or has joined it already. If it has, sign in instead.",
+            )
         return await self._async_send_code(
             "join", person, clean_phone_name(data.get("phone")), time.time()
         )
