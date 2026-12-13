@@ -189,6 +189,9 @@ class AppAccount:
             "version": self.version,
             "home": self.home,
             "outside": self.outside,
+            # The account's email: a phone signed in to several homes links
+            # them by it (integration 0.52.0).
+            "email": self._kept.get("email") if self.has_account else None,
         }
 
     # --- the Home Assistant user and its tokens -------------------------------
@@ -382,6 +385,9 @@ class AppAccount:
             raise _wrong()
         self._door.right_password()
         phone = clean_phone_name(data.get("phone"))
+        # The email was just proved at another home with this login: no code is emailed.
+        if data.get("skip_code") is True and await self._async_proof_holds(data.get("proof")):
+            return await self._async_tokens(phone, remote_ip)
         if self.no_code_until(now) is not None:
             _LOGGER.info("A phone is signing in to the app with no emailed code: %s", phone)
             if data.get("skip_code") is True:
@@ -397,7 +403,41 @@ class AppAccount:
         phone = self._door.answer(data.get("challenge"), data.get("code"), "sign_in", time.time())
         if not self.has_account:
             raise _wrong()
-        return await self._async_tokens(phone, remote_ip)
+        tokens = await self._async_tokens(phone, remote_ip)
+        proof = await self._async_leave_proof()
+        return {**tokens, "proof": proof} if proof else tokens
+
+    async def _async_leave_proof(self) -> str | None:
+        """Note on the website that the account's email was just proved here.
+
+        The phone shows the proof to its other homes with the same login, and
+        they sign it in with the password alone (migration 0012; Nosson, 13
+        December 2026). Where it cannot be left, nothing else changes.
+        """
+        if not self._syncer.paired or not self.has_account:
+            return None
+        proof = uuid.uuid4().hex + uuid.uuid4().hex
+        try:
+            await self._syncer.async_call_website(
+                "automations_put_email_proof", email=self._kept["email"], proof=proof
+            )
+        except WebsiteError as err:
+            _LOGGER.debug("The email's proof was not left on the website: %s", err)
+            return None
+        return proof
+
+    async def _async_proof_holds(self, proof: Any) -> bool:
+        """Whether a proof another home left for this account's email is real and fresh."""
+        if not isinstance(proof, str) or not proof or not self._syncer.paired or not self.has_account:
+            return False
+        try:
+            held = await self._syncer.async_call_website(
+                "automations_check_email_proof", email=self._kept["email"], proof=proof
+            )
+        except WebsiteError as err:
+            _LOGGER.debug("The email's proof could not be checked: %s", err)
+            return False
+        return held is True
 
     async def async_reset(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
         """A forgotten password, first step: a code is emailed to the account's email."""
@@ -565,14 +605,34 @@ class AppAccount:
         wrong passwords are counted, and lock it, as when signing in. It is
         the house's one account, so every phone is signed out of it.
         """
+        await self.async_check_own_password(user_id, password)
+
+    async def async_check_own_password(self, user_id: str | None, password: Any) -> None:
+        """A phone of the account gives its password: raises where it is not the account's.
+
+        For linking another home to the same login, changing the password
+        and deleting the account. Wrong passwords count as when signing in.
+        """
         if not self.has_account or user_id is None or user_id != self._kept.get("user_id"):
-            raise AccountError("not_yours", "Only a phone signed in to this account can delete it.")
+            raise AccountError("not_yours", "Only a phone signed in to this account can do that.")
         now = time.time()
         self._door.check_not_locked(now)
         if not await self._async_right(self._kept.get("email"), password):
             self._door.wrong_password(now)
             raise AccountError("wrong", "That is not the account's password.")
         self._door.right_password()
+
+    async def async_set_password(self, user_id: str | None, password: Any) -> None:
+        """A phone of the account sets a new password (integration 0.52.0).
+
+        The app does it at every home it is signed in to with this login, so
+        the homes keep one password. The phones signed in stay signed in.
+        """
+        if not self.has_account or user_id is None or user_id != self._kept.get("user_id"):
+            raise AccountError("not_yours", "Only a phone signed in to this account can change it.")
+        password = check_new_password(password)
+        self._kept["password"] = await self.hass.async_add_executor_job(scramble, password)
+        await self._store.async_save(self._kept)
 
     async def async_remove_account(self) -> None:
         """Remove the account, and with it every phone's way in."""
@@ -730,12 +790,56 @@ async def ws_app_delete_account(
     async_call_later(hass, DELETE_AFTER_SECONDS, remove)
 
 
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/app/check_password", vol.Required("password"): str}
+)
+@websocket_api.async_response
+async def ws_app_check_password(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """A phone of the account gives its password, as before linking another home to it."""
+    account: AppAccount | None = hass.data.get(DATA_APP)
+    if account is None:
+        connection.send_error(msg["id"], "not_ready", _NOT_READY.message)
+        return
+    try:
+        await account.async_check_own_password(
+            connection.user.id if connection.user else None, msg["password"]
+        )
+    except AccountError as err:
+        connection.send_error(msg["id"], err.code, err.message)
+        return
+    connection.send_result(msg["id"], {"ok": True})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/app/set_password", vol.Required("password"): str}
+)
+@websocket_api.async_response
+async def ws_app_set_password(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """A phone of the account sets a new password."""
+    account: AppAccount | None = hass.data.get(DATA_APP)
+    if account is None:
+        connection.send_error(msg["id"], "not_ready", _NOT_READY.message)
+        return
+    try:
+        await account.async_set_password(connection.user.id if connection.user else None, msg["password"])
+    except AccountError as err:
+        connection.send_error(msg["id"], err.code, err.message)
+        return
+    connection.send_result(msg["id"], {"ok": True})
+
+
 @callback
 def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
     """Offer the app's addresses. They are added once and find the account when called."""
     hass.data[DATA_APP] = account
     websocket_api.async_register_command(hass, ws_app_info)
     websocket_api.async_register_command(hass, ws_app_delete_account)
+    websocket_api.async_register_command(hass, ws_app_check_password)
+    websocket_api.async_register_command(hass, ws_app_set_password)
     # A Home Assistant with no web server, as in some tests, has nothing to add them to.
     if hass.http is None or hass.data.get(f"{DATA_APP}_views"):
         return

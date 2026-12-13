@@ -71,8 +71,11 @@ async def paired(house, aioclient_mock):
         "automations_put_report",
         "automations_put_app_account",
         "automations_send_app_code",
+        "automations_put_email_proof",
     ):
         aioclient_mock.post(f"{RPC}/{function}", status=204)
+    # A proof the website does not hold, unless a test says otherwise.
+    aioclient_mock.post(f"{RPC}/automations_check_email_proof", json=False)
     await _restart(house, {"house_id": HOUSE_ID, "house_name": "Test house", "house_key": HOUSE_KEY})
     # Where the emailed codes are read from, for making the account.
     house.hass.data["test_aioclient_mock"] = aioclient_mock
@@ -777,6 +780,75 @@ async def test_a_phone_deletes_the_account_with_its_password(
     assert [user for user in await hass.auth.async_get_users() if user.name == APP_USER_NAME] == []
     assert calls_to(aioclient_mock, "automations_put_app_account")[-1]["email"] is None
     assert not await gets_in(client, first)
+
+
+async def test_a_phone_checks_and_sets_the_password(paired, hass_client_no_auth, hass_ws_client):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    first = await first_phone(hass, client)
+    socket = await hass_ws_client(hass, first["access_token"])
+    # The phone is told the account's email, to link other homes by it.
+    await socket.send_json({"id": 1, "type": f"{DOMAIN}/app/info"})
+    assert (await socket.receive_json())["result"]["email"] == EMAIL
+
+    await socket.send_json({"id": 2, "type": f"{DOMAIN}/app/check_password", "password": "not it"})
+    answer = await socket.receive_json()
+    assert answer["success"] is False and answer["error"]["code"] == "wrong"
+    await socket.send_json({"id": 3, "type": f"{DOMAIN}/app/check_password", "password": PASSWORD})
+    assert (await socket.receive_json())["result"] == {"ok": True}
+
+    await socket.send_json({"id": 4, "type": f"{DOMAIN}/app/set_password", "password": "short"})
+    answer = await socket.receive_json()
+    assert answer["success"] is False and answer["error"]["code"] == "weak_password"
+    await socket.send_json({"id": 5, "type": f"{DOMAIN}/app/set_password", "password": "a new password"})
+    assert (await socket.receive_json())["result"] == {"ok": True}
+    await socket.close()
+    # The phone stays signed in, and the new password is the one that works.
+    assert await gets_in(client, first)
+    old = await client.post(f"{API}/sign_in", json={"email": EMAIL, "password": PASSWORD, "phone": "x"})
+    assert old.status == 403
+    new = await client.post(f"{API}/sign_in", json={"email": EMAIL, "password": "a new password", "phone": "x"})
+    assert new.status == 200
+
+
+async def test_one_emailed_code_signs_a_new_phone_in_to_every_home_of_the_login(
+    paired, hass_client_no_auth, aioclient_mock
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await first_phone(hass, client)
+    # The code is typed back at one home, which leaves a proof on the website.
+    signed_in = await later_phone(hass, client, aioclient_mock)
+    proof = signed_in["proof"]
+    left = calls_to(aioclient_mock, "automations_put_email_proof")[-1]
+    assert left["email"] == EMAIL and left["proof"] == proof
+
+    # Another home of the login (this one again, standing in for it): with a
+    # proof the website does not hold, a code is emailed as always.
+    emails = len(calls_to(aioclient_mock, "automations_send_app_code"))
+    asked = await client.post(
+        f"{API}/sign_in",
+        json={"email": EMAIL, "password": PASSWORD, "phone": "x", "skip_code": True, "proof": "made up"},
+    )
+    assert "challenge" in await asked.json()
+    assert len(calls_to(aioclient_mock, "automations_send_app_code")) == emails + 1
+
+    # With the website holding it, the password alone signs the phone in.
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(f"{RPC}/automations_check_email_proof", json=True)
+    answer = await client.post(
+        f"{API}/sign_in",
+        json={"email": EMAIL, "password": PASSWORD, "phone": "x", "skip_code": True, "proof": proof},
+    )
+    tokens = await answer.json()
+    assert answer.status == 200 and "refresh_token" in tokens
+    assert calls_to(aioclient_mock, "automations_send_app_code") == []
+    # A wrong password is refused, proof or not.
+    wrong = await client.post(
+        f"{API}/sign_in",
+        json={"email": EMAIL, "password": "not it", "phone": "x", "skip_code": True, "proof": proof},
+    )
+    assert wrong.status == 403
 
 
 async def test_only_a_phone_of_the_account_can_delete_it(paired, hass_client_no_auth, hass_ws_client):
