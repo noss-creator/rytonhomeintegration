@@ -44,6 +44,7 @@ from .engine.sync_logic import on_off_rooms
 from .engine.time_resolver import ScheduleError
 from .scheduler import ENGINE_ERRORS, Scheduler
 from .sync import Syncer
+from .notifier import async_forget_notifier, async_setup_notifier
 from .view import async_remove_view, async_setup_view
 
 PLATFORMS = [Platform.CALENDAR, Platform.SCENE, Platform.SENSOR]
@@ -250,6 +251,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await app_account.async_load()
     syncer.app_account = app_account
     async_setup_app(hass, app_account)
+    # The app's notifications: each phone's reminders are fixed from the lists already there.
+    notifier = await async_setup_notifier(hass, scheduler, str(integration.version))
+    await notifier.async_fix(scheduler.last_calendar)
 
     async def handle_preview(call: ServiceCall) -> ServiceResponse:
         """Work out the day and the times of a span of dates. Switches nothing."""
@@ -714,7 +718,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     Otherwise the schedule it last ran would come back, and run, the next
     time the integration is added.
     """
-    for name in ("state", "sync", "changes", "climate"):
+    for name in ("state", "sync", "changes", "climate", "push"):
         await Store(hass, 1, f"{DOMAIN}.{name}").async_remove()
     await async_forget_app(hass)
 
@@ -725,6 +729,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return False
     async_remove_view(hass)
     async_remove_app(hass)
+    async_forget_notifier(hass)
     hass.services.async_remove(DOMAIN, SERVICE_PREVIEW)
     hass.services.async_remove(DOMAIN, SERVICE_RELOAD_SCHEDULE)
     hass.services.async_remove(DOMAIN, SERVICE_RUN_THROUGH)

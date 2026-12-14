@@ -171,6 +171,9 @@ class Scheduler:
         self._cover_timers: dict[str, CALLBACK_TYPE] = {}
         # Climate, which is no part of a day's list.
         self.climate = ClimateRunner(hass, self)
+        # The app's notifications (notifier.py), once it is set up, and the calendar last read for them.
+        self.notifier: Any = None
+        self.last_calendar: Any = None
 
     def async_listen(self, listener: Callable[[], Awaitable[None]]) -> CALLBACK_TYPE:
         """Call ``listener`` each time the house takes a schedule."""
@@ -719,6 +722,12 @@ class Scheduler:
         for listener in list(self._listeners):
             await listener()
         await self.async_rebuild(recover=False)
+        if self.notifier is not None:
+            self.notifier.said(
+                "schedule_published",
+                "A new schedule was published",
+                "Your installer published a new schedule for this home. It is running now.",
+            )
         return changes
 
     async def _async_apply_calendar_settings(self, settings: dict[str, Any]) -> list[str]:
@@ -750,6 +759,14 @@ class Scheduler:
                 await self.climate.async_fix(calendar)
             except Exception:  # noqa: BLE001 - climate must never stop the schedule
                 _LOGGER.exception("Climate could not be started")
+            # Each phone's reminders are fixed with the day's list (rule 8).
+            if calendar is not None:
+                self.last_calendar = calendar
+            if self.notifier is not None:
+                try:
+                    await self.notifier.async_fix(calendar)
+                except Exception:  # noqa: BLE001 - a reminder must never stop the schedule
+                    _LOGGER.exception("The app's reminders could not be fixed")
             self._lists_changed()
 
     async def _async_rebuild(self, *, recover: bool) -> Any:
@@ -1184,6 +1201,8 @@ class Scheduler:
         The latest problems are also kept, to be sent to the website.
         """
         _LOGGER.warning(message)
+        if self.notifier is not None:
+            self.notifier.problem(message)
         self.problems.append({"at": dt_util.now().isoformat(timespec="seconds"), "message": message})
         persistent_notification.async_create(
             self.hass,
