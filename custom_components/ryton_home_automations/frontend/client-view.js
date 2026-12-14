@@ -2001,7 +2001,7 @@ class RytonClientView extends HTMLElement {
   /** The entities of a room that can be set: not scenes. */
   _roomEntities(roomId) {
     const room = (this._data.rooms || []).find((r) => r.id === roomId)
-    return room ? room.entities.filter((e) => !e.entity_id.startsWith('scene.') && !e.hidden) : []
+    return room ? room.entities.filter((e) => !e.entity_id.startsWith('scene.') && !e.hidden && !e.reports) : []
   }
 
   /** The choices for one entity, as options of a select. */
@@ -2198,7 +2198,7 @@ class RytonClientView extends HTMLElement {
           <div class="tiles">
             ${floor.rooms
               .map((room) => {
-                const count = room.entities.filter((e) => !e.entity_id.startsWith('scene.') && !e.hidden).length
+                const count = room.entities.filter((e) => !e.entity_id.startsWith('scene.') && !e.hidden && !e.reports).length
                 return `
                   <button class="tile${off.includes(room.id) ? ' off' : ''}" data-do="open-room" data-id="${esc(room.id)}"${off.includes(room.id) ? ` aria-label="${esc(room.name)}, scheduling off"` : ''}>
                     <span class="tile-icon"><ha-icon icon="${esc(roomIcon(room))}"></ha-icon></span>
@@ -2437,7 +2437,7 @@ class RytonClientView extends HTMLElement {
     const first = this._untilFrom[room.id] || ''
     const later = first && first > this._data.today
     const timed = (this._data.changes || []).filter((c) => c.kind === 'room_switch' && c.room === room.id)
-    const entities = room.entities.filter((e) => !e.entity_id.startsWith('scene.') && !e.hidden)
+    const entities = room.entities.filter((e) => !e.entity_id.startsWith('scene.') && !e.hidden && !e.reports)
     const lines = entities
       .map((e) => {
         const times = this._entityTimes(e.entity_id).filter((t) => !t.past)

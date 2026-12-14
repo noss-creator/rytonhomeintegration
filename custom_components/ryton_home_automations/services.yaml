@@ -87,6 +87,16 @@ set_room_scheduling:
             - "on"
             - "off"
 
+set_entity_hidden:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+    hidden:
+      required: true
+      selector:
+        boolean:
 set_auto_close:
   fields:
     auto_close:

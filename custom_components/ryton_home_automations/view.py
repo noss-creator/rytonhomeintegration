@@ -22,6 +22,8 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from .calendar_reader import async_read_calendar
@@ -371,6 +373,56 @@ def _climate_shown(hass: HomeAssistant, scheduler: Any, rooms: Any, tz: Any) -> 
     return {**shown, "devices": devices}
 
 
+# Kinds of entity that are no thing of a room to look at: Home Assistant's own
+# workings, and scenes, which the room list has already.
+_NOT_SHOWN = frozenset(
+    {
+        "automation", "script", "scene", "zone", "person", "sun", "tts", "stt",
+        "conversation", "wake_word", "assist_satellite", "ai_task", "notify", "tag",
+        "event", "update", "calendar", "todo", "geo_location", "image_processing",
+        "device_tracker", "group", "schedule", "timer", "counter",
+    }
+)
+
+
+def _reported_by_room(hass: HomeAssistant, listed: set[str]) -> dict[str, list[dict[str, Any]]]:
+    """The entities Home Assistant shows in each room that the schedule's room list
+    does not have, as sensors (Nosson, 14 December 2026: "all entities that
+    show in the hass should show in the app"; integration 0.53.0).
+
+    They only report, or are of a kind no schedule sets: the app lists them
+    with how they stand and sets nothing on them. They are sent to the app's
+    view only, never to the form. As in Home Assistant's own pages, one that
+    is disabled, hidden, or a device's diagnostic or configuration entity is
+    left out.
+    """
+    entities = er.async_get(hass)
+    devices = dr.async_get(hass)
+    found: dict[str, list[dict[str, Any]]] = {}
+    for entry in entities.entities.values():
+        if entry.entity_id in listed or entry.domain in _NOT_SHOWN:
+            continue
+        if entry.disabled_by is not None or entry.hidden_by is not None or entry.entity_category is not None:
+            continue
+        area_id = entry.area_id
+        if area_id is None and entry.device_id:
+            device = devices.async_get(entry.device_id)
+            area_id = device.area_id if device else None
+        if area_id is None:
+            continue
+        state = hass.states.get(entry.entity_id)
+        found.setdefault(area_id, []).append(
+            {
+                "entity_id": entry.entity_id,
+                "name": (state.name if state else None) or entry.name or entry.original_name or entry.entity_id,
+                "reports": True,
+            }
+        )
+    for room in found.values():
+        room.sort(key=lambda entity: str(entity["name"]).lower())
+    return found
+
+
 def _for_the_app(hass: HomeAssistant, entity: dict[str, Any]) -> dict[str, Any]:
     """An entity with the choices only the app offers: those of a lock or an
     alarm that need a code, typed each time (see ``app_control``)."""
@@ -509,6 +561,27 @@ async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> 
     # still sent, marked, so that what an automation sets keeps its name.
     hidden = scheduler.schedule.get("hidden_entities")
     hidden = {entity for entity in hidden if isinstance(entity, str)} if isinstance(hidden, list) else set()
+    # What the family hid in the app itself, which the app can bring back.
+    hidden_here = set(getattr(scheduler, "hidden_in_app", ()) or ())
+
+    def marked(entity: dict[str, Any]) -> dict[str, Any]:
+        entity_id = entity.get("entity_id")
+        if entity_id in hidden:
+            return {**entity, "hidden": True}
+        if entity_id in hidden_here:
+            return {**entity, "hidden": True, "hidden_here": True}
+        return entity
+
+    reported = _reported_by_room(
+        hass,
+        {
+            entity["entity_id"]
+            for floor in floors
+            for room in floor.get("rooms", [])
+            for entity in room["entities"]
+            if isinstance(entity.get("entity_id"), str)
+        },
+    )
     rooms = [
         {
             "id": room["id"],
@@ -517,9 +590,12 @@ async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> 
             # The icon the room has in Home Assistant, as "mdi:sofa", or None.
             "icon": (area.icon if (area := areas.async_get_area(room["id"])) else None),
             "entities": [
-                _for_the_app(hass, {**entity, "hidden": True} if entity.get("entity_id") in hidden else entity)
+                _for_the_app(hass, marked(entity))
                 for entity in room["entities"]
-            ],
+            ]
+            # What Home Assistant shows in the room and no schedule sets: a
+            # sensor, a camera. The app lists it with how it stands.
+            + [marked(entity) for entity in reported.get(room["id"], [])],
         }
         for floor in floors
         for room in floor.get("rooms", [])

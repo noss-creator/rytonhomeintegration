@@ -164,6 +164,8 @@ class Scheduler:
         self._auto_close: dict[str, float] = {}
         # The client's one switch for all of them. It is kept in the house.
         self.auto_close_on = True
+        # Entities the family hid in the app, to keep a room's list clear.
+        self.hidden_in_app: list[str] = []
         self._cover_watch: CALLBACK_TYPE | None = None
         self._cover_timers: dict[str, CALLBACK_TYPE] = {}
         # Climate, which is no part of a day's list.
@@ -282,6 +284,10 @@ class Scheduler:
             else {}
         )
         self.auto_close_on = kept.get("auto_close_on") is not False
+        hidden = kept.get("hidden_in_app")
+        self.hidden_in_app = (
+            sorted({entity for entity in hidden if isinstance(entity, str)}) if isinstance(hidden, list) else []
+        )
         self._watch_covers()
         await self.climate.async_load()
 
@@ -302,6 +308,7 @@ class Scheduler:
                 "rooms_off": self.rooms_off,
                 "room_night": self.room_night,
                 "auto_close_on": self.auto_close_on,
+                "hidden_in_app": self.hidden_in_app,
                 "changes": self.changes,
             }
         )
@@ -1228,6 +1235,23 @@ class Scheduler:
     def auto_close_covers(self) -> dict[str, float]:
         """Each cover the schedule says closes by itself, with its wait."""
         return dict(self._auto_close)
+
+    async def async_set_hidden_in_app(self, entity_id: str, hidden: bool) -> None:
+        """Hide an entity from the app's lists, or bring it back (Nosson, 14 December 2026).
+
+        It is the family's own tidying, kept in the house so that every phone
+        of the home has the same lists. It is only how the app looks: an
+        automation that sets the entity still sets it, and the schedule is
+        not changed (rule 10). It has no end date.
+        """
+        kept = set(self.hidden_in_app)
+        if hidden:
+            kept.add(entity_id)
+        else:
+            kept.discard(entity_id)
+        self.hidden_in_app = sorted(kept)
+        await self._async_save_changes()
+        self._lists_changed()
 
     async def async_set_auto_close(self, on: bool) -> None:
         """The client's switch for the whole house. It has no end date.

@@ -113,3 +113,31 @@ async def test_a_code_goes_to_the_lock_with_its_command_and_is_kept_nowhere(hous
     # Only a lock or an alarm takes one.
     with pytest.raises(ServiceValidationError):
         await _set(house, action={"state": "off"}, code="271828")
+
+
+async def test_an_entity_hidden_in_the_app_is_marked_and_can_be_brought_back(house):
+    """The family's own tidying of a room's list (Nosson, 14 December 2026). Only how the app looks."""
+    from custom_components.ryton_home_automations.view import async_view_data
+
+    await _start(house, night_switches_the_den_off())
+
+    async def den_light():
+        data = await async_view_data(house.hass, 1)
+        return next(
+            entity
+            for room in data["rooms"]
+            for entity in room["entities"]
+            if entity["entity_id"] == DEN
+        )
+
+    assert "hidden" not in await den_light()
+    answer = await house.hass.services.async_call(
+        DOMAIN, "set_entity_hidden", {"entity_id": DEN, "hidden": True}, blocking=True, return_response=True
+    )
+    assert answer == {"hidden_in_app": [DEN]}
+    marked = await den_light()
+    assert marked["hidden"] is True and marked["hidden_here"] is True
+    await house.hass.services.async_call(
+        DOMAIN, "set_entity_hidden", {"entity_id": DEN, "hidden": False}, blocking=True
+    )
+    assert "hidden" not in await den_light()

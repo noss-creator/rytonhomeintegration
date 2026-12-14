@@ -380,6 +380,20 @@
           "description": "owner, member or kiosk."
         }
       }
+    },
+    "set_entity_hidden": {
+      "name": "Hide an entity in the app",
+      "description": "Hides an entity from the Ryton Home app's lists, or brings it back. It is only how the app looks: an automation that sets the entity still sets it. It stays until it is set again.",
+      "fields": {
+        "entity_id": {
+          "name": "Entity",
+          "description": "The entity."
+        },
+        "hidden": {
+          "name": "Hidden",
+          "description": "Hidden, or shown again."
+        }
+      }
     }
   }
 }
