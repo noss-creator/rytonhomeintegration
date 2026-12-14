@@ -403,3 +403,17 @@ async def test_home_for_some_dates_keeps_the_away_with_no_end(house):
     await _end(house)
     data = await async_view_data(house.hass, 1)
     assert data["away"] is None and data["away_home"] is None and data["away_no_end"] is False
+
+
+async def test_candle_lighting_and_havdalah_are_read_for_the_dates_asked(house):
+    """For choosing when being away starts and ends (Nosson, 14 December 2026)."""
+    from custom_components.ryton_home_automations.view import async_zmanim
+
+    await _start(house)
+    friday = SHABBOS - timedelta(days=1)
+    found = await async_zmanim(house.hass, [START, friday, SHABBOS])
+    # A plain weekday has neither.
+    assert found[START.isoformat()] == {"candle_lighting": None, "havdalah": None}
+    assert found[friday.isoformat()]["candle_lighting"] is not None
+    # The stand-in calendar's havdalah is 19:12.
+    assert found[SHABBOS.isoformat()]["havdalah"] == "19:12"

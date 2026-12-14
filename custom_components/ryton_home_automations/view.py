@@ -672,6 +672,41 @@ async def ws_day(
     connection.send_result(msg["id"], {"days": data.get("days", [])})
 
 
+async def async_zmanim(hass: HomeAssistant, dates: list[Any]) -> dict[str, Any]:
+    """Candle lighting and havdalah on some dates, as the Jewish Calendar has them (rule 5).
+
+    For the client choosing when being away starts and ends (Nosson, 14
+    December 2026). A date with neither has neither; one that cannot be read
+    is left out.
+    """
+    tz = ZoneInfo(hass.config.time_zone)
+    found: dict[str, Any] = {}
+    for day in dates:
+        try:
+            calendar = await async_read_calendar(hass, day, day)
+            times = {key: calendar.zman(day, key) for key in ("candle_lighting", "havdalah")}
+        except Exception:  # noqa: BLE001 - a date that cannot be read is only left out
+            continue
+        found[day.isoformat()] = {
+            key: moment.astimezone(tz).strftime("%H:%M") if moment is not None else None
+            for key, moment in times.items()
+        }
+    return found
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/zmanim",
+        vol.Required("dates"): vol.All([cv.date], vol.Length(min=1, max=4)),
+    }
+)
+@websocket_api.async_response
+async def ws_zmanim(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    connection.send_result(msg["id"], {"zmanim": await async_zmanim(hass, msg["dates"])})
+
+
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/view",
@@ -691,6 +726,7 @@ async def async_setup_view(hass: HomeAssistant, scheduler: Any, syncer: Any, ver
     websocket_api.async_register_command(hass, ws_view)
     websocket_api.async_register_command(hass, ws_year)
     websocket_api.async_register_command(hass, ws_day)
+    websocket_api.async_register_command(hass, ws_zmanim)
 
     # A Home Assistant with no screens, as in the tests, has no sidebar.
     if "frontend" not in hass.config.components or hass.http is None:
