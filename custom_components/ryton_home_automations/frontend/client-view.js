@@ -1053,7 +1053,7 @@ class RytonClientView extends HTMLElement {
     return found || '<p class="muted">Nothing in the coming year matches.</p>'
   }
 
-  /** How many days ahead a room's schedule shows: 3, 7 or 14, two weeks unless chosen. */
+  /** How many days ahead a room's schedule shows: 3, 7 or 14, three days unless chosen (Nosson, 14 December 2026). */
   _roomDays() {
     if (this._roomDaysChosen === undefined) {
       let kept = null
@@ -1062,9 +1062,9 @@ class RytonClientView extends HTMLElement {
       } catch (error) {
         kept = null
       }
-      this._roomDaysChosen = Number(kept) || 14
+      this._roomDaysChosen = Number(kept) || 3
     }
-    return [3, 7, 14].includes(this._roomDaysChosen) ? this._roomDaysChosen : 14
+    return [3, 7, 14].includes(this._roomDaysChosen) ? this._roomDaysChosen : 3
   }
 
   /** The coming days, each with its automations: all of them, or only what one room does. */
