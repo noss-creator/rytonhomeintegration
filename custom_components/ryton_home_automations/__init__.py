@@ -113,6 +113,8 @@ SET_ENTITY_SCHEMA = vol.Schema(
         # For a while: so many minutes, or until a clock time (the next one to come).
         vol.Exclusive("minutes", "while"): vol.All(vol.Coerce(int), vol.Range(min=1, max=1440)),
         vol.Exclusive("until", "while"): cv.time,
+        # The code of a lock or an alarm, typed in the app for this one command. Kept nowhere.
+        vol.Optional("code"): vol.All(cv.string, vol.Length(min=1, max=64)),
     }
 )
 END_HOLD_SCHEMA = vol.Schema({vol.Required("entity_id"): cv.entity_id})
@@ -442,7 +444,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 ends_at += timedelta(days=1)
         try:
             made = await scheduler.async_set_entity(
-                call.data["room"], call.data["entity_id"], call.data["action"], ends_at
+                call.data["room"],
+                call.data["entity_id"],
+                call.data["action"],
+                ends_at,
+                call.data.get("code"),
             )
         except ChangeError as err:
             raise ServiceValidationError(f"It was not set: {err}") from err

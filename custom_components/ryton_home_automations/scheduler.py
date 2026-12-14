@@ -47,6 +47,7 @@ from .engine.calendar_snapshot import CalendarDataError
 from .engine.auto_close import auto_close
 from .engine.away import HOME, NO_END, OFF, ROOMS, motzei_end, rollover_at, schedule_date, schedule_presets
 from .engine.changes import AWAY, HOLD
+from .engine.controls import TAKES_CODE
 from .engine.hold import action_from_state
 from .engine.changes import FORMAT_VERSION as CHANGES_FORMAT_VERSION
 from .engine.changes import ChangeError, check_change, still_wanted
@@ -555,6 +556,7 @@ class Scheduler:
         entity_id: str,
         action: Mapping[str, Any],
         ends_at: datetime | None = None,
+        code: str | None = None,
     ) -> dict[str, Any]:
         """Set one entity now, from the app. Return whether it took (``ok``), and the change stored, if any.
 
@@ -562,6 +564,10 @@ class Scheduler:
         then it goes back to what it would have been (a change of kind
         ``hold``). With none it stays until the schedule next sets it. Either
         way a setting for a while that it had before is ended.
+
+        ``code`` is the code of a lock or an alarm, typed in the app for this
+        one command: it goes to the device with the command and is kept
+        nowhere, so such a setting cannot be for a while.
         """
         if entity_id.startswith("scene."):
             raise ChangeError("A scene cannot be set from here")
@@ -570,7 +576,22 @@ class Scheduler:
             raise ChangeError("That time has already passed")
         state = self.hass.states.get(entity_id)
         before = action_from_state(entity_id, state.state if state else None, state.attributes if state else {})
-        rooms = {room: {"entities": {entity_id: dict(action)}}}
+        sent: dict[str, Any] = dict(action)
+        if code is not None:
+            if entity_id.split(".", 1)[0] not in TAKES_CODE:
+                raise ChangeError("Only a lock or an alarm takes a code")
+            if ends_at is not None:
+                raise ChangeError("A setting with a code cannot be for a while")
+            commands = action.get("set")
+            if not isinstance(commands, list) or not commands or set(action) != {"set"}:
+                raise ChangeError("A code goes with a lock's or an alarm's own command")
+            sent["set"] = [
+                {**command, "data": {**(command.get("data") or {}), "code": code}}
+                if isinstance(command, Mapping)
+                else command
+                for command in commands
+            ]
+        rooms = {room: {"entities": {entity_id: sent}}}
         try:
             # A setting the house cannot understand is refused at once.
             plan_steps(rooms)

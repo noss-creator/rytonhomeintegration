@@ -593,6 +593,64 @@ def discovered_controls(
     return [*([command] if command else []), *controls]
 
 
+def app_control(
+    entity_id: str, attributes: Mapping[str, Any], features: Any
+) -> dict[str, Any] | None:
+    """The choices of an alarm or a lock that only the app offers, or None.
+
+    A schedule never holds a code, so a choice that needs one is left out of
+    an entity's settings. Setting a device by hand from the app is another
+    matter: the code is typed each time, sent to the house with that one
+    command and kept nowhere (Nosson, 9 December 2026). Each such choice is
+    marked ``code``: "number" for digits, "text" for anything else. An alarm
+    that takes no code at all still reports that arming needs one, so its
+    arming is here too, with no mark.
+    """
+    domain = entity_id.split(".", 1)[0]
+    bits = features if isinstance(features, int) and not isinstance(features, bool) else 0
+    has = lambda bit: bool(bits & bit)  # noqa: E731
+    code_format = attributes.get("code_format")
+    code = ("number" if code_format == "number" else "text") if code_format else None
+
+    def marked(option: dict[str, Any]) -> dict[str, Any]:
+        return {**option, "code": code} if code else option
+
+    options: list[dict[str, Any]] = []
+    if domain == "alarm_control_panel":
+        if attributes.get("code_arm_required"):
+            for bit, state, label in (
+                (1, "armed_home", "Arm home"),
+                (2, "armed_away", "Arm away"),
+                (4, "armed_night", "Arm night"),
+                (32, "armed_vacation", "Arm vacation"),
+                (16, "armed_custom_bypass", "Arm custom bypass"),
+            ):
+                if has(bit):
+                    options.append(
+                        marked(_option(label, f"alarm_{state.replace('armed', 'arm')}", states=[state, "arming"]))
+                    )
+        if code:
+            options.append(marked(_option("Disarm", "alarm_disarm", states=["disarmed"])))
+        label = "Alarm"
+    elif domain == "lock":
+        if code:
+            options = [
+                marked(_option("Lock", "lock", states=["locked", "locking"])),
+                marked(_option("Unlock", "unlock", states=["unlocked", "unlocking", "open"])),
+                *([marked(_option("Open", "open", states=["open", "opening", "unlocked"]))] if has(1) else []),
+            ]
+        label = "Lock"
+    else:
+        return None
+    if not options:
+        return None
+    return {"key": "state", "label": label, "type": "choice", "options": options}
+
+
+# The kinds of entity whose command can carry a code typed in the app.
+TAKES_CODE = ("alarm_control_panel", "lock")
+
+
 def controls_for(
     entity_id: str,
     attributes: Mapping[str, Any],

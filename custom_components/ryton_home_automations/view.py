@@ -41,6 +41,7 @@ from .engine.away import (
     schedule_presets,
 )
 from .engine.changes import AWAY, MEAL_OUT
+from .engine.controls import TAKES_CODE, app_control
 from .engine.day_list import build_day_list, meal_carriers, resolve_schedule_day
 from .engine.preview import LOOK_AHEAD_DAYS, LOOK_BACK_DAYS
 from .engine.describe import (
@@ -370,6 +371,19 @@ def _climate_shown(hass: HomeAssistant, scheduler: Any, rooms: Any, tz: Any) -> 
     return {**shown, "devices": devices}
 
 
+def _for_the_app(hass: HomeAssistant, entity: dict[str, Any]) -> dict[str, Any]:
+    """An entity with the choices only the app offers: those of a lock or an
+    alarm that need a code, typed each time (see ``app_control``)."""
+    entity_id = entity.get("entity_id")
+    if not isinstance(entity_id, str) or entity_id.split(".", 1)[0] not in TAKES_CODE:
+        return entity
+    state = hass.states.get(entity_id)
+    if state is None:
+        return entity
+    control = app_control(entity_id, state.attributes, state.attributes.get("supported_features"))
+    return {**entity, "app_control": control} if control else entity
+
+
 def _simcha_clock(settings: Any) -> str | None:
     """The schedule's simcha time as HH:MM, where it has one."""
     night_time = (settings.get("simcha") or {}).get("night_time")
@@ -503,7 +517,7 @@ async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> 
             # The icon the room has in Home Assistant, as "mdi:sofa", or None.
             "icon": (area.icon if (area := areas.async_get_area(room["id"])) else None),
             "entities": [
-                {**entity, "hidden": True} if entity.get("entity_id") in hidden else entity
+                _for_the_app(hass, {**entity, "hidden": True} if entity.get("entity_id") in hidden else entity)
                 for entity in room["entities"]
             ],
         }

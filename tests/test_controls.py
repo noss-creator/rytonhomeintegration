@@ -316,3 +316,45 @@ def test_a_vacuum_spot_and_an_alarm_trigger():
     assert trigger["label"] == "Trigger" and trigger["once"] is True
     coded = controls_for("alarm_control_panel.odd", {"code_arm_required": True, "code_format": "number"}, 63)
     assert coded == []
+
+
+# --- what only the app offers: a lock's or an alarm's choices that need a code ---
+
+
+def test_a_lock_with_a_code_is_offered_to_the_app_only_with_its_code_marked():
+    from engine.controls import app_control, known_controls
+
+    attributes = {"code_format": "number"}
+    # Never in a schedule: no code is kept there.
+    assert known_controls("lock.front", attributes, 0) == []
+    control = app_control("lock.front", attributes, 0)
+    assert [(o["label"], o["service"], o["code"]) for o in control["options"]] == [
+        ("Lock", "lock", "number"),
+        ("Unlock", "unlock", "number"),
+    ]
+    # A lock with no code has its choices already.
+    assert app_control("lock.side", {}, 0) is None
+    # Anything but digits is typed as text.
+    assert app_control("lock.front", {"code_format": "^\\w+$"}, 0)["options"][0]["code"] == "text"
+
+
+def test_an_alarm_with_a_code_and_one_with_none():
+    from engine.controls import app_control
+
+    with_code = app_control(
+        "alarm_control_panel.house", {"code_format": "number", "code_arm_required": True}, 1 | 2
+    )
+    assert [(o["service"], o.get("code")) for o in with_code["options"]] == [
+        ("alarm_arm_home", "number"),
+        ("alarm_arm_away", "number"),
+        ("alarm_disarm", "number"),
+    ]
+    # Arming needs no code, disarming does.
+    disarm_only = app_control(
+        "alarm_control_panel.house", {"code_format": "number", "code_arm_required": False}, 1
+    )
+    assert [o["service"] for o in disarm_only["options"]] == ["alarm_disarm"]
+    # An alarm with no code still says arming needs one: its arming is offered, unmarked.
+    no_code = app_control("alarm_control_panel.house", {"code_arm_required": True}, 2)
+    assert [(o["service"], "code" in o) for o in no_code["options"]] == [("alarm_arm_away", False)]
+    assert app_control("light.den", {"code_format": "number"}, 0) is None

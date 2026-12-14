@@ -89,3 +89,27 @@ async def test_a_device_that_does_not_answer_is_tried_three_times_and_said_to_fa
     assert house.light_calls.count((DEN, "turn_off")) == 3
     # Nothing is held for a device that did not take it.
     assert "change" not in answer
+
+
+async def test_a_code_goes_to_the_lock_with_its_command_and_is_kept_nowhere(house, hass_storage):
+    from homeassistant.exceptions import ServiceValidationError
+    from pytest_homeassistant_custom_component.common import async_mock_service
+
+    await _start(house, night_switches_the_den_off())
+    hass = house.hass
+    hass.states.async_set("lock.front", "locked", {"code_format": "number"})
+    calls = async_mock_service(hass, "lock", "unlock")
+    command = {"key": "state", "service": "unlock", "data": {}, "says": "Lock: Unlock"}
+    data = {"room": "den", "entity_id": "lock.front", "action": {"set": [command]}, "code": "271828"}
+    await hass.services.async_call(DOMAIN, "set_entity", data, blocking=True, return_response=True)
+    await hass.async_block_till_done()
+    assert calls and all(call.data["code"] == "271828" for call in calls)
+    assert "271828" not in str(hass_storage)
+    # With a code it cannot be for a while: the house would have to keep the code to put it back.
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            DOMAIN, "set_entity", {**data, "minutes": 30}, blocking=True, return_response=True
+        )
+    # Only a lock or an alarm takes one.
+    with pytest.raises(ServiceValidationError):
+        await _set(house, action={"state": "off"}, code="271828")
