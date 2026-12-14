@@ -768,7 +768,11 @@ async def join(hass, client, email, password="another long password", phone="Her
         json={"challenge": (await started.json())["challenge"], "code": emailed["code"], "password": password},
     )
     assert answer.status == 200, await answer.text()
-    return await answer.json()
+    joined = await answer.json()
+    # Joining proves the email, as the code of signing in does: a proof is left for the person's other homes.
+    left = calls_to(hass.data["test_aioclient_mock"], "automations_put_email_proof")[-1]
+    assert left["email"] == email and left["proof"] == joined["proof"]
+    return joined
 
 
 async def test_an_owner_adds_a_person_who_joins_with_their_own_login(
@@ -913,6 +917,23 @@ async def test_joining_with_an_email_not_invited_sends_nothing(paired, hass_clie
     answer = await client.post(f"{API}/join", json={"email": EMAIL, "phone": "x"})
     assert answer.status == 404
     assert len(calls_to(aioclient_mock, "automations_send_app_code")) == sent
+
+
+async def test_a_proved_email_that_was_added_and_has_not_joined_is_told_so(
+    paired, hass_client_no_auth, aioclient_mock
+):
+    """The app linking a person's homes then knows this home is not one to sign in to yet."""
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await first_phone(hass, client)
+    await admin(hass, "app_add_person", {"email": "new@example.com", "role": "member"})
+    body = {"email": "new@example.com", "password": "whatever it is", "phone": "x", "skip_code": True}
+    # With no proof it is a wrong email or password, as for anyone.
+    assert (await client.post(f"{API}/sign_in", json=body)).status == 403
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(f"{RPC}/automations_check_email_proof", json=True)
+    answer = await client.post(f"{API}/sign_in", json={**body, "proof": "a proof", "proof_only": True})
+    assert answer.status == 404 and (await answer.json())["code"] == "not_joined"
 
 
 # --- the administrator ---------------------------------------------------------------

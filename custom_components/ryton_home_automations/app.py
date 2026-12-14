@@ -108,6 +108,7 @@ _STATUS = {
     "already": HTTPStatus.CONFLICT,
     "not_invited": HTTPStatus.NOT_FOUND,
     "no_proof": HTTPStatus.FORBIDDEN,
+    "not_joined": HTTPStatus.NOT_FOUND,
     "changed": HTTPStatus.CONFLICT,
 }
 # Refusals that count as a failed login for Home Assistant's own guard.
@@ -443,6 +444,22 @@ class AppAccount:
         self._door.check_not_locked(now)
         person = await self._async_right(data.get("email"), data.get("password"))
         if person is None:
+            # Someone added here who has not joined yet has no password to be
+            # right. Where the phone shows that the email was just proved at
+            # another home, it is told so, and no wrong password is counted:
+            # the app, linking a person's homes, then knows this is no home
+            # of theirs to sign in to yet (integration 0.52.1).
+            try:
+                added = people.by_email(self._kept, clean_email(data.get("email")))
+            except AccountError:
+                added = None
+            if (
+                added is not None
+                and not added.get("password")
+                and data.get("proof") is not None
+                and await self._async_proof_holds(added, data.get("proof"))
+            ):
+                raise AccountError("not_joined", "This email was added to this home and has not joined it yet.")
             self._door.wrong_password(now)
             raise _wrong()
         self._door.right_password()
@@ -588,7 +605,12 @@ class AppAccount:
         person["made"] = datetime.now(UTC).isoformat()
         person.pop("invited", None)
         await self._store.async_save(self._kept)
-        return await self._async_tokens(person, phone, remote_ip)
+        tokens = await self._async_tokens(person, phone, remote_ip)
+        # The emailed code was just typed back: the email is proved, as when
+        # signing in, so the person's other homes take the phone with the
+        # password alone where it is the same one (integration 0.52.1).
+        proof = await self._async_leave_proof(person)
+        return {**tokens, "proof": proof} if proof else tokens
 
     # --- emails --------------------------------------------------------------------
 
