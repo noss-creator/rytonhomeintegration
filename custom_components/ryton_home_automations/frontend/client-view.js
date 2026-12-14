@@ -1262,7 +1262,7 @@ class RytonClientView extends HTMLElement {
       : `<p>${by === 'You have set' ? 'You have set a <strong>late</strong> Shabbos this week' : `There is no early Shabbos set this week${sh && sh.candle_lighting ? `. Candle lighting will be at <strong>${esc(this._t(clock(sh.candle_lighting)))}</strong>` : ''}`}.</p>`
     const off = this._busy ? 'disabled' : ''
     const buttons = w.early
-      ? `<button class="btn" data-do="late" ${off}>Late this week</button>
+      ? `<button class="btn" data-do="late" ${off}>Cancel early Shabbos</button>
          <button class="btn ghost" data-do="early-open" ${off}>Change the time</button>`
       : `<button class="btn" data-do="early-open" ${off}>Early this week</button>`
     return `
