@@ -1000,7 +1000,20 @@ async def test_a_phone_checks_and_sets_the_password(paired, hass_client_no_auth,
     answer = await socket.receive_json()
     assert answer["success"] is False and answer["error"]["code"] == "weak_password"
     await socket.send_json({"id": 5, "type": f"{DOMAIN}/app/set_password", "password": "a new password"})
-    assert (await socket.receive_json())["result"] == {"ok": True}
+    stamp = (await socket.receive_json())["result"]["password_at"]
+    assert isinstance(stamp, int)
+    # A change a phone kept for later is refused where the password was set again since.
+    await socket.send_json({"id": 6, "type": f"{DOMAIN}/app/info"})
+    assert (await socket.receive_json())["result"]["password_at"] == stamp
+    await socket.send_json(
+        {"id": 7, "type": f"{DOMAIN}/app/set_password", "password": "a stale password", "if_at": stamp - 100}
+    )
+    answer = await socket.receive_json()
+    assert answer["success"] is False and answer["error"]["code"] == "changed"
+    await socket.send_json(
+        {"id": 8, "type": f"{DOMAIN}/app/set_password", "password": "a new password", "if_at": stamp}
+    )
+    assert (await socket.receive_json())["result"]["ok"] is True
     await socket.close()
     # The phone stays signed in, and the new password is the one that works.
     assert await gets_in(client, first)
@@ -1042,6 +1055,24 @@ async def test_one_emailed_code_signs_a_new_phone_in_to_every_home_of_the_login(
     tokens = await answer.json()
     assert answer.status == 200 and "refresh_token" in tokens
     assert calls_to(aioclient_mock, "automations_send_app_code") == []
+    # A proof that does not hold, from an app signing in to the login's other
+    # homes by itself, emails nothing.
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(f"{RPC}/automations_check_email_proof", json=False)
+    refused = await client.post(
+        f"{API}/sign_in",
+        json={
+            "email": EMAIL,
+            "password": PASSWORD,
+            "phone": "x",
+            "skip_code": True,
+            "proof": "made up",
+            "proof_only": True,
+        },
+    )
+    assert refused.status == 403 and (await refused.json())["code"] == "no_proof"
+    assert calls_to(aioclient_mock, "automations_send_app_code") == []
+    aioclient_mock.post(f"{RPC}/automations_check_email_proof", json=True)
     # A wrong password is refused, proof or not.
     wrong = await client.post(
         f"{API}/sign_in",

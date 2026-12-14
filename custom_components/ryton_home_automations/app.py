@@ -107,9 +107,15 @@ _STATUS = {
     "last_owner": HTTPStatus.CONFLICT,
     "already": HTTPStatus.CONFLICT,
     "not_invited": HTTPStatus.NOT_FOUND,
+    "no_proof": HTTPStatus.FORBIDDEN,
+    "changed": HTTPStatus.CONFLICT,
 }
 # Refusals that count as a failed login for Home Assistant's own guard.
 _WRONG_LOGIN = ("wrong", "bad_code")
+
+# No condition on when the password was last set.
+_ANY_TIME = object()
+
 
 def _wrong() -> AccountError:
     """The one answer to a wrong email and to a wrong password."""
@@ -213,6 +219,9 @@ class AppAccount:
             # says what the app shows.
             "email": person.get("email") if person else None,
             "role": person.get("role") if person else None,
+            # When this login's password was last set here: a phone that kept a
+            # new password for later sets it only if nothing changed since.
+            "password_at": person.get("password_at") if person else None,
         }
 
     # --- the Home Assistant users and their tokens ----------------------------
@@ -388,6 +397,7 @@ class AppAccount:
             "user_id": user_id,
             "role": people.OWNER,
             "made": datetime.now(UTC).isoformat(),
+            "password_at": int(time.time()),
         }
         self._kept["people"] = [owner]
         # A new login asks for the emailed code, whatever the one before did.
@@ -438,8 +448,14 @@ class AppAccount:
         self._door.right_password()
         phone = clean_phone_name(data.get("phone"))
         # The email was just proved at another home with this login: no code is emailed.
-        if data.get("skip_code") is True and await self._async_proof_holds(person, data.get("proof")):
-            return await self._async_tokens(person, phone, remote_ip)
+        if data.get("skip_code") is True and data.get("proof") is not None:
+            if await self._async_proof_holds(person, data.get("proof")):
+                return await self._async_tokens(person, phone, remote_ip)
+            if data.get("proof_only") is True:
+                # The app is signing in to the login's other homes by itself,
+                # after the code was typed at one: with no proof this home
+                # emails nothing, and is signed in to on its own later.
+                raise AccountError("no_proof", "This home asks for its own emailed code.")
         if self.no_code_until(now) is not None:
             _LOGGER.info("A phone is signing in to the app with no emailed code: %s", phone)
             if data.get("skip_code") is True:
@@ -526,6 +542,7 @@ class AppAccount:
         phone = self._door.answer(challenge, data.get("code"), "reset", time.time())
         person = self._person_for(challenge)
         person["password"] = await self.hass.async_add_executor_job(scramble, password)
+        person["password_at"] = int(time.time())
         await self._store.async_save(self._kept)
         # Whoever holds the email is in: the count of wrong passwords starts again.
         self._door.right_password()
@@ -567,6 +584,7 @@ class AppAccount:
         if person.get("password"):
             raise _wrong()
         person["password"] = await self.hass.async_add_executor_job(scramble, password)
+        person["password_at"] = int(time.time())
         person["made"] = datetime.now(UTC).isoformat()
         person.pop("invited", None)
         await self._store.async_save(self._kept)
@@ -851,18 +869,29 @@ class AppAccount:
         self._door.right_password()
         return person
 
-    async def async_set_password(self, user_id: str | None, password: Any) -> None:
+    async def async_set_password(
+        self, user_id: str | None, password: Any, if_at: Any = _ANY_TIME
+    ) -> int:
         """A phone sets a new password for its person (integration 0.52.0).
 
         The app does it at every home it is signed in to with this login, so
         the homes keep one password. The phones signed in stay signed in.
+
+        ``if_at``: a phone that could not reach this home when the password
+        was changed sets it later, and gives when it last knew the password
+        here to have been set. Where it was set again since, from another
+        phone, the newer one stays and this one is refused.
         """
         person = self._yours(user_id)
         if person.get("role") == people.KIOSK:
             raise AccountError("not_owner", "A kiosk's login is changed by an owner of this home.")
         password = check_new_password(password)
+        if if_at is not _ANY_TIME and person.get("password_at") != if_at:
+            raise AccountError("changed", "The password here was changed again since.")
         person["password"] = await self.hass.async_add_executor_job(scramble, password)
+        person["password_at"] = int(time.time())
         await self._store.async_save(self._kept)
+        return person["password_at"]
 
     async def async_delete_person(self, user_id: str | None) -> None:
         """Delete the login of the person a phone belongs to, once its password was given."""
@@ -1080,7 +1109,11 @@ async def ws_app_check_password(
 
 
 @websocket_api.websocket_command(
-    {vol.Required("type"): f"{DOMAIN}/app/set_password", vol.Required("password"): str}
+    {
+        vol.Required("type"): f"{DOMAIN}/app/set_password",
+        vol.Required("password"): str,
+        vol.Optional("if_at"): vol.Any(None, int),
+    }
 )
 @websocket_api.async_response
 async def ws_app_set_password(
@@ -1092,11 +1125,16 @@ async def ws_app_set_password(
         connection.send_error(msg["id"], "not_ready", _NOT_READY.message)
         return
     try:
-        await account.async_set_password(connection.user.id if connection.user else None, msg["password"])
+        stamp = await account.async_set_password(
+            connection.user.id if connection.user else None,
+            msg["password"],
+            msg["if_at"] if "if_at" in msg else _ANY_TIME,
+        )
     except AccountError as err:
         connection.send_error(msg["id"], err.code, err.message)
         return
-    connection.send_result(msg["id"], {"ok": True})
+    # When it was set: the phone keeps it, for a change it may have to make later.
+    connection.send_result(msg["id"], {"ok": True, "password_at": stamp})
 
 
 async def _owner_errand(
