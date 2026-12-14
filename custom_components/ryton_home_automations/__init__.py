@@ -404,8 +404,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_set_entity_hidden(call: ServiceCall) -> ServiceResponse:
         """Hide an entity from the app's lists, or bring it back. Only how the app looks."""
-        await scheduler.async_set_hidden_in_app(call.data["entity_id"], call.data["hidden"])
-        return {"hidden_in_app": list(scheduler.hidden_in_app)}
+        # An owner of the home, or its administrator, hides it for everyone;
+        # anyone else, for themselves alone.
+        person = app_account.person_of(call.context.user_id)
+        own = person["id"] if person and person.get("role") != "owner" else None
+        await scheduler.async_set_hidden_in_app(call.data["entity_id"], call.data["hidden"], own)
+        return {"for": "me" if own else "everyone"}
 
     async def handle_set_room_night(call: ServiceCall) -> ServiceResponse:
         """Give a room its own Night, or take it away. It stays until it is set again."""

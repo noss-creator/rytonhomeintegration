@@ -186,6 +186,11 @@ class AppAccount:
         """Whether anyone has a login here."""
         return bool(people.joined(self._kept))
 
+    def person_of(self, user_id: str | None) -> dict[str, Any] | None:
+        """The person a Home Assistant user is, with their kind of login; None for anyone else."""
+        person = people.by_user(self._kept, user_id)
+        return {"id": person["id"], "role": person.get("role")} if person else None
+
     def _owner(self) -> dict[str, Any] | None:
         found = people.owners(self._kept)
         return found[0] if found else None

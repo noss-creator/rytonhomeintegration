@@ -46,6 +46,7 @@ from .engine.calendar_settings import wanted_settings
 from .engine.calendar_snapshot import CalendarDataError
 from .engine.auto_close import auto_close
 from .engine.away import HOME, NO_END, OFF, ROOMS, motzei_end, rollover_at, schedule_date, schedule_presets
+from .engine import app_hidden
 from .engine.changes import AWAY, HOLD
 from .engine.controls import TAKES_CODE
 from .engine.hold import action_from_state
@@ -164,8 +165,8 @@ class Scheduler:
         self._auto_close: dict[str, float] = {}
         # The client's one switch for all of them. It is kept in the house.
         self.auto_close_on = True
-        # Entities the family hid in the app, to keep a room's list clear.
-        self.hidden_in_app: list[str] = []
+        # What the family hid in the app, or brought back, and for whom (engine/app_hidden.py).
+        self.hidden_in_app: dict[str, Any] = app_hidden.clean(None)
         self._cover_watch: CALLBACK_TYPE | None = None
         self._cover_timers: dict[str, CALLBACK_TYPE] = {}
         # Climate, which is no part of a day's list.
@@ -284,10 +285,7 @@ class Scheduler:
             else {}
         )
         self.auto_close_on = kept.get("auto_close_on") is not False
-        hidden = kept.get("hidden_in_app")
-        self.hidden_in_app = (
-            sorted({entity for entity in hidden if isinstance(entity, str)}) if isinstance(hidden, list) else []
-        )
+        self.hidden_in_app = app_hidden.clean(kept.get("hidden_in_app"))
         self._watch_covers()
         await self.climate.async_load()
 
@@ -1236,20 +1234,18 @@ class Scheduler:
         """Each cover the schedule says closes by itself, with its wait."""
         return dict(self._auto_close)
 
-    async def async_set_hidden_in_app(self, entity_id: str, hidden: bool) -> None:
+    async def async_set_hidden_in_app(
+        self, entity_id: str, hidden: bool, person: str | None = None
+    ) -> None:
         """Hide an entity from the app's lists, or bring it back (Nosson, 14 December 2026).
 
-        It is the family's own tidying, kept in the house so that every phone
-        of the home has the same lists. It is only how the app looks: an
+        For everyone, as an owner does; or with ``person`` for that person
+        alone, as anyone else does. Anything hidden can be brought back, what
+        the setup form hid included. It is only how the app looks: an
         automation that sets the entity still sets it, and the schedule is
         not changed (rule 10). It has no end date.
         """
-        kept = set(self.hidden_in_app)
-        if hidden:
-            kept.add(entity_id)
-        else:
-            kept.discard(entity_id)
-        self.hidden_in_app = sorted(kept)
+        self.hidden_in_app = app_hidden.put(self.hidden_in_app, entity_id, hidden, person)
         await self._async_save_changes()
         self._lists_changed()
 

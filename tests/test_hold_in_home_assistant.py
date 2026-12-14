@@ -130,14 +130,16 @@ async def test_an_entity_hidden_in_the_app_is_marked_and_can_be_brought_back(hou
             if entity["entity_id"] == DEN
         )
 
-    assert "hidden" not in await den_light()
+    assert "hidden_here" not in await den_light()
+    # With no login of the app behind the call, as the administrator's: for everyone.
     answer = await house.hass.services.async_call(
         DOMAIN, "set_entity_hidden", {"entity_id": DEN, "hidden": True}, blocking=True, return_response=True
     )
-    assert answer == {"hidden_in_app": [DEN]}
+    assert answer == {"for": "everyone"}
     marked = await den_light()
-    assert marked["hidden"] is True and marked["hidden_here"] is True
+    # Hidden in the app; "hidden" is the setup form's own list, and is another matter.
+    assert marked["hidden_here"] is True and "hidden" not in marked
     await house.hass.services.async_call(
         DOMAIN, "set_entity_hidden", {"entity_id": DEN, "hidden": False}, blocking=True
     )
-    assert "hidden" not in await den_light()
+    assert "hidden_here" not in await den_light()

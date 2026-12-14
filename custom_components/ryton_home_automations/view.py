@@ -42,6 +42,7 @@ from .engine.away import (
     schedule_date,
     schedule_presets,
 )
+from .engine.app_hidden import is_hidden
 from .engine.changes import AWAY, MEAL_OUT
 from .engine.controls import TAKES_CODE, app_control
 from .engine.day_list import build_day_list, meal_carriers, resolve_schedule_day
@@ -443,10 +444,14 @@ def _simcha_clock(settings: Any) -> str | None:
     return at[:5] if isinstance(at, str) else None
 
 
-async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> dict[str, Any]:
+async def async_view_data(
+    hass: HomeAssistant, days: int, first: Any = None, user_id: str | None = None
+) -> dict[str, Any]:
     """Everything the client's view shows: the coming days, the rooms, the changes.
 
     ``first`` is a later date to start the days on, for one date of the year.
+    ``user_id`` is who is looking: what is hidden from the app's lists can
+    differ from one person of the home to another.
     """
     held = hass.data.get(DATA_VIEW) or {}
     scheduler, syncer = held.get("scheduler"), held.get("syncer")
@@ -561,15 +566,22 @@ async def async_view_data(hass: HomeAssistant, days: int, first: Any = None) -> 
     # still sent, marked, so that what an automation sets keeps its name.
     hidden = scheduler.schedule.get("hidden_entities")
     hidden = {entity for entity in hidden if isinstance(entity, str)} if isinstance(hidden, list) else set()
-    # What the family hid in the app itself, which the app can bring back.
-    hidden_here = set(getattr(scheduler, "hidden_in_app", ()) or ())
+    # Two lists, for two purposes (Nosson, 14 December 2026). What the form
+    # hid ("hidden") is left out of the client's view in Home Assistant. What
+    # was hidden in the app ("hidden_here"), by an owner for everyone or by
+    # this person for themselves, is left out of the app, and the app can
+    # bring it back. Neither hides anything in the other.
+    account = hass.data.get(f"{DOMAIN}_app")
+    looking = account.person_of(user_id) if account is not None and user_id else None
+    looking_id = looking["id"] if looking else None
+    kept_hidden = getattr(scheduler, "hidden_in_app", None)
 
     def marked(entity: dict[str, Any]) -> dict[str, Any]:
         entity_id = entity.get("entity_id")
         if entity_id in hidden:
-            return {**entity, "hidden": True}
-        if entity_id in hidden_here:
-            return {**entity, "hidden": True, "hidden_here": True}
+            entity = {**entity, "hidden": True}
+        if isinstance(entity_id, str) and is_hidden(kept_hidden, entity_id, looking_id):
+            entity = {**entity, "hidden_here": True}
         return entity
 
     reported = _reported_by_room(
@@ -744,7 +756,9 @@ async def ws_day(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """One date as the view shows its days, with what each automation does in each room."""
-    data = await async_view_data(hass, 1, first=msg["date"])
+    data = await async_view_data(
+        hass, 1, first=msg["date"], user_id=connection.user.id if connection.user else None
+    )
     connection.send_result(msg["id"], {"days": data.get("days", [])})
 
 
@@ -793,7 +807,10 @@ async def ws_zmanim(
 async def ws_view(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    connection.send_result(msg["id"], await async_view_data(hass, msg["days"]))
+    connection.send_result(
+        msg["id"],
+        await async_view_data(hass, msg["days"], user_id=connection.user.id if connection.user else None),
+    )
 
 
 async def async_setup_view(hass: HomeAssistant, scheduler: Any, syncer: Any, version: str) -> None:
