@@ -679,3 +679,101 @@ def test_a_shabbos_or_friday_of_its_own_switched_off_runs_regular_shabbos_or_fri
     assert got.day.day_id == regular
     # It runs what the regular day has.
     assert [a.id for a in got.automations] == [a['id'] for a in schedule['days'][regular]['automations']]
+
+
+# --- after midnight is worked out, not ticked (15 December 2026) -----------
+
+
+def _night_at(spec):
+    schedule = make_schedule()
+    schedule["days"]["weekday"]["automations"][2]["time"] = spec
+    return times(build(schedule, TUESDAY))[-1]
+
+
+def test_a_clock_time_before_the_rollover_is_after_midnight_by_itself():
+    assert _night_at({"kind": "clock", "at": "00:30"}) == ("night", at(TUESDAY, "00:30", 1))
+    assert _night_at({"kind": "clock", "at": "03:59"}) == ("night", at(TUESDAY, "03:59", 1))
+
+
+def test_a_clock_time_from_the_rollover_on_is_that_day():
+    assert _night_at({"kind": "clock", "at": "23:30"}) == ("night", at(TUESDAY, "23:30"))
+
+
+def test_an_evening_time_marked_after_midnight_is_that_night():
+    # 23:30 is not after midnight, whatever the form wrote before.
+    marked = {"kind": "clock", "at": "23:30", "day_offset": 1}
+    assert _night_at(marked) == ("night", at(TUESDAY, "23:30"))
+
+
+def test_the_later_of_two_times_with_a_wrongly_marked_23_30():
+    # Shavuos, first day, in the test house: the later of 23:30 and six
+    # hours after shkia (18:00 here), which is 00:00.
+    spec = {
+        "kind": "later_of",
+        "of": [
+            {"kind": "clock", "at": "23:30", "day_offset": 1},
+            {"kind": "zman", "zman": "shkia", "offset_minutes": 360},
+        ],
+    }
+    assert _night_at(spec) == ("night", at(TUESDAY, "00:00", 1))
+
+
+def test_a_date_range_case_before_the_rollover_is_after_midnight():
+    spec = {
+        "kind": "by_rule",
+        "rules": [],
+        "otherwise": {"kind": "clock", "at": "01:15"},
+    }
+    assert _night_at(spec) == ("night", at(TUESDAY, "01:15", 1))
+
+
+def test_after_midnight_goes_by_the_houses_own_rollover():
+    schedule = make_schedule()
+    schedule["settings"]["day_rollover"] = "05:00"
+    schedule["days"]["weekday"]["automations"][2]["time"] = {"kind": "clock", "at": "04:30"}
+    assert times(build(schedule, TUESDAY))[-1] == ("night", at(TUESDAY, "04:30", 1))
+
+
+# --- Erev Tisha B'Av and Tisha B'Av with nothing set (15 December 2026) ----
+
+
+def _scene_of(day_list):
+    return {a.rooms["hall"]["scene"] for a in day_list.automations if not a.alongside}
+
+
+@pytest.mark.parametrize(
+    "day, day_id, falls_back_to",
+    [
+        (date(2027, 8, 11), "erev_tisha_bav", "weekday"),  # Wednesday 8 Av
+        (date(2027, 8, 12), "tisha_bav", "weekday"),  # Thursday 9 Av
+        (date(2029, 7, 22), "tisha_bav", "weekday"),  # Sunday 10 Av, 9 Av on Shabbos
+    ],
+)
+def test_an_empty_tisha_bav_day_runs_the_dates_own_day(day, day_id, falls_back_to):
+    switched_off = make_schedule()
+    switched_off["days"][day_id]["enabled"] = False
+    assert _scene_of(build(switched_off, day)) == {f"scene.{falls_back_to}"}
+    with_nothing = make_schedule()
+    for automation in with_nothing["days"][day_id]["automations"]:
+        automation["enabled"] = False
+    assert _scene_of(build(with_nothing, day)) == {f"scene.{falls_back_to}"}
+    # Set up, it runs its own.
+    assert _scene_of(build(make_schedule(), day)) == {f"scene.{day_id}"}
+
+
+def test_erev_tisha_bav_on_shabbos_with_nothing_set_runs_shabbos():
+    shabbos = date(2045, 7, 22)  # 8 Av on Shabbos
+    schedule = make_schedule()
+    schedule["days"]["erev_tisha_bav__shabbos"]["enabled"] = False
+    schedule["days"]["erev_tisha_bav"]["enabled"] = False
+    assert _scene_of(build(schedule, shabbos)) == {"scene.shabbos"}
+    schedule["days"]["erev_tisha_bav__shabbos"]["enabled"] = True
+    assert _scene_of(build(schedule, shabbos)) == {"scene.erev_tisha_bav__shabbos"}
+
+
+def test_any_other_day_switched_off_still_runs_nothing():
+    schedule = make_schedule()
+    schedule["days"]["erev_shavuos"]["enabled"] = False
+    assert build(schedule, date(2027, 6, 10)).automations == [] or all(
+        a.alongside for a in build(schedule, date(2027, 6, 10)).automations
+    )

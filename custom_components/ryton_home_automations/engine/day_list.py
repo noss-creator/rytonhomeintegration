@@ -431,6 +431,25 @@ def _with_sunday_morning(entry: Mapping[str, Any], sunday: Any) -> Mapping[str, 
     return {**entry, "automations": automations}
 
 
+# Erev Tisha B'Av and Tisha B'Av, and Erev Tisha B'Av on Shabbos.
+TISHA_BAV_DAYS = frozenset({"erev_tisha_bav", "tisha_bav", "erev_tisha_bav__shabbos"})
+
+
+def _sets_nothing(entry: Any, lenient: bool) -> bool:
+    """A day that is switched off, or has no automation that is switched on.
+
+    A schedule with no such day counts so only in a preset (``lenient``).
+    """
+    if not isinstance(entry, Mapping):
+        return lenient
+    if entry.get("enabled") is False:
+        return True
+    return not any(
+        isinstance(a, Mapping) and a.get("enabled") is not False
+        for a in entry.get("automations") or ()
+    )
+
+
 def _day_entry(
     schedule: Mapping[str, Any], day_id: str, lenient: bool = False
 ) -> Mapping[str, Any]:
@@ -476,6 +495,17 @@ def resolve_schedule_day(
         lambda day_id: isinstance(schedule["days"].get(day_id), Mapping)
         and schedule["days"][day_id].get("enabled") is False,
     )
+    if resolved.day_id in TISHA_BAV_DAYS and _sets_nothing(
+        schedule["days"].get(resolved.day_id), lenient
+    ):
+        # Erev Tisha B'Av and Tisha B'Av with nothing set run the date's own
+        # day of the week (Nosson, 15 December 2026): Weekday, Sunday,
+        # Friday, Shabbos or a day added for that date, as if the occasion
+        # were not there. This is the one fallback from a day that is off.
+        resolved = replace(
+            resolved, day_id=resolved.regular_day, occasion=None, combination=None,
+            combination_enabled=None,
+        )
     like = _HAGADOL_FOR.get(resolved.regular_day)
     if resolved.occasion is None and resolved.day_id == resolved.regular_day and like:
         before, hagadol = like
