@@ -4,7 +4,8 @@ The house sends them (APP_PLAN.md, "Notifications"). What a reminder says and
 when is worked out here, in the house, and nowhere else (rule 3); its moment
 is fixed with the day's list (rule 8). The settings are kept for each phone,
 not for the house: each notification can be switched off, and each has its
-own settings, which start at the values below.
+own settings, which start at the values below. Every one starts switched
+off: a phone gets only the ones its owner turned on.
 
 Built in integration 0.54.0: the Shabbos summary on Thursday night, the
 candle lighting reminder, a special day tomorrow, vacation mode starting
@@ -84,7 +85,7 @@ CATALOGUE: tuple[Kind, ...] = (
     Kind(
         "shabbos_summary",
         "before",
-        "The coming Shabbos",
+        "Shabbos summary",
         "On Thursday night: candle lighting, whether Shabbos is early, the meals marked away and the oven's times. It can be sent a second time on Thursday.",
         (
             _AT_NIGHT,
@@ -95,160 +96,160 @@ CATALOGUE: tuple[Kind, ...] = (
     Kind(
         "candle_lighting",
         "before",
-        "Candle lighting is coming",
+        "Candle lighting",
         "So many minutes before Shabbos or Yom Tov comes in.",
         (Field("minutes", "Minutes before", "minutes", 40, 5, 180),),
     ),
     Kind(
         "yom_tov_summary",
         "before",
-        "The coming Yom Tov",
+        "Yom Tov summary",
         "Two nights before Yom Tov: candle lighting on Erev Yom Tov, and the meals marked away.",
         (_AT_NIGHT,),
     ),
     Kind(
         "tonight",
         "before",
-        "Tonight's meal or party",
+        "Tonight's plans",
         "On a day you are marked away for the night meal, or a night party is set for tonight.",
         (_at("15:00"),),
     ),
     Kind(
         "early_shabbos",
         "before",
-        "Early Shabbos this week",
+        "Early Shabbos",
         "On Thursday night of a week Shabbos starts early.",
         (_AT_NIGHT,),
     ),
     Kind(
         "hagadol_choice",
         "before",
-        "Shabbos before Pesach: choose by Friday",
+        "Shabbos before Pesach",
         "On the Thursday before it: whether that Shabbos runs like Shabbos Hagadol is yours to choose.",
         (_AT_NIGHT,),
     ),
     Kind(
         "selichos_tomorrow",
         "before",
-        "Selichos start tomorrow",
+        "Selichos start",
         "The night before the first Selichos morning: Morning will be earlier.",
         (_AT_NIGHT,),
     ),
     Kind(
         "holiday_tomorrow",
         "before",
-        "A legal holiday tomorrow",
+        "Legal holiday",
         "The night before a legal holiday that runs the Sunday schedule.",
         (_AT_NIGHT,),
     ),
     Kind(
         "special_tomorrow",
         "before",
-        "Tomorrow is a special day",
-        "The night before a day with a schedule of its own, as Erev Pesach, a fast or Purim.",
+        "Special day tomorrow",
+        "The night before a day that runs a schedule of its own and not a plain weekday's, as Erev Pesach, a fast day, Purim or Chanukah: a heads-up that tomorrow the home runs differently.",
         (_AT_NIGHT,),
     ),
     Kind(
         "away_tomorrow",
         "changes",
-        "Vacation mode starts tomorrow",
+        "Vacation starts tomorrow",
         "The night before a planned vacation starts.",
         (_AT_NIGHT,),
     ),
     Kind(
         "change_ending",
         "changes",
-        "A change ends tomorrow",
+        "Change ends tomorrow",
         "The night before the last day of a changed time or a room's scheduling switch.",
         (_AT_NIGHT,),
     ),
     Kind(
         "away_ended",
         "changes",
-        "Vacation mode has ended",
+        "Vacation ended",
         "When vacation mode ends by itself and the home goes back to its schedule.",
     ),
     Kind(
         "away_shabbos",
         "changes",
-        "Vacation mode is on before Shabbos or Yom Tov",
+        "Vacation before Shabbos",
         "On Erev Shabbos or Erev Yom Tov, where vacation mode will still be on at candle lighting.",
         (_at("12:00"),),
     ),
     Kind(
         "change_ended",
         "changes",
-        "A change has ended",
+        "Change ended",
         "The morning after the last day of a changed time or a room's scheduling switch.",
         (_at("08:00"),),
     ),
     Kind(
         "climate_suspended",
         "changes",
-        "A climate device is still suspended",
+        "Climate still paused",
         "After a device has been left suspended for so many days.",
         (_at("09:00"), Field("days", "Days", "days", 3, 1, 30)),
     ),
     Kind(
         "automation_failed",
         "problems",
-        "An automation did not reach its state",
+        "Automation problem",
         "Something an automation set did not take, after the house's three tries.",
         as_it_happens=True,
     ),
     Kind(
         "list_not_fixed",
         "problems",
-        "A day could not be scheduled",
+        "Day not scheduled",
         "The day's list could not be fixed, as where a time is missing in the schedule: that day runs nothing.",
         as_it_happens=True,
     ),
     Kind(
         "zmanim_unread",
         "problems",
-        "The zmanim could not be read",
+        "Zmanim not read",
         "The house could not read the Jewish calendar, so nothing is scheduled.",
         as_it_happens=True,
     ),
     Kind(
         "thermostat_refused",
         "problems",
-        "A thermostat did not take what was sent",
+        "Thermostat problem",
         "A climate device did not go to what the house set it to.",
         as_it_happens=True,
     ),
     Kind(
         "cover_not_closed",
         "problems",
-        "A gate or door did not close",
+        "Gate left open",
         "A gate or garage door set to close after opening was still open afterwards.",
         as_it_happens=True,
     ),
     Kind(
         "away_cold",
         "problems",
-        "A room is below the away temperature",
+        "Room too cold",
         "While away or not in use, a room dropped under the temperature set to keep it from freezing.",
         as_it_happens=True,
     ),
     Kind(
         "other_problem",
         "problems",
-        "Any other problem",
+        "Other problems",
         "Anything else the house reports as a problem.",
         as_it_happens=True,
     ),
     Kind(
         "schedule_published",
         "installer",
-        "A new schedule was published",
+        "New schedule",
         "Your installer published a new schedule for this home.",
         as_it_happens=True,
     ),
     Kind(
         "integration_updated",
         "installer",
-        "The home was updated",
+        "Home updated",
         "Ryton Home in this home was updated to a new version.",
         as_it_happens=True,
     ),
@@ -277,7 +278,8 @@ def clean(raw: Any) -> dict[str, Any]:
     items: dict[str, dict[str, Any]] = {}
     for kind in CATALOGUE:
         given = items_sent.get(kind.id) if isinstance(items_sent.get(kind.id), Mapping) else {}
-        item: dict[str, Any] = {"on": given.get("on") is not False}
+        # Each starts off: the client turns on the ones they want (Nosson, 15 December 2026).
+        item: dict[str, Any] = {"on": given.get("on") is True}
         for field in kind.fields:
             value = given.get(field.key)
             if field.kind == "time":

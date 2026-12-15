@@ -23,10 +23,19 @@ THURSDAY = FRIDAY - timedelta(days=1)
 SHABBOS = FRIDAY + timedelta(days=1)
 
 
+def all_on(settings=None):
+    """Every notification on, with a test's own settings over that: they start off."""
+    given = (settings or {}).get("items", {})
+    return {
+        **(settings or {}),
+        "items": {kind.id: {"on": True, **given.get(kind.id, {})} for kind in CATALOGUE},
+    }
+
+
 def found(day: date, settings=None, changes=()):
     schedule = make_schedule()
     return reminders(
-        settings,
+        all_on(settings),
         schedule=schedule,
         today=day,
         source=SOURCE,
@@ -41,8 +50,9 @@ def test_settings_start_on_with_their_own_values():
     kept = clean(None)
     assert kept["hold"] is True
     assert set(kept["items"]) == {kind.id for kind in CATALOGUE}
-    assert kept["items"]["candle_lighting"] == {"on": True, "minutes": 40}
-    assert kept["items"]["shabbos_summary"] == {"on": True, "at": "20:00", "repeat": False, "again": "22:00"}
+    assert kept["items"]["candle_lighting"] == {"on": False, "minutes": 40}
+    assert kept["items"]["shabbos_summary"] == {"on": False, "at": "20:00", "repeat": False, "again": "22:00"}
+    assert not any(item["on"] for item in kept["items"].values())
 
 
 def test_settings_keep_what_is_right_and_drop_what_is_not():
@@ -65,7 +75,7 @@ def test_settings_keep_what_is_right_and_drop_what_is_not():
 
 
 def test_the_app_is_told_each_notification_and_its_settings():
-    told = described({"items": {"candle_lighting": {"minutes": 25}}})
+    told = described({"items": {"candle_lighting": {"on": True, "minutes": 25}}})
     assert [group["title"] for group in told["groups"]][0] == "Before Shabbos and Yom Tov"
     candle = next(item for group in told["groups"] for item in group["items"] if item["id"] == "candle_lighting")
     assert candle["on"] is True
@@ -212,7 +222,7 @@ def test_thursday_before_an_early_shabbos():
     if friday.shabbos_start is None or friday.shabbos_start >= SOURCE.zman(FRIDAY, "candle_lighting"):
         return
     got = reminders(
-        None,
+        all_on(),
         schedule=schedule,
         today=THURSDAY,
         source=SOURCE,
@@ -257,7 +267,7 @@ def test_two_nights_before_yom_tov():
     schedule = make_schedule()
     tuesday = date(2027, 4, 20)  # Erev Pesach is Wednesday, Pesach is Thursday.
     got = reminders(
-        None,
+        all_on(),
         schedule=schedule,
         today=tuesday,
         source=source,
@@ -269,7 +279,7 @@ def test_two_nights_before_yom_tov():
     assert summary.at == at(tuesday, "20:00")
     assert "Pesach" in summary.title and "Candle lighting tomorrow is at 7:20 PM" in summary.body
     # The night before Erev Yom Tov is not two nights before, and a plain week has none.
-    later = reminders(None, schedule=schedule, today=date(2027, 4, 21), source=source, tz=TZ, today_list=None, tomorrow_list=None)
+    later = reminders(all_on(), schedule=schedule, today=date(2027, 4, 21), source=source, tz=TZ, today_list=None, tomorrow_list=None)
     assert "yom_tov_summary" not in [r.id for r in later]
 
 
@@ -291,7 +301,7 @@ def test_the_ovens_times_are_read_off_the_days_lists():
     assert oven_lines(["switch.oven"], lists, TZ) == ["Friday 4:00 PM on", "Shabbos 1:00 PM off"]
     assert oven_lines([], lists, TZ) == []
     got = reminders(
-        None,
+        all_on(),
         schedule=schedule,
         today=THURSDAY,
         source=SOURCE,
@@ -312,8 +322,18 @@ def test_the_shabbos_summary_a_second_time():
     first = next(r for r in twice if r.id == "shabbos_summary")
     assert again.at == at(THURSDAY, "21:45") and again.body == first.body
     kept = clean({"items": {"shabbos_summary": {"repeat": "yes"}}})["items"]["shabbos_summary"]
-    assert kept == {"on": True, "at": "20:00", "repeat": False, "again": "22:00"}
+    assert kept == {"on": False, "at": "20:00", "repeat": False, "again": "22:00"}
 
 
 def test_a_cold_room_while_away_is_its_own_problem():
     assert problem_kind("Climate: Den is at 34.0°, below the away temperature of 38.0°.") == "away_cold"
+
+
+def test_a_legal_holiday_by_its_name():
+    from engine.legal_holidays import is_legal_holiday, legal_holiday_name
+
+    assert legal_holiday_name(date(2026, 11, 26)) == "Thanksgiving"
+    assert legal_holiday_name(date(2027, 7, 5)) == "Independence Day (observed)"
+    assert legal_holiday_name(date(2027, 5, 31)) == "Memorial Day"
+    assert legal_holiday_name(date(2026, 12, 15)) is None
+    assert is_legal_holiday(date(2027, 1, 1)) and not is_legal_holiday(date(2027, 1, 5))

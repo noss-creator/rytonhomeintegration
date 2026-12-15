@@ -11,7 +11,7 @@ website.
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -28,6 +28,9 @@ from homeassistant.util import dt as dt_util
 
 from .calendar_reader import async_read_calendar
 from .const import DOMAIN, FORM_URL
+from .engine.calendar_source import TISHREI
+from .engine.legal_holidays import legal_holiday_name
+from .hebrew_dates import HdateHebrewDates
 from .engine.away import (
     HOME,
     OFF,
@@ -545,6 +548,8 @@ async def async_view_data(
                 # Why this date runs Sunday, or this Friday Sunday's Morning:
                 # "client" or "holiday". And whether the client can choose it.
                 "as_sunday": day_list.day.as_sunday,
+                # What else the calendar has on the date, for the app: Rosh Chodesh, a legal holiday.
+                "also": _also_on(day_list.date),
                 "as_hagadol": day_list.day.as_hagadol,
                 "sunday_morning": day_list.day.sunday_morning,
                 "can_be_sunday": day_list.day.can_be_sunday,
@@ -678,6 +683,26 @@ async def async_view_data(
         "automations_by_day": automations_by_day,
         "alongside": alongside,
     }
+
+
+def _also_on(day: date) -> list[str]:
+    """What else the calendar has on ``day``, by name: Rosh Chodesh, and a legal holiday.
+
+    For showing only: nothing the schedule runs on is read from here. The
+    Hebrew date comes from the hdate library, as the list of days before does.
+    """
+    found: list[str] = []
+    try:
+        hebrew = HdateHebrewDates().hebrew_date(day)
+        # The 30th of a month and the 1st of the next are Rosh Chodesh; 1 Tishrei is Rosh Hashana.
+        if hebrew.day == 30 or (hebrew.day == 1 and hebrew.month != TISHREI):
+            found.append("Rosh Chodesh")
+    except Exception:  # noqa: BLE001 - shown without it
+        pass
+    holiday = legal_holiday_name(day)
+    if holiday:
+        found.append(holiday)
+    return found
 
 
 async def async_year_data(hass: HomeAssistant, days: int | None = None) -> dict[str, Any]:

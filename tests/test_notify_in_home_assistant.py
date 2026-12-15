@@ -54,7 +54,12 @@ async def test_a_problem_is_sent_to_a_phone_that_has_it_on(
     tokens = await first_phone(hass, await hass_client_no_auth())
     socket = await hass_ws_client(hass, tokens["access_token"])
     await socket.send_json(
-        {"id": 1, "type": f"{DOMAIN}/app/set_notifications", "address": ADDRESS, "settings": {"hold": False}}
+        {
+            "id": 1,
+            "type": f"{DOMAIN}/app/set_notifications",
+            "address": ADDRESS,
+            "settings": {"hold": False, "items": {"automation_failed": {"on": True}}},
+        }
     )
     assert (await socket.receive_json())["success"]
 
