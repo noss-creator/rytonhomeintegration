@@ -46,15 +46,28 @@ def _resolve_simple(
     source: CalendarSource,
     tz: tzinfo,
     shabbos_start: datetime | None,
+    rollover: str | None = None,
 ) -> datetime:
     kind = spec.get("kind")
 
     if kind == "clock":
+        at = _clock(spec.get("at"))
         day_offset = spec.get("day_offset", 0)
         if day_offset not in (0, 1):
             raise ScheduleError(f"day_offset must be 0 or 1, not {day_offset!r}")
-        on = day + timedelta(days=day_offset)
-        return datetime.combine(on, _clock(spec.get("at")), tz)
+        if rollover is not None:
+            # Whether a clock time is after midnight is worked out, not
+            # ticked (Nosson, 15 December 2026): a day's list runs from one
+            # rollover to the next, so a time before the rollover is the
+            # night after, and any other is that day. The mark the form
+            # wrote before (``day_offset``) still says "the next morning" on
+            # a morning time, as a Night at 05:00 allowed past the
+            # rollover; on an afternoon or evening time, as 23:30, it was
+            # never meant and is not read.
+            if at < _clock(rollover) or (day_offset and at < time(12)):
+                return datetime.combine(day + timedelta(days=1), at, tz)
+            return datetime.combine(day, at, tz)
+        return datetime.combine(day + timedelta(days=day_offset), at, tz)
 
     if kind == "zman":
         key = spec.get("zman")
@@ -80,25 +93,27 @@ def resolve_time(
     source: CalendarSource,
     tz: tzinfo,
     shabbos_start: datetime | None = None,
+    rollover: str | None = None,
 ) -> datetime:
     """Return the moment a time specification means on ``day``.
 
     ``tz`` is the house's timezone. ``shabbos_start`` is the engine's own
-    value for the date, from ``resolve_shabbos_start``.
+    value for the date, from ``resolve_shabbos_start``. With the house's
+    ``rollover``, a clock time before it is after midnight, on the next date.
     """
     kind = spec.get("kind")
     if kind == BY_RULE:
         chosen = _time_by_rule(spec, day, source, tz)
         if chosen.get("kind") == DONT_RUN:
             raise ScheduleError("The automation does not run on this date")
-        return resolve_time(chosen, day, source, tz, shabbos_start)
+        return resolve_time(chosen, day, source, tz, shabbos_start, rollover)
     if kind in ("later_of", "earlier_of"):
         parts = spec.get("of")
         if not isinstance(parts, Sequence) or len(parts) < 2:
             raise ScheduleError(f"{kind} needs two or more times")
-        times = [_resolve_simple(p, day, source, tz, shabbos_start) for p in parts]
+        times = [_resolve_simple(p, day, source, tz, shabbos_start, rollover) for p in parts]
         return max(times) if kind == "later_of" else min(times)
-    return _resolve_simple(spec, day, source, tz, shabbos_start)
+    return _resolve_simple(spec, day, source, tz, shabbos_start, rollover)
 
 
 def runs_on(spec: Spec, day: date, source: CalendarSource, tz: tzinfo) -> bool:

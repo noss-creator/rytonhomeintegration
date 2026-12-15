@@ -1317,11 +1317,17 @@ class Scheduler:
 
             # Told to close: a minute later it is looked at once more, and said where it is still open.
             async def check(now: datetime) -> None:
+                self._cover_timers.pop(checking, None)
                 after = self.hass.states.get(entity_id)
                 if after is not None and after.state == "open":
                     self.report(f"{after.name} did not close after it was opened.")
 
-            async_call_later(self.hass, 60, check)
+            # Kept with the covers' other timers, so it is stopped with them.
+            checking = f"{entity_id}|check"
+            waiting = self._cover_timers.pop(checking, None)
+            if waiting is not None:
+                waiting()
+            self._cover_timers[checking] = async_call_later(self.hass, 60, check)
 
         self._cover_timers[entity_id] = async_call_later(self.hass, seconds, close)
 

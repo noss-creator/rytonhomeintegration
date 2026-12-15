@@ -1053,7 +1053,7 @@ def _base_list(
     def fix(spec: Any, allow_past_rollover: bool) -> datetime:
         if not isinstance(spec, Mapping):
             raise ScheduleError(f"{resolved.day_id}: an automation has no time")
-        when = resolve_time(spec, day, source, tz, shabbos_start)
+        when = resolve_time(spec, day, source, tz, shabbos_start, rollover)
         check_rollover(when, day, tz, rollover, allow_past_rollover)
         return when
 
