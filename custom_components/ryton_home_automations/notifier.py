@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -69,6 +69,9 @@ class Notifier:
                 "phones": kept.get("phones") if isinstance(kept.get("phones"), dict) else {},
                 "held": kept.get("held") if isinstance(kept.get("held"), list) else [],
                 "sent": kept.get("sent") if isinstance(kept.get("sent"), list) else [],
+                "suspended_since": kept.get("suspended_since")
+                if isinstance(kept.get("suspended_since"), dict)
+                else {},
                 "version": self.version,
             }
         if was is not None and was != self.version:
@@ -131,6 +134,14 @@ class Notifier:
         today = today_list.date
         days = {today.isoformat()}
         self._kept["sent"] = [key for key in self._kept["sent"] if key.split("|", 1)[0] in days]
+        # The coming days' lists, for the oven's times in the summaries: only where an oven is named.
+        coming: list[Any] = []
+        settings = scheduler.schedule.get("settings") or {}
+        if isinstance(settings, dict) and settings.get("oven"):
+            try:
+                coming = list(await scheduler.async_day_lists(today + timedelta(days=1), today + timedelta(days=5)))
+            except Exception:  # noqa: BLE001 - the summary is sent without the oven's times
+                coming = []
         for phone_id, phone in self._living().items():
             if not phone.get("token"):
                 continue
@@ -144,18 +155,68 @@ class Notifier:
                     today_list=today_list,
                     tomorrow_list=scheduler.next_day,
                     changes=scheduler.changes,
+                    coming=coming,
                 )
             except Exception:  # noqa: BLE001 - a reminder must never stop the schedule
                 _LOGGER.exception("The reminders could not be worked out")
                 continue
+            due = [*due, *self._suspended_due(phone, today, tz)]
             for reminder in due:
                 key = f"{today.isoformat()}|{phone_id}|{reminder.id}"
-                if reminder.at <= now or key in self._kept["sent"]:
+                if key in self._kept["sent"]:
+                    continue
+                if reminder.at <= now:
+                    # Vacation mode ending at the day rollover is fixed in the very list that
+                    # starts then: it is sent now. Anything else whose time has passed is not.
+                    late = (now - reminder.at).total_seconds()
+                    if reminder.id == "away_ended" and late < 180 and reminder.at.second == 0:
+                        self._kept["sent"].append(key)
+                        self.hass.async_create_task(
+                            self._async_deliver([phone_id], reminder.title, reminder.body)
+                        )
                     continue
                 self._timers.append(
                     async_track_point_in_time(self.hass, self._fire(phone_id, key, reminder), reminder.at)
                 )
         self._watch_held()
+
+    def _suspended_due(self, phone: dict[str, Any], today: Any, tz: ZoneInfo) -> list[notify.Reminder]:
+        """A climate device the client suspended and left so for the phone's number of days.
+
+        The house keeps the day each was first seen suspended; one resumed is forgotten.
+        """
+        try:
+            suspended = set(self.scheduler.climate.kept.suspended)
+        except Exception:  # noqa: BLE001 - a house with no climate has none
+            suspended = set()
+        since = self._kept.setdefault("suspended_since", {})
+        for entity_id in list(since):
+            if entity_id not in suspended:
+                since.pop(entity_id)
+        for entity_id in suspended:
+            since.setdefault(entity_id, today.isoformat())
+        item = notify.clean(phone.get("settings"))["items"]["climate_suspended"]
+        clock = notify._clock(item.get("at"))  # noqa: SLF001
+        if not item["on"] or clock is None:
+            return []
+        long = [
+            entity_id
+            for entity_id, first in since.items()
+            if (today - datetime.fromisoformat(first).date()).days == int(item["days"])
+        ]
+        if not long:
+            return []
+        names = [
+            (state.name if (state := self.hass.states.get(entity_id)) else entity_id) for entity_id in long
+        ]
+        return [
+            notify.Reminder(
+                "climate_suspended",
+                datetime.combine(today, clock, tz),
+                "Climate is still suspended",
+                f"{', '.join(names)}: suspended for {item['days']} days. Resume it in the app when you want climate to run it again.",
+            )
+        ]
 
     def _fire(self, phone_id: str, key: str, reminder: notify.Reminder):
         async def fire(_now: datetime) -> None:

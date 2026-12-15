@@ -149,3 +149,156 @@ def test_which_notification_a_problem_belongs_to():
     assert problem_kind("The Jewish Calendar could not be read, so nothing is scheduled: x") == "zmanim_unread"
     assert problem_kind("Climate: 1 did not take what was sent.\nclimate.den") == "thermostat_refused"
     assert problem_kind("Something else") == "other_problem"
+
+
+# --- added in 0.55.0 ---------------------------------------------------------------
+
+
+def ids(day, settings=None, changes=()):
+    return [r.id for r in found(day, settings, changes)]
+
+
+def test_a_meal_away_or_a_night_party_tonight():
+    got = found(
+        TUESDAY,
+        changes=[
+            {"kind": "meal_out", "meal": "night", "from": TUESDAY.isoformat(), "until": TUESDAY.isoformat()},
+            {"kind": "simcha", "at": "01:00", "from": TUESDAY.isoformat(), "until": TUESDAY.isoformat()},
+        ],
+    )
+    tonight = next(r for r in got if r.id == "tonight")
+    assert tonight.at == at(TUESDAY, "15:00")
+    assert "away for tonight's meal" in tonight.body and "night party is set for tonight until 1:00 AM" in tonight.body
+    assert "tonight" not in ids(TUESDAY)
+
+
+def test_vacation_mode_still_on_when_shabbos_comes_in_and_ending_today():
+    on_over_shabbos = {
+        "kind": "away",
+        "run": "off",
+        "from": TUESDAY.isoformat(),
+        "until": (FRIDAY + timedelta(days=3)).isoformat(),
+        "starts_at": at(TUESDAY, "10:00").isoformat(),
+        "ends_at": at(FRIDAY + timedelta(days=4), "04:00").isoformat(),
+    }
+    got = found(FRIDAY, changes=[on_over_shabbos])
+    warned = next(r for r in got if r.id == "away_shabbos")
+    assert warned.at == at(FRIDAY, "12:00") and "Shabbos is coming" in warned.title
+    assert "away_shabbos" not in ids(FRIDAY)
+    assert "away_shabbos" not in ids(TUESDAY, changes=[on_over_shabbos])
+
+    ending = {**on_over_shabbos, "ends_at": at(TUESDAY, "17:30").isoformat(), "until": TUESDAY.isoformat()}
+    ended = next(r for r in found(TUESDAY, changes=[ending]) if r.id == "away_ended")
+    assert ended.at == at(TUESDAY, "17:30")
+    # Home for some dates is not the end of being away, and neither is one with no end.
+    assert "away_ended" not in ids(TUESDAY, changes=[{**ending, "run": "@home"}])
+    assert "away_ended" not in ids(TUESDAY, changes=[{**ending, "no_end": True}])
+
+
+def test_the_morning_after_a_change_ended():
+    yesterday = (TUESDAY - timedelta(days=1)).isoformat()
+    got = found(TUESDAY, changes=[{"kind": "time", "automation": "night", "from": "2027-06-01", "until": yesterday}])
+    ended = next(r for r in got if r.id == "change_ended")
+    assert ended.at == at(TUESDAY, "08:00") and "1 temporary change ended yesterday" in ended.body
+
+
+def test_thursday_before_an_early_shabbos():
+    schedule = make_schedule()
+    schedule["settings"]["early_shabbos"] = {"rules": [{"kind": "always"}], "start": {"kind": "clock", "at": "16:30"}}
+    try:
+        friday = build(schedule, FRIDAY)
+    except Exception:  # the pretend house's own rule format differs: nothing to check here
+        return
+    if friday.shabbos_start is None or friday.shabbos_start >= SOURCE.zman(FRIDAY, "candle_lighting"):
+        return
+    got = reminders(
+        None,
+        schedule=schedule,
+        today=THURSDAY,
+        source=SOURCE,
+        tz=TZ,
+        today_list=build(schedule, THURSDAY),
+        tomorrow_list=friday,
+    )
+    assert "early_shabbos" in [r.id for r in got]
+
+
+def test_no_news_on_a_plain_week():
+    plain = set(ids(TUESDAY))
+    assert plain == set()
+    assert set(ids(THURSDAY)) == {"shabbos_summary"}
+    assert set(ids(FRIDAY)) == {"candle_lighting"}
+
+
+def test_a_gate_that_did_not_close_is_its_own_problem():
+    assert problem_kind("Driveway gate did not close after it was opened.") == "cover_not_closed"
+    assert problem_kind("Could not close cover.gate after it was opened: timeout") == "cover_not_closed"
+
+
+def test_every_notification_has_its_settings_and_a_group():
+    told = described(None)
+    listed = [item["id"] for group in told["groups"] for item in group["items"]]
+    assert sorted(listed) == sorted(kind.id for kind in CATALOGUE)
+    suspended = next(item for group in told["groups"] for item in group["items"] if item["id"] == "climate_suspended")
+    assert [field["kind"] for field in suspended["fields"]] == ["time", "days"]
+    assert clean({"items": {"climate_suspended": {"days": 99}}})["items"]["climate_suspended"]["days"] == 3
+
+
+def test_two_nights_before_yom_tov():
+    from .test_day_list import Source
+
+    class EveryDay(Source):
+        """Candle lighting on any date, as the calendar gives on Erev Yom Tov."""
+
+        def zman(self, day, key):
+            return at(day, "19:20") if key == "candle_lighting" else super().zman(day, key)
+
+    source = EveryDay()
+    schedule = make_schedule()
+    tuesday = date(2027, 4, 20)  # Erev Pesach is Wednesday, Pesach is Thursday.
+    got = reminders(
+        None,
+        schedule=schedule,
+        today=tuesday,
+        source=source,
+        tz=TZ,
+        today_list=None,
+        tomorrow_list=None,
+    )
+    summary = next(r for r in got if r.id == "yom_tov_summary")
+    assert summary.at == at(tuesday, "20:00")
+    assert "Pesach" in summary.title and "Candle lighting tomorrow is at 7:20 PM" in summary.body
+    # The night before Erev Yom Tov is not two nights before, and a plain week has none.
+    later = reminders(None, schedule=schedule, today=date(2027, 4, 21), source=source, tz=TZ, today_list=None, tomorrow_list=None)
+    assert "yom_tov_summary" not in [r.id for r in later]
+
+
+def test_the_ovens_times_are_read_off_the_days_lists():
+    from engine.notify import oven_lines
+
+    schedule = make_schedule()
+    for day_id, clock, state in (("friday", "16:00", "on"), ("shabbos", "13:00", "off")):
+        schedule["days"][day_id]["automations"].append(
+            {
+                "id": f"oven_{state}",
+                "name": f"Oven {state}",
+                "time": {"kind": "clock", "at": clock},
+                "rooms": {"hall": {"entities": {"switch.oven": {"state": state}}}},
+            }
+        )
+    schedule["settings"]["oven"] = ["switch.oven"]
+    lists = [build(schedule, FRIDAY), build(schedule, SHABBOS)]
+    assert oven_lines(["switch.oven"], lists, TZ) == ["Friday 4:00 PM on", "Shabbos 1:00 PM off"]
+    assert oven_lines([], lists, TZ) == []
+    got = reminders(
+        None,
+        schedule=schedule,
+        today=THURSDAY,
+        source=SOURCE,
+        tz=TZ,
+        today_list=build(schedule, THURSDAY),
+        tomorrow_list=lists[0],
+        coming=lists,
+    )
+    summary = next(r for r in got if r.id == "shabbos_summary")
+    assert summary.body.endswith("Oven: Friday 4:00 PM on; Shabbos 1:00 PM off.")

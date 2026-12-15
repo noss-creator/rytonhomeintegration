@@ -1313,6 +1313,15 @@ class Scheduler:
                 )
             except Exception as err:  # noqa: BLE001 - never let it stop anything else
                 self.report(f"Could not close {entity_id} after it was opened: {err}")
+                return
+
+            # Told to close: a minute later it is looked at once more, and said where it is still open.
+            async def check(now: datetime) -> None:
+                after = self.hass.states.get(entity_id)
+                if after is not None and after.state == "open":
+                    self.report(f"{after.name} did not close after it was opened.")
+
+            async_call_later(self.hass, 60, check)
 
         self._cover_timers[entity_id] = async_call_later(self.hass, seconds, close)
 

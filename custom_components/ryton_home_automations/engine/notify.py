@@ -6,10 +6,16 @@ is fixed with the day's list (rule 8). The settings are kept for each phone,
 not for the house: each notification can be switched off, and each has its
 own settings, which start at the values below.
 
-Built so far (integration 0.54.0): the Shabbos summary on Thursday night, the
+Built in integration 0.54.0: the Shabbos summary on Thursday night, the
 candle lighting reminder, a special day tomorrow, vacation mode starting
 tomorrow, a temporary change ending tomorrow, the problems, and the two from
-the installer. The rest of the plan's list is not built yet.
+the installer. Added in 0.55.0: the Yom Tov summary, a meal away or a party
+tonight, early Shabbos this week, the Shabbos before Pesach to choose,
+Selichos starting, a legal holiday tomorrow, vacation mode ended or on with
+Shabbos coming, a change that ended, a climate device left suspended, and a
+gate or door that did not close. Not built: a repeat of
+the Shabbos summary, and a room below the away temperature. The oven's
+times (``settings.oven``, "The oven is" in the form) are in both summaries.
 
 Runs without Home Assistant.
 """
@@ -22,9 +28,10 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from .away import is_holy
+from .alongside import is_selichos_morning
+from .away import _is_yom_tov, is_holy
 from .calendar_source import CalendarSource
-from .day_list import DayList
+from .day_list import DayList, resolve_schedule_day
 from .describe import day_name
 
 # Thursday, as Python counts the days of the week.
@@ -47,7 +54,7 @@ class Field:
 
     key: str
     label: str
-    kind: str  # "time" or "minutes"
+    kind: str  # "time", "minutes" or "days"
     default: Any
     low: int | None = None
     high: int | None = None
@@ -68,6 +75,11 @@ class Kind:
 
 _AT_NIGHT = Field("at", "At", "time", "20:00")
 
+
+def _at(clock: str) -> Field:
+    return Field("at", "At", "time", clock)
+
+
 CATALOGUE: tuple[Kind, ...] = (
     Kind(
         "shabbos_summary",
@@ -82,6 +94,48 @@ CATALOGUE: tuple[Kind, ...] = (
         "Candle lighting is coming",
         "So many minutes before Shabbos or Yom Tov comes in.",
         (Field("minutes", "Minutes before", "minutes", 40, 5, 180),),
+    ),
+    Kind(
+        "yom_tov_summary",
+        "before",
+        "The coming Yom Tov",
+        "Two nights before Yom Tov: candle lighting on Erev Yom Tov, and the meals marked away.",
+        (_AT_NIGHT,),
+    ),
+    Kind(
+        "tonight",
+        "before",
+        "Tonight's meal or party",
+        "On a day you are marked away for the night meal, or a night party is set for tonight.",
+        (_at("15:00"),),
+    ),
+    Kind(
+        "early_shabbos",
+        "before",
+        "Early Shabbos this week",
+        "On Thursday night of a week Shabbos starts early.",
+        (_AT_NIGHT,),
+    ),
+    Kind(
+        "hagadol_choice",
+        "before",
+        "Shabbos before Pesach: choose by Friday",
+        "On the Thursday before it: whether that Shabbos runs like Shabbos Hagadol is yours to choose.",
+        (_AT_NIGHT,),
+    ),
+    Kind(
+        "selichos_tomorrow",
+        "before",
+        "Selichos start tomorrow",
+        "The night before the first Selichos morning: Morning will be earlier.",
+        (_AT_NIGHT,),
+    ),
+    Kind(
+        "holiday_tomorrow",
+        "before",
+        "A legal holiday tomorrow",
+        "The night before a legal holiday that runs the Sunday schedule.",
+        (_AT_NIGHT,),
     ),
     Kind(
         "special_tomorrow",
@@ -103,6 +157,33 @@ CATALOGUE: tuple[Kind, ...] = (
         "A change ends tomorrow",
         "The night before the last day of a changed time or a room's scheduling switch.",
         (_AT_NIGHT,),
+    ),
+    Kind(
+        "away_ended",
+        "changes",
+        "Vacation mode has ended",
+        "When vacation mode ends by itself and the home goes back to its schedule.",
+    ),
+    Kind(
+        "away_shabbos",
+        "changes",
+        "Vacation mode is on before Shabbos or Yom Tov",
+        "On Erev Shabbos or Erev Yom Tov, where vacation mode will still be on at candle lighting.",
+        (_at("12:00"),),
+    ),
+    Kind(
+        "change_ended",
+        "changes",
+        "A change has ended",
+        "The morning after the last day of a changed time or a room's scheduling switch.",
+        (_at("08:00"),),
+    ),
+    Kind(
+        "climate_suspended",
+        "changes",
+        "A climate device is still suspended",
+        "After a device has been left suspended for so many days.",
+        (_at("09:00"), Field("days", "Days", "days", 3, 1, 30)),
     ),
     Kind(
         "automation_failed",
@@ -130,6 +211,13 @@ CATALOGUE: tuple[Kind, ...] = (
         "problems",
         "A thermostat did not take what was sent",
         "A climate device did not go to what the house set it to.",
+        as_it_happens=True,
+    ),
+    Kind(
+        "cover_not_closed",
+        "problems",
+        "A gate or door did not close",
+        "A gate or garage door set to close after opening was still open afterwards.",
         as_it_happens=True,
     ),
     Kind(
@@ -260,6 +348,7 @@ def reminders(
     today_list: DayList | None,
     tomorrow_list: DayList | None,
     changes: Iterable[Mapping[str, Any]] = (),
+    coming: Iterable[DayList] = (),
 ) -> list[Reminder]:
     """The reminders of one phone for the schedule's ``today``, in the order they come.
 
@@ -272,6 +361,15 @@ def reminders(
     house = schedule.get("settings") if isinstance(schedule.get("settings"), Mapping) else {}
     changes = [change for change in changes if isinstance(change, Mapping)]
     found: list[Reminder] = []
+    coming = list(coming)
+
+    def oven(first: date) -> str:
+        """The oven's times from ``first`` to the end of that run of Shabbos and Yom Tov."""
+        last = first
+        while is_holy(schedule, last + timedelta(days=1), source):
+            last += timedelta(days=1)
+        lines = oven_lines(house.get("oven"), [one for one in coming if first <= one.date <= last], tz)
+        return f" Oven: {'; '.join(lines)}." if lines else ""
 
     def at(kind: str) -> datetime | None:
         clock = _clock(kept[kind].get("at"))
@@ -317,7 +415,7 @@ def reminders(
                 and change.get("from") in (tomorrow.isoformat(), shabbos.isoformat())
             ]
             lines.append(f"Away for: {', '.join(away)}." if away else "All meals are at home.")
-            found.append(Reminder("shabbos_summary", moment, "This Shabbos", " ".join(lines)))
+            found.append(Reminder("shabbos_summary", moment, "This Shabbos", " ".join(lines) + oven(tomorrow)))
 
     # Tomorrow is a day with a schedule of its own.
     moment = at("special_tomorrow")
@@ -331,6 +429,200 @@ def reminders(
                     moment,
                     f"Tomorrow is {name}",
                     f"The schedule for {name} will run tomorrow.",
+                )
+            )
+
+    after = tomorrow + timedelta(days=1)
+
+    def meals_away(*days: date) -> str:
+        away = [
+            _MEALS.get(str(change.get("meal")), str(change.get("meal")))
+            for change in changes
+            if change.get("kind") == "meal_out" and change.get("from") in [day.isoformat() for day in days]
+        ]
+        return f"Away for: {', '.join(away)}." if away else "All meals are at home."
+
+    # Two nights before Yom Tov: the coming Yom Tov. On a Thursday the Shabbos summary says it.
+    moment = at("yom_tov_summary")
+    if (
+        on("yom_tov_summary")
+        and moment is not None
+        and today.weekday() != THU
+        and not is_holy(schedule, tomorrow, source)
+        and _is_yom_tov(schedule, after, source)
+    ):
+        candle = source.zman(tomorrow, "candle_lighting")
+        try:
+            name = day_name(resolve_schedule_day(schedule, after, source).day_id, house)
+        except Exception:  # noqa: BLE001 - the name is not worth losing the reminder for
+            name = "Yom Tov"
+        if candle is not None:
+            found.append(
+                Reminder(
+                    "yom_tov_summary",
+                    moment,
+                    f"{name} is coming",
+                    f"Candle lighting tomorrow is at {says(candle)}. {meals_away(tomorrow, after)}{oven(tomorrow)}",
+                )
+            )
+
+    # A meal marked away, or a night party, tonight.
+    moment = at("tonight")
+    if on("tonight") and moment is not None:
+        lines = []
+        if any(
+            change.get("kind") == "meal_out" and change.get("meal") == "night" and change.get("from") == today.isoformat()
+            for change in changes
+        ):
+            lines.append("You are marked away for tonight's meal.")
+        for change in changes:
+            if (
+                change.get("kind") == "simcha"
+                and str(change.get("from")) <= today.isoformat() <= str(change.get("until"))
+            ):
+                clock = _clock(change.get("at"))
+                until = f" until {says(datetime.combine(today, clock, tz))}" if clock is not None else ""
+                lines.append(f"A night party is set for tonight{until}.")
+                break
+        if lines:
+            found.append(Reminder("tonight", moment, "Tonight", " ".join(lines)))
+
+    # Thursday night of a week Shabbos starts early.
+    moment = at("early_shabbos")
+    if on("early_shabbos") and moment is not None and today.weekday() == THU and tomorrow_list is not None:
+        candle = source.zman(tomorrow, "candle_lighting")
+        start = tomorrow_list.shabbos_start
+        if candle is not None and start is not None and start < candle:
+            found.append(
+                Reminder(
+                    "early_shabbos",
+                    moment,
+                    "Early Shabbos this week",
+                    f"Shabbos starts at {says(start)} tomorrow. Candle lighting is at {says(candle)}.",
+                )
+            )
+
+    # The Thursday before the Shabbos before Shabbos Hagadol, where it is the client's to choose.
+    moment = at("hagadol_choice")
+    if on("hagadol_choice") and moment is not None and today.weekday() == THU:
+        try:
+            can = bool(getattr(resolve_schedule_day(schedule, after, source), "can_be_hagadol", False))
+        except Exception:  # noqa: BLE001 - where it cannot be told, nothing is said
+            can = False
+        chosen = any(
+            change.get("kind") == "day_as"
+            and change.get("day") == "shabbos_hagadol"
+            and change.get("until") == after.isoformat()
+            for change in changes
+        )
+        if can and not chosen:
+            found.append(
+                Reminder(
+                    "hagadol_choice",
+                    moment,
+                    "Shabbos before Pesach",
+                    "Choose by Friday whether this Shabbos runs like Shabbos Hagadol. It is in the app, under Shabbos before Pesach.",
+                )
+            )
+
+    # The night before the first Selichos morning: none in the week before it.
+    moment = at("selichos_tomorrow")
+    selichos = house.get("selichos") if isinstance(house.get("selichos"), Mapping) else None
+    if on("selichos_tomorrow") and moment is not None and selichos and selichos.get("rooms"):
+        try:
+            starts = is_selichos_morning(source, tomorrow, selichos) and not any(
+                is_selichos_morning(source, today - timedelta(days=back), selichos) for back in range(7)
+            )
+        except Exception:  # noqa: BLE001
+            starts = False
+        if starts:
+            found.append(
+                Reminder(
+                    "selichos_tomorrow",
+                    moment,
+                    "Selichos start tomorrow",
+                    "From tomorrow, Morning will be earlier in the rooms set for Selichos.",
+                )
+            )
+
+    # A legal holiday tomorrow runs the Sunday schedule.
+    moment = at("holiday_tomorrow")
+    if on("holiday_tomorrow") and moment is not None and tomorrow_list is not None:
+        if getattr(tomorrow_list.day, "as_sunday", None) == "holiday":
+            morning = bool(getattr(tomorrow_list.day, "sunday_morning", False))
+            found.append(
+                Reminder(
+                    "holiday_tomorrow",
+                    moment,
+                    "A legal holiday tomorrow",
+                    "Tomorrow's Morning will be Sunday's." if morning else "Tomorrow will run the Sunday schedule.",
+                )
+            )
+
+    # Vacation mode: still on when Shabbos or Yom Tov comes in, and ending by itself today.
+    aways = []
+    for change in changes:
+        if change.get("kind") != "away" or change.get("run") == "@home":
+            continue
+        try:
+            begins = datetime.fromisoformat(str(change.get("starts_at")))
+            ends = datetime.fromisoformat(str(change.get("ends_at")))
+        except ValueError:
+            continue
+        aways.append((begins, ends, bool(change.get("no_end"))))
+    moment = at("away_shabbos")
+    if (
+        on("away_shabbos")
+        and moment is not None
+        and not is_holy(schedule, today, source)
+        and is_holy(schedule, tomorrow, source)
+    ):
+        candle = source.zman(today, "candle_lighting")
+        if candle is not None and any(begins <= candle < ends for begins, ends, _ in aways):
+            what = "Shabbos" if tomorrow.weekday() == 5 else "Yom Tov"
+            found.append(
+                Reminder(
+                    "away_shabbos",
+                    moment,
+                    f"Vacation mode is on, and {what} is coming",
+                    f"Vacation mode will still be on at candle lighting, {says(candle)}. If you are home, end it in the app before then.",
+                )
+            )
+    if on("away_ended"):
+        for _begins, ends, no_end in aways:
+            # One that still covers the moment after it is not the end of being away.
+            if no_end or ends.astimezone(tz).date() != today:
+                continue
+            if any(begins <= ends < other for begins, other, _ in aways if other != ends):
+                continue
+            found.append(
+                Reminder(
+                    "away_ended",
+                    ends,
+                    "Vacation mode has ended",
+                    "The home is back on its regular schedule.",
+                )
+            )
+            break
+
+    # A changed time, or a room's scheduling switch, had its last day yesterday.
+    moment = at("change_ended")
+    if on("change_ended") and moment is not None:
+        yesterday = (today - timedelta(days=1)).isoformat()
+        ended = [
+            change
+            for change in changes
+            if change.get("kind") in ("time", "room_switch")
+            and change.get("until") == yesterday
+            and change.get("from") != change.get("until")
+        ]
+        if ended:
+            found.append(
+                Reminder(
+                    "change_ended",
+                    moment,
+                    "A change has ended",
+                    f"{len(ended)} temporary {'change' if len(ended) == 1 else 'changes'} ended yesterday. The schedule is back to usual.",
                 )
             )
 
@@ -376,6 +668,39 @@ def reminders(
     return sorted(found, key=lambda reminder: reminder.at)
 
 
+_DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Shabbos", "Sunday")
+
+
+def oven_lines(ovens: Any, lists: Iterable[DayList], tz: ZoneInfo, most: int = 8) -> list[str]:
+    """When the ovens named in the house settings are set to go on and off, read off the days' lists.
+
+    Each is "Friday 4:00 PM on" or what the automation's own setting says. Only
+    what an automation sets on the oven itself is read: a scene made in Home
+    Assistant is not.
+    """
+    named = [entity for entity in ovens if isinstance(entity, str)] if isinstance(ovens, list) else []
+    if not named:
+        return []
+    lines: list[str] = []
+    for day_list in sorted(lists, key=lambda one: one.date):
+        for automation in sorted(day_list.automations, key=lambda one: one.time):
+            for room in automation.rooms.values():
+                entities = room.get("entities") if isinstance(room, Mapping) else None
+                if not isinstance(entities, Mapping):
+                    continue
+                for entity in named:
+                    action = entities.get(entity)
+                    if not isinstance(action, Mapping):
+                        continue
+                    said = [str(one.get("says")) for one in action.get("set") or () if isinstance(one, Mapping) and one.get("says")]
+                    words = ", ".join(said) if said else str(action.get("state") or "")
+                    if not words:
+                        continue
+                    moment = automation.time.astimezone(tz)
+                    lines.append(f"{_DAYS[moment.weekday()]} {says(moment)} {words}")
+    return lines[:most]
+
+
 def held_until(
     now: datetime, schedule: Mapping[str, Any], source: CalendarSource
 ) -> datetime | None:
@@ -409,6 +734,8 @@ def problem_kind(message: str) -> str:
         return "list_not_fixed"
     if "did not take what was sent" in message:
         return "thermostat_refused"
+    if "did not close" in message or "Could not close" in message:
+        return "cover_not_closed"
     if "still failing after" in message or "could not run" in message:
         return "automation_failed"
     return "other_problem"
