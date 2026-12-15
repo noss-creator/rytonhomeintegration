@@ -42,7 +42,7 @@ def test_settings_start_on_with_their_own_values():
     assert kept["hold"] is True
     assert set(kept["items"]) == {kind.id for kind in CATALOGUE}
     assert kept["items"]["candle_lighting"] == {"on": True, "minutes": 40}
-    assert kept["items"]["shabbos_summary"] == {"on": True, "at": "20:00"}
+    assert kept["items"]["shabbos_summary"] == {"on": True, "at": "20:00", "repeat": False, "again": "22:00"}
 
 
 def test_settings_keep_what_is_right_and_drop_what_is_not():
@@ -302,3 +302,18 @@ def test_the_ovens_times_are_read_off_the_days_lists():
     )
     summary = next(r for r in got if r.id == "shabbos_summary")
     assert summary.body.endswith("Oven: Friday 4:00 PM on; Shabbos 1:00 PM off.")
+
+
+def test_the_shabbos_summary_a_second_time():
+    once = [r for r in found(THURSDAY) if r.id.startswith("shabbos_summary")]
+    assert [r.id for r in once] == ["shabbos_summary"]
+    twice = found(THURSDAY, {"items": {"shabbos_summary": {"repeat": True, "again": "21:45"}}})
+    again = next(r for r in twice if r.id == "shabbos_summary_again")
+    first = next(r for r in twice if r.id == "shabbos_summary")
+    assert again.at == at(THURSDAY, "21:45") and again.body == first.body
+    kept = clean({"items": {"shabbos_summary": {"repeat": "yes"}}})["items"]["shabbos_summary"]
+    assert kept == {"on": True, "at": "20:00", "repeat": False, "again": "22:00"}
+
+
+def test_a_cold_room_while_away_is_its_own_problem():
+    assert problem_kind("Climate: Den is at 34.0°, below the away temperature of 38.0°.") == "away_cold"

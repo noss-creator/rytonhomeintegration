@@ -906,3 +906,22 @@ def test_a_target_outside_the_devices_limits_is_sent_as_the_nearest_limit() -> N
     assert thermostat_sets(HEAT, 38, ranged, ranged=True, lowest=50, highest=90) == (
         "heat_cool", {"target_temp_low": 50, "target_temp_high": 90}
     )
+
+
+def test_an_away_room_under_the_away_temperature_is_marked_cold() -> None:
+    """More than a passing dip under it, and only while away: for the app's notification."""
+    setup = setup_of(house={"away_heat_below": 55})
+    away = ["climate.hall", "climate.study"]
+
+    def cold(indoor, is_away=True):
+        seen = {"climate.hall": Seen(own=indoor)}
+        found = look(setup, COLD, NOW, TUESDAY, sensor=20, seen=seen, away=away if is_away else [])
+        return found.shown["climate.hall"].get("cold")
+
+    assert cold(50) == {"room": 50, "below": 55}
+    assert cold(54) is None  # within the dip that heating coming on makes
+    assert cold(60) is None
+    assert cold(50, is_away=False) is None
+    # With heating off while away there is no temperature to be under.
+    off = look(setup_of(), COLD, NOW, TUESDAY, sensor=20, seen={"climate.hall": Seen(own=30)}, away=away)
+    assert off.shown["climate.hall"].get("cold") is None

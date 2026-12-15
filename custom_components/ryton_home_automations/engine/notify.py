@@ -13,8 +13,8 @@ the installer. Added in 0.55.0: the Yom Tov summary, a meal away or a party
 tonight, early Shabbos this week, the Shabbos before Pesach to choose,
 Selichos starting, a legal holiday tomorrow, vacation mode ended or on with
 Shabbos coming, a change that ended, a climate device left suspended, and a
-gate or door that did not close. Not built: a repeat of
-the Shabbos summary, and a room below the away temperature. The oven's
+gate or door that did not close. A repeat of the Shabbos summary
+and a room below the away temperature came with 0.56.0. The oven's
 times (``settings.oven``, "The oven is" in the form) are in both summaries.
 
 Runs without Home Assistant.
@@ -54,7 +54,7 @@ class Field:
 
     key: str
     label: str
-    kind: str  # "time", "minutes" or "days"
+    kind: str  # "time", "minutes", "days" or "switch"
     default: Any
     low: int | None = None
     high: int | None = None
@@ -85,8 +85,12 @@ CATALOGUE: tuple[Kind, ...] = (
         "shabbos_summary",
         "before",
         "The coming Shabbos",
-        "On Thursday night: candle lighting, whether Shabbos is early, and the meals marked away.",
-        (_AT_NIGHT,),
+        "On Thursday night: candle lighting, whether Shabbos is early, the meals marked away and the oven's times. It can be sent a second time on Thursday.",
+        (
+            _AT_NIGHT,
+            Field("repeat", "Send it a second time", "switch", False),
+            Field("again", "The second time at", "time", "22:00"),
+        ),
     ),
     Kind(
         "candle_lighting",
@@ -221,6 +225,13 @@ CATALOGUE: tuple[Kind, ...] = (
         as_it_happens=True,
     ),
     Kind(
+        "away_cold",
+        "problems",
+        "A room is below the away temperature",
+        "While away or not in use, a room dropped under the temperature set to keep it from freezing.",
+        as_it_happens=True,
+    ),
+    Kind(
         "other_problem",
         "problems",
         "Any other problem",
@@ -271,6 +282,8 @@ def clean(raw: Any) -> dict[str, Any]:
             value = given.get(field.key)
             if field.kind == "time":
                 item[field.key] = value if _clock(value) is not None else field.default
+            elif field.kind == "switch":
+                item[field.key] = value if isinstance(value, bool) else field.default
             else:
                 right = (
                     isinstance(value, int)
@@ -415,7 +428,14 @@ def reminders(
                 and change.get("from") in (tomorrow.isoformat(), shabbos.isoformat())
             ]
             lines.append(f"Away for: {', '.join(away)}." if away else "All meals are at home.")
-            found.append(Reminder("shabbos_summary", moment, "This Shabbos", " ".join(lines) + oven(tomorrow)))
+            words = " ".join(lines) + oven(tomorrow)
+            found.append(Reminder("shabbos_summary", moment, "This Shabbos", words))
+            # A second time on Thursday, where the phone asks for it.
+            again = _clock(kept["shabbos_summary"].get("again"))
+            if kept["shabbos_summary"].get("repeat") is True and again is not None:
+                second = datetime.combine(today, again, tz)
+                if second != moment:
+                    found.append(Reminder("shabbos_summary_again", second, "This Shabbos", words))
 
     # Tomorrow is a day with a schedule of its own.
     moment = at("special_tomorrow")
@@ -736,6 +756,8 @@ def problem_kind(message: str) -> str:
         return "thermostat_refused"
     if "did not close" in message or "Could not close" in message:
         return "cover_not_closed"
+    if "below the away temperature" in message:
+        return "away_cold"
     if "still failing after" in message or "could not run" in message:
         return "automation_failed"
     return "other_problem"

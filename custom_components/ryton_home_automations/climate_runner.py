@@ -480,6 +480,7 @@ class ClimateRunner:
         )
         differs = looked.shown != self.lines
         self.kept, self.lines = looked.kept, looked.shown
+        self._say_cold(looked.shown)
         failing = await self._async_send(setup, looked.orders) if looked.orders else {}
         self._note(setup, looked.notes, failing)
         if looked.orders or looked.notes or failing:
@@ -568,6 +569,23 @@ class ClimateRunner:
                 self._sent_at[order.entity_id] = dt_util.now()
                 self._sending.discard(order.entity_id)
         return failing
+
+    def _say_cold(self, lines: Mapping[str, Mapping[str, Any]]) -> None:
+        """A room that dropped below the away temperature while away: reported once, until it is back over it."""
+        cold: dict[str, Mapping[str, Any]] = {}
+        for entity_id, line in lines.items():
+            if isinstance(line.get("cold"), Mapping):
+                cold.setdefault(str(line.get("room") or entity_id), line["cold"])
+        was = getattr(self, "_cold", set())
+        for room, reading in cold.items():
+            if room in was:
+                continue
+            area = ar.async_get(self.hass).async_get_area(room)
+            name = area.name if area else self._name(room)
+            self.scheduler.report(
+                f"Climate: {name} is at {reading['room']}°, below the away temperature of {reading['below']}°."
+            )
+        self._cold = set(cold)
 
     def _name(self, entity_id: str) -> str:
         state = self.hass.states.get(entity_id)

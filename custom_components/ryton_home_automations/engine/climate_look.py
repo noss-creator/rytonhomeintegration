@@ -630,6 +630,8 @@ IN_USE = "use"
 AWAY = "away"
 PAUSED = "paused"
 SUSPENDED = "suspended"
+# How far under the away temperature, in °F, a room is before it is said to be cold.
+AWAY_COLD_MARGIN = 2.0
 NOT_THERE = "unavailable"
 
 
@@ -822,6 +824,11 @@ def look(
             continue
         if is_away:
             line["state"] = AWAY
+            # Away, and the room is colder than the away temperature by more than a
+            # passing dip: said in the app's notifications, once for the room.
+            below = house.away_heat_below
+            if below is not None and indoor is not None and indoor < below - AWAY_COLD_MARGIN:
+                line["cold"] = {"room": round(_out(setup, indoor), 1), "below": round(_out(setup, below), 1)}
         if not read.there:
             line["state"] = NOT_THERE
             continue
