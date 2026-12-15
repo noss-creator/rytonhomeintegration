@@ -11,7 +11,7 @@ Built in integration 0.54.0: the Shabbos summary on Thursday night, the
 candle lighting reminder, a special day tomorrow, vacation mode starting
 tomorrow, a temporary change ending tomorrow, the problems, and the two from
 the installer. Added in 0.55.0: the Yom Tov summary (since 0.57.0 one notification with the Shabbos summary), a meal away or a party
-tonight, early Shabbos this week, the Shabbos before Pesach to choose,
+tonight, early Shabbos this week, the Shabbos before Shabbos Hagadol to choose,
 Selichos starting, a legal holiday tomorrow, vacation mode ended or on with
 Shabbos coming, a change that ended, a climate device left suspended, and a
 gate or door that did not close. A repeat of the Shabbos summary
@@ -552,7 +552,7 @@ def reminders(
                     "hagadol_choice",
                     moment,
                     "Shabbos before Shabbos Hagadol",
-                    "Choose by Friday whether this Shabbos runs like Shabbos Hagadol. It is in the app, under Shabbos before Pesach.",
+                    "Choose by Friday whether this Shabbos runs like Shabbos Hagadol. It is in the app, under Shabbos before Shabbos Hagadol.",
                 )
             )
 

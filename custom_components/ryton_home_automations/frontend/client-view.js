@@ -1290,9 +1290,9 @@ class RytonClientView extends HTMLElement {
     const button = h.id
       ? `<button class="btn" data-do="hagadol-off" data-id="${esc(h.id)}" ${off}>Back to a regular Shabbos</button>`
       : `<button class="btn" data-do="hagadol-on" ${off}>Run this Shabbos like Shabbos Hagadol</button>`
-    return [['q-hagadol', 'Shabbos before Pesach', `
+    return [['q-hagadol', 'Shabbos before Shabbos Hagadol', `
       <section class="card">
-        <h2>Shabbos before Pesach</h2>
+        <h2>Shabbos before Shabbos Hagadol</h2>
         <p>Do you want the Shabbos Hagadol schedule to run this week (dining room already cleaned)?</p>
         ${state}
         <div class="row">${button}</div>
