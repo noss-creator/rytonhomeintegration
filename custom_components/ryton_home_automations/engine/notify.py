@@ -67,6 +67,9 @@ class Field:
     needs: str | None = None
     # For a choice: each value with its words.
     options: tuple[tuple[str, str], ...] = ()
+    # For a choice: what choosing a value sets other fields to, where they still stand as the
+    # value chosen before set them. The app applies it; the house keeps whatever it is sent.
+    sets: Any = None
 
 
 @dataclass(frozen=True)
@@ -93,6 +96,14 @@ def _at(clock: str) -> Field:
     return Field("at", "At", "time", clock)
 
 
+_SUMMARY_DAYS = (("wed", "Wednesday"), ("thu", "Thursday"), ("fri", "Friday"))
+
+
+def _DAY_SETS(key: str, usual: str) -> dict[str, dict[str, Any]]:  # noqa: N802
+    """The time each day starts at: Friday at noon, so that it comes before Shabbos does."""
+    return {"wed": {key: usual}, "thu": {key: usual}, "fri": {key: "12:00"}}
+
+
 CATALOGUE: tuple[Kind, ...] = (
     Kind(
         "shabbos_summary",
@@ -100,15 +111,18 @@ CATALOGUE: tuple[Kind, ...] = (
         "Shabbos and Yom Tov summary",
         "Sent on the day you choose and displays candle lighting times or early Shabbos time, any meals set to eat out and the oven schedule.",
         (
-            Field(
-                "day",
-                "Sent on",
-                "choice",
-                "thu",
-                options=(("wed", "Wednesday"), ("thu", "Thursday"), ("fri", "Friday")),
-            ),
+            Field("day", "Sent on", "choice", "thu", options=_SUMMARY_DAYS, sets=_DAY_SETS("at", "20:00")),
             _AT_NIGHT,
             Field("repeat", "Send it a second time", "switch", False),
+            Field(
+                "again_day",
+                "The second time on",
+                "choice",
+                "thu",
+                needs="repeat",
+                options=_SUMMARY_DAYS,
+                sets=_DAY_SETS("again", "22:00"),
+            ),
             Field("again", "The second time at", "time", "22:00", needs="repeat"),
         ),
         tip="Before Yom Tov it is sent as many days ahead: Thursday is the day before Erev Yom Tov, Wednesday two days before, Friday Erev Yom Tov itself. On Friday or Erev Yom Tov, choose a time before candle lighting: later than that it is not sent.",
@@ -150,13 +164,6 @@ CATALOGUE: tuple[Kind, ...] = (
         fixed="20:00",
     ),
     Kind(
-        "special_tomorrow",
-        "before",
-        "Special day tomorrow",
-        "The night before a day that runs a schedule of its own and not a plain weekday's, as Erev Pesach, a fast day, Purim or Chanukah: a heads-up that tomorrow the home runs differently.",
-        (_AT_NIGHT,),
-    ),
-    Kind(
         "away_tomorrow",
         "changes",
         "Vacation starts tomorrow",
@@ -180,7 +187,7 @@ CATALOGUE: tuple[Kind, ...] = (
         "away_shabbos",
         "changes",
         "Vacation before Shabbos",
-        "On Erev Shabbos or Erev Yom Tov, where vacation mode will still be on at candle lighting.",
+        "A reminder on Erev Shabbos or Erev Yom Tov that vacation mode is still on, in case you are home and forgot to end it.",
         (_at("12:00"),),
     ),
     Kind(
@@ -336,7 +343,16 @@ def described(raw: Any) -> dict[str, Any]:
                                 **({"step": field.step} if field.step else {}),
                                 **({"needs": field.needs} if field.needs else {}),
                                 **(
-                                    {"options": [{"value": value, "label": label} for value, label in field.options]}
+                                    {
+                                        "options": [
+                                            {
+                                                "value": value,
+                                                "label": label,
+                                                **({"sets": field.sets[value]} if field.sets and value in field.sets else {}),
+                                            }
+                                            for value, label in field.options
+                                        ]
+                                    }
                                     if field.options
                                     else {}
                                 ),
@@ -418,32 +434,27 @@ def reminders(
         start = (today_list.shabbos_start if today_list is not None else None) or candle
         if start is not None:
             early = candle is not None and start < candle
+            warned = start - timedelta(minutes=int(kept["candle_lighting"]["minutes"]))
+
+            def before_plag(moment: datetime) -> str:
+                """Where the warning comes before plag, it says so, with plag's time."""
+                plag = source.zman(today, "plag")
+                return f" It is still before plag now: plag is at {says(plag)}." if plag is not None and moment < plag else ""
+
             what = "Shabbos" if tomorrow.weekday() == 5 else "Yom Tov"
             found.append(
                 Reminder(
                     "candle_lighting",
-                    start - timedelta(minutes=int(kept["candle_lighting"]["minutes"])),
+                    warned,
                     f"{what} comes in at {says(start)}",
-                    f"Early {what} this week: it starts at {says(start)}. Candle lighting is at {says(candle)}."
-                    if early and candle is not None
-                    else f"Candle lighting is at {says(start)}.",
+                    (
+                        f"Early {what} this week: it starts at {says(start)}. Candle lighting is at {says(candle)}."
+                        if early and candle is not None
+                        else f"Candle lighting is at {says(start)}."
+                    )
+                    + before_plag(warned),
                 )
             )
-
-    def summary(first: datetime, title: str, words: str) -> None:
-        """The summary, and a second time that night where the phone asks for it."""
-        found.append(Reminder("shabbos_summary", first, title, words))
-        again = _clock(kept["shabbos_summary"].get("again"))
-        if kept["shabbos_summary"].get("repeat") is True and again is not None:
-            second = datetime.combine(today, again, tz)
-            if second != first:
-                found.append(Reminder("shabbos_summary_again", second, title, words))
-
-    # The summary's day: Thursday unless the phone chose Wednesday or Friday, which is so many
-    # days before Erev Shabbos, and the same number before Erev Yom Tov (Nosson, 15 December 2026).
-    ahead = {"wed": 2, "thu": 1, "fri": 0}.get(str(kept["shabbos_summary"].get("day")), 1)
-    erev = today + timedelta(days=ahead)
-    when = {0: "today", 1: "tomorrow"}.get(ahead, f"on {erev.strftime('%A')}")
 
     def list_of(day: date) -> DayList | None:
         for one in (today_list, tomorrow_list, *coming):
@@ -459,61 +470,67 @@ def reminders(
         ]
         return f"Away for: {', '.join(away)}." if away else "All meals are at home."
 
-    # Before Shabbos: candle lighting or the early time, the meals away and the oven.
-    moment = at("shabbos_summary")
-    if on("shabbos_summary") and moment is not None and erev.weekday() == THU + 1:
-        candle = source.zman(erev, "candle_lighting")
-        erev_list = list_of(erev)
-        start = erev_list.shabbos_start if erev_list is not None else None
-        # Sent on Friday itself, it has to come before Shabbos does.
-        if candle is not None and moment < min(candle, start or candle):
-            first = (
-                f"Early Shabbos: it starts at {says(start)}. Candle lighting is at {says(candle)}."
-                if start is not None and start < candle
-                else f"Candle lighting is at {says(candle)}."
-            )
-            summary(
-                moment,
-                "This Shabbos",
-                f"{first} {meals_away(erev, erev + timedelta(days=1))}{oven(erev)}",
-            )
+    def summary(reminder: str, day_key: str, clock_key: str) -> None:
+        """The summary on the day and at the time of these two settings of the phone.
 
-    # Before Yom Tov, as many days ahead: the same summary. Where Erev Yom Tov is a Friday the
-    # Shabbos summary says it; where it is itself Shabbos or Yom Tov there is none.
-    yom_tov = erev + timedelta(days=1)
-    if (
-        on("shabbos_summary")
-        and moment is not None
-        and erev.weekday() != THU + 1
-        and not is_holy(schedule, erev, source)
-        and _is_yom_tov(schedule, yom_tov, source)
-    ):
+        The day is Thursday unless the phone chose Wednesday or Friday, which is
+        so many days before Erev Shabbos, and the same number before Erev Yom
+        Tov (Nosson, 15 December 2026). Sent on the day itself, it has to come
+        before Shabbos or Yom Tov does.
+        """
+        clock = _clock(kept["shabbos_summary"].get(clock_key))
+        if clock is None:
+            return
+        moment = datetime.combine(today, clock, tz)
+        ahead = {"wed": 2, "thu": 1, "fri": 0}.get(str(kept["shabbos_summary"].get(day_key)), 1)
+        erev = today + timedelta(days=ahead)
+        when = {0: "today", 1: "tomorrow"}.get(ahead, f"on {erev.strftime('%A')}")
         candle = source.zman(erev, "candle_lighting")
+        if candle is None:
+            return
+        # Before Shabbos: candle lighting or the early time, the meals away and the oven.
+        if erev.weekday() == THU + 1:
+            erev_list = list_of(erev)
+            start = erev_list.shabbos_start if erev_list is not None else None
+            if moment < min(candle, start or candle):
+                first = (
+                    f"Early Shabbos: it starts at {says(start)}. Candle lighting is at {says(candle)}."
+                    if start is not None and start < candle
+                    else f"Candle lighting is at {says(candle)}."
+                )
+                found.append(
+                    Reminder(
+                        reminder,
+                        moment,
+                        "This Shabbos",
+                        f"{first} {meals_away(erev, erev + timedelta(days=1))}{oven(erev)}",
+                    )
+                )
+            return
+        # Before Yom Tov, as many days ahead. Where Erev Yom Tov is a Friday the Shabbos summary
+        # says it; where it is itself Shabbos or Yom Tov there is none.
+        yom_tov = erev + timedelta(days=1)
+        if is_holy(schedule, erev, source) or not _is_yom_tov(schedule, yom_tov, source) or moment >= candle:
+            return
         try:
             name = day_name(resolve_schedule_day(schedule, yom_tov, source).day_id, house)
         except Exception:  # noqa: BLE001 - the name is not worth losing the reminder for
             name = "Yom Tov"
-        if candle is not None and moment < candle:
-            summary(
+        found.append(
+            Reminder(
+                reminder,
                 moment,
                 f"{name} is coming",
                 f"Candle lighting {when} is at {says(candle)}. {meals_away(erev, yom_tov)}{oven(erev)}",
             )
+        )
 
-    # Tomorrow is a day with a schedule of its own.
-    moment = at("special_tomorrow")
-    if on("special_tomorrow") and moment is not None and tomorrow_list is not None:
-        day_id = tomorrow_list.day.day_id
-        if day_id not in _PLAIN and not day_id.startswith("added_"):
-            name = day_name(day_id, house)
-            found.append(
-                Reminder(
-                    "special_tomorrow",
-                    moment,
-                    f"Tomorrow is {name}",
-                    f"The schedule for {name} will run tomorrow.",
-                )
-            )
+    if on("shabbos_summary"):
+        summary("shabbos_summary", "day", "at")
+        mine = kept["shabbos_summary"]
+        # A second time, on a day of its own, where the phone asks for it.
+        if mine.get("repeat") is True and (mine.get("again_day"), mine.get("again")) != (mine.get("day"), mine.get("at")):
+            summary("shabbos_summary_again", "again_day", "again")
 
     after = tomorrow + timedelta(days=1)
 

@@ -51,7 +51,7 @@ def test_settings_start_on_with_their_own_values():
     assert kept["hold"] is True
     assert set(kept["items"]) == {kind.id for kind in CATALOGUE}
     assert kept["items"]["candle_lighting"] == {"on": False, "minutes": 40}
-    assert kept["items"]["shabbos_summary"] == {"on": False, "day": "thu", "at": "20:00", "repeat": False, "again": "22:00"}
+    assert kept["items"]["shabbos_summary"] == {"on": False, "day": "thu", "at": "20:00", "repeat": False, "again_day": "thu", "again": "22:00"}
     assert not any(item["on"] for item in kept["items"].values())
 
 
@@ -62,7 +62,7 @@ def test_settings_keep_what_is_right_and_drop_what_is_not():
             "items": {
                 "candle_lighting": {"on": False, "minutes": 9999},
                 "shabbos_summary": {"at": "21:30"},
-                "special_tomorrow": {"at": "9pm"},
+                "tonight": {"at": "9pm"},
                 "no_such_thing": {"on": True},
             },
         }
@@ -70,7 +70,9 @@ def test_settings_keep_what_is_right_and_drop_what_is_not():
     assert kept["hold"] is False
     assert kept["items"]["candle_lighting"] == {"on": False, "minutes": 40}
     assert kept["items"]["shabbos_summary"]["at"] == "21:30"
-    assert kept["items"]["special_tomorrow"]["at"] == "20:00"
+    assert kept["items"]["tonight"]["at"] == "15:00"
+    # The notification about a special day tomorrow is gone (Nosson, 15 December 2026).
+    assert "special_tomorrow" not in kept["items"]
     assert "no_such_thing" not in kept["items"]
 
 
@@ -174,8 +176,46 @@ def test_the_night_before_a_planned_vacation_and_a_change_ending():
     assert all(r.at == at(TUESDAY, "20:00") for r in got)
 
 
-def test_a_plain_day_tomorrow_is_no_news():
-    assert not [r for r in found(TUESDAY) if r.id == "special_tomorrow"]
+def test_the_second_summary_has_a_day_of_its_own():
+    wednesday = THURSDAY - timedelta(days=1)
+    both = {"items": {"shabbos_summary": {"day": "wed", "repeat": True, "again_day": "fri", "again": "12:00"}}}
+    assert [r.id for r in found(wednesday, both) if r.id.startswith("shabbos_summary")] == ["shabbos_summary"]
+    assert [(r.id, r.at) for r in found(FRIDAY, both) if r.id.startswith("shabbos_summary")] == [
+        ("shabbos_summary_again", at(FRIDAY, "12:00"))
+    ]
+    told = described(None)
+    summary = next(item for group in told["groups"] for item in group["items"] if item["id"] == "shabbos_summary")
+    day = summary["fields"][0]
+    # Choosing Friday puts the time at noon, so that it comes before Shabbos does.
+    assert [option.get("sets") for option in day["options"]] == [{"at": "20:00"}, {"at": "20:00"}, {"at": "12:00"}]
+
+
+def test_a_candle_lighting_warning_before_plag_says_so():
+    candle = SOURCE.zman(FRIDAY, "candle_lighting")
+    plag = candle - timedelta(minutes=60)
+
+    class Plag(type(SOURCE)):
+        def zman(self, day, key):
+            return plag if key == "plag" and day == FRIDAY else super().zman(day, key)
+
+    source = Plag()
+    schedule = make_schedule()
+
+    def warning(minutes):
+        got = reminders(
+            all_on({"items": {"candle_lighting": {"minutes": minutes}}}),
+            schedule=schedule,
+            today=FRIDAY,
+            source=source,
+            tz=TZ,
+            today_list=None,
+            tomorrow_list=None,
+        )
+        return next(r for r in got if r.id == "candle_lighting")
+
+    # 90 minutes before candle lighting is before plag; 40 minutes before is after it.
+    assert f"It is still before plag now: plag is at {says(plag)}." in warning(90).body
+    assert "plag" not in warning(40).body
 
 
 def test_kept_back_from_candle_lighting_until_havdalah():
@@ -372,7 +412,7 @@ def test_the_shabbos_summary_a_second_time():
     first = next(r for r in twice if r.id == "shabbos_summary")
     assert again.at == at(THURSDAY, "21:45") and again.body == first.body
     kept = clean({"items": {"shabbos_summary": {"repeat": "yes"}}})["items"]["shabbos_summary"]
-    assert kept == {"on": False, "day": "thu", "at": "20:00", "repeat": False, "again": "22:00"}
+    assert kept == {"on": False, "day": "thu", "at": "20:00", "repeat": False, "again_day": "thu", "again": "22:00"}
 
 
 def test_a_cold_room_while_away_is_its_own_problem():
