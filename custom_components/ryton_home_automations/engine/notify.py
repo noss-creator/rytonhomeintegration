@@ -55,10 +55,18 @@ class Field:
 
     key: str
     label: str
-    kind: str  # "time", "minutes", "days" or "switch"
+    kind: str  # "time", "minutes", "days", "switch" or "choice"
     default: Any
     low: int | None = None
     high: int | None = None
+    # Words that follow the field, so that it reads as a sentence: "Warn me [40] minutes before…".
+    after: str | None = None
+    # How much each press of an arrow changes a number.
+    step: int | None = None
+    # The key of a switch of the same notification: the field is asked for only while it is on.
+    needs: str | None = None
+    # For a choice: each value with its words.
+    options: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -72,6 +80,10 @@ class Kind:
     fields: tuple[Field, ...] = ()
     # Sent when something happens, not at a time fixed in advance.
     as_it_happens: bool = False
+    # The clock time of one the client does not choose a time for.
+    fixed: str | None = None
+    # More about it, for the "i" beside it in the app.
+    tip: str | None = None
 
 
 _AT_NIGHT = Field("at", "At", "time", "20:00")
@@ -86,38 +98,40 @@ CATALOGUE: tuple[Kind, ...] = (
         "shabbos_summary",
         "before",
         "Shabbos and Yom Tov summary",
-        "The night before Erev Shabbos or Erev Yom Tov: candle lighting, whether Shabbos is early, the meals marked away and the oven's times. It can be sent a second time that night.",
+        "Sent on the day you choose and displays candle lighting times or early Shabbos time, any meals set to eat out and the oven schedule.",
         (
+            Field(
+                "day",
+                "Sent on",
+                "choice",
+                "thu",
+                options=(("wed", "Wednesday"), ("thu", "Thursday"), ("fri", "Friday")),
+            ),
             _AT_NIGHT,
             Field("repeat", "Send it a second time", "switch", False),
-            Field("again", "The second time at", "time", "22:00"),
+            Field("again", "The second time at", "time", "22:00", needs="repeat"),
         ),
+        tip="Before Yom Tov it is sent as many days ahead: Thursday is the day before Erev Yom Tov, Wednesday two days before, Friday Erev Yom Tov itself. On Friday or Erev Yom Tov, choose a time before candle lighting: later than that it is not sent.",
     ),
     Kind(
         "candle_lighting",
         "before",
-        "Candle lighting",
-        "So many minutes before Shabbos or Yom Tov comes in.",
-        (Field("minutes", "Minutes before", "minutes", 40, 5, 180),),
+        "Candle Lighting warning",
+        "A notification about upcoming candle lighting.",
+        (Field("minutes", "Warn me", "minutes", 40, 5, 180, after="minutes before candle lighting", step=5),),
+        tip="On a week Shabbos starts early, it is sent that many minutes before the early Shabbos time.",
     ),
     Kind(
         "tonight",
         "before",
         "Tonight's plans",
-        "On a day you are marked away for the night meal, or a night party is set for tonight.",
+        "On a day a night party is set for tonight.",
         (_at("15:00"),),
-    ),
-    Kind(
-        "early_shabbos",
-        "before",
-        "Early Shabbos",
-        "On Thursday night of a week Shabbos starts early.",
-        (_AT_NIGHT,),
     ),
     Kind(
         "hagadol_choice",
         "before",
-        "Shabbos before Pesach",
+        "Shabbos before Shabbos Hagadol",
         "On the Thursday before it: whether that Shabbos runs like Shabbos Hagadol is yours to choose.",
         (_AT_NIGHT,),
     ),
@@ -125,15 +139,15 @@ CATALOGUE: tuple[Kind, ...] = (
         "selichos_tomorrow",
         "before",
         "Selichos start",
-        "The night before the first Selichos morning: Morning will be earlier.",
-        (_AT_NIGHT,),
+        "At 8:00 PM the night before the first Selichos morning: Morning will be earlier.",
+        fixed="20:00",
     ),
     Kind(
         "holiday_tomorrow",
         "before",
         "Legal holiday",
-        "The night before a legal holiday that runs the Sunday schedule.",
-        (_AT_NIGHT,),
+        "At 8:00 PM the night before a legal holiday that runs the Sunday schedule.",
+        fixed="20:00",
     ),
     Kind(
         "special_tomorrow",
@@ -146,15 +160,15 @@ CATALOGUE: tuple[Kind, ...] = (
         "away_tomorrow",
         "changes",
         "Vacation starts tomorrow",
-        "The night before a planned vacation starts.",
-        (_AT_NIGHT,),
+        "At 8:00 PM the night before a planned vacation starts.",
+        fixed="20:00",
     ),
     Kind(
         "change_ending",
         "changes",
         "Change ends tomorrow",
-        "The night before the last day of a changed time or a room's scheduling switch.",
-        (_AT_NIGHT,),
+        "At 8:00 PM the night before the last day of a changed time or a room's scheduling switch.",
+        fixed="20:00",
     ),
     Kind(
         "away_ended",
@@ -173,15 +187,16 @@ CATALOGUE: tuple[Kind, ...] = (
         "change_ended",
         "changes",
         "Change ended",
-        "The morning after the last day of a changed time or a room's scheduling switch.",
-        (_at("08:00"),),
+        "At 8:00 AM the morning after the last day of a changed time or a room's scheduling switch.",
+        fixed="08:00",
     ),
     Kind(
         "climate_suspended",
         "changes",
         "Climate still paused",
-        "After a device has been left suspended for so many days.",
-        (_at("09:00"), Field("days", "Days", "days", 3, 1, 30)),
+        "A notification saying that a thermostat has been left suspended for an extended period of time.",
+        (Field("days", "Warn me after", "days", 3, 1, 30, after="days"),),
+        fixed="09:00",
     ),
     Kind(
         "automation_failed",
@@ -279,6 +294,8 @@ def clean(raw: Any) -> dict[str, Any]:
                 item[field.key] = value if _clock(value) is not None else field.default
             elif field.kind == "switch":
                 item[field.key] = value if isinstance(value, bool) else field.default
+            elif field.kind == "choice":
+                item[field.key] = value if value in [option for option, _ in field.options] else field.default
             else:
                 right = (
                     isinstance(value, int)
@@ -305,6 +322,7 @@ def described(raw: Any) -> dict[str, Any]:
                         "id": kind.id,
                         "title": kind.title,
                         "about": kind.about,
+                        **({"tip": kind.tip} if kind.tip else {}),
                         "on": kept["items"][kind.id]["on"],
                         "fields": [
                             {
@@ -314,6 +332,14 @@ def described(raw: Any) -> dict[str, Any]:
                                 "value": kept["items"][kind.id][field.key],
                                 **({"low": field.low} if field.low is not None else {}),
                                 **({"high": field.high} if field.high is not None else {}),
+                                **({"after": field.after} if field.after else {}),
+                                **({"step": field.step} if field.step else {}),
+                                **({"needs": field.needs} if field.needs else {}),
+                                **(
+                                    {"options": [{"value": value, "label": label} for value, label in field.options]}
+                                    if field.options
+                                    else {}
+                                ),
                             }
                             for field in kind.fields
                         ],
@@ -380,7 +406,7 @@ def reminders(
         return f" Oven: {'; '.join(lines)}." if lines else ""
 
     def at(kind: str) -> datetime | None:
-        clock = _clock(kept[kind].get("at"))
+        clock = _clock(kept[kind].get("at")) or _clock(KINDS[kind].fixed)
         return datetime.combine(today, clock, tz) if clock is not None else None
 
     def on(kind: str) -> bool:
@@ -413,27 +439,66 @@ def reminders(
             if second != first:
                 found.append(Reminder("shabbos_summary_again", second, title, words))
 
-    # Thursday night: the coming Shabbos.
+    # The summary's day: Thursday unless the phone chose Wednesday or Friday, which is so many
+    # days before Erev Shabbos, and the same number before Erev Yom Tov (Nosson, 15 December 2026).
+    ahead = {"wed": 2, "thu": 1, "fri": 0}.get(str(kept["shabbos_summary"].get("day")), 1)
+    erev = today + timedelta(days=ahead)
+    when = {0: "today", 1: "tomorrow"}.get(ahead, f"on {erev.strftime('%A')}")
+
+    def list_of(day: date) -> DayList | None:
+        for one in (today_list, tomorrow_list, *coming):
+            if one is not None and one.date == day:
+                return one
+        return None
+
+    def meals_away(*days: date) -> str:
+        away = [
+            _MEALS.get(str(change.get("meal")), str(change.get("meal")))
+            for change in changes
+            if change.get("kind") == "meal_out" and change.get("from") in [day.isoformat() for day in days]
+        ]
+        return f"Away for: {', '.join(away)}." if away else "All meals are at home."
+
+    # Before Shabbos: candle lighting or the early time, the meals away and the oven.
     moment = at("shabbos_summary")
-    if on("shabbos_summary") and moment is not None and today.weekday() == THU:
-        candle = source.zman(tomorrow, "candle_lighting")
-        if candle is not None:
-            start = tomorrow_list.shabbos_start if tomorrow_list is not None else None
-            lines = [
+    if on("shabbos_summary") and moment is not None and erev.weekday() == THU + 1:
+        candle = source.zman(erev, "candle_lighting")
+        erev_list = list_of(erev)
+        start = erev_list.shabbos_start if erev_list is not None else None
+        # Sent on Friday itself, it has to come before Shabbos does.
+        if candle is not None and moment < min(candle, start or candle):
+            first = (
                 f"Early Shabbos: it starts at {says(start)}. Candle lighting is at {says(candle)}."
                 if start is not None and start < candle
                 else f"Candle lighting is at {says(candle)}."
-            ]
-            shabbos = tomorrow + timedelta(days=1)
-            away = [
-                _MEALS.get(str(change.get("meal")), str(change.get("meal")))
-                for change in changes
-                if change.get("kind") == "meal_out"
-                and change.get("from") in (tomorrow.isoformat(), shabbos.isoformat())
-            ]
-            lines.append(f"Away for: {', '.join(away)}." if away else "All meals are at home.")
-            words = " ".join(lines) + oven(tomorrow)
-            summary(moment, "This Shabbos", words)
+            )
+            summary(
+                moment,
+                "This Shabbos",
+                f"{first} {meals_away(erev, erev + timedelta(days=1))}{oven(erev)}",
+            )
+
+    # Before Yom Tov, as many days ahead: the same summary. Where Erev Yom Tov is a Friday the
+    # Shabbos summary says it; where it is itself Shabbos or Yom Tov there is none.
+    yom_tov = erev + timedelta(days=1)
+    if (
+        on("shabbos_summary")
+        and moment is not None
+        and erev.weekday() != THU + 1
+        and not is_holy(schedule, erev, source)
+        and _is_yom_tov(schedule, yom_tov, source)
+    ):
+        candle = source.zman(erev, "candle_lighting")
+        try:
+            name = day_name(resolve_schedule_day(schedule, yom_tov, source).day_id, house)
+        except Exception:  # noqa: BLE001 - the name is not worth losing the reminder for
+            name = "Yom Tov"
+        if candle is not None and moment < candle:
+            summary(
+                moment,
+                f"{name} is coming",
+                f"Candle lighting {when} is at {says(candle)}. {meals_away(erev, yom_tov)}{oven(erev)}",
+            )
 
     # Tomorrow is a day with a schedule of its own.
     moment = at("special_tomorrow")
@@ -452,45 +517,10 @@ def reminders(
 
     after = tomorrow + timedelta(days=1)
 
-    def meals_away(*days: date) -> str:
-        away = [
-            _MEALS.get(str(change.get("meal")), str(change.get("meal")))
-            for change in changes
-            if change.get("kind") == "meal_out" and change.get("from") in [day.isoformat() for day in days]
-        ]
-        return f"Away for: {', '.join(away)}." if away else "All meals are at home."
-
-    # The night before Erev Yom Tov: the same summary, for the coming Yom Tov (one notification
-    # with the Shabbos one: Nosson, 15 December 2026). On a Thursday the Shabbos summary says it.
-    moment = at("shabbos_summary")
-    if (
-        on("shabbos_summary")
-        and moment is not None
-        and today.weekday() != THU
-        and not is_holy(schedule, tomorrow, source)
-        and _is_yom_tov(schedule, after, source)
-    ):
-        candle = source.zman(tomorrow, "candle_lighting")
-        try:
-            name = day_name(resolve_schedule_day(schedule, after, source).day_id, house)
-        except Exception:  # noqa: BLE001 - the name is not worth losing the reminder for
-            name = "Yom Tov"
-        if candle is not None:
-            summary(
-                moment,
-                f"{name} is coming",
-                f"Candle lighting tomorrow is at {says(candle)}. {meals_away(tomorrow, after)}{oven(tomorrow)}",
-            )
-
-    # A meal marked away, or a night party, tonight.
+    # A night party tonight. (A meal away is in the summary: Nosson, 15 December 2026.)
     moment = at("tonight")
     if on("tonight") and moment is not None:
         lines = []
-        if any(
-            change.get("kind") == "meal_out" and change.get("meal") == "night" and change.get("from") == today.isoformat()
-            for change in changes
-        ):
-            lines.append("You are marked away for tonight's meal.")
         for change in changes:
             if (
                 change.get("kind") == "simcha"
@@ -502,21 +532,6 @@ def reminders(
                 break
         if lines:
             found.append(Reminder("tonight", moment, "Tonight", " ".join(lines)))
-
-    # Thursday night of a week Shabbos starts early.
-    moment = at("early_shabbos")
-    if on("early_shabbos") and moment is not None and today.weekday() == THU and tomorrow_list is not None:
-        candle = source.zman(tomorrow, "candle_lighting")
-        start = tomorrow_list.shabbos_start
-        if candle is not None and start is not None and start < candle:
-            found.append(
-                Reminder(
-                    "early_shabbos",
-                    moment,
-                    "Early Shabbos this week",
-                    f"Shabbos starts at {says(start)} tomorrow. Candle lighting is at {says(candle)}.",
-                )
-            )
 
     # The Thursday before the Shabbos before Shabbos Hagadol, where it is the client's to choose.
     moment = at("hagadol_choice")
@@ -536,7 +551,7 @@ def reminders(
                 Reminder(
                     "hagadol_choice",
                     moment,
-                    "Shabbos before Pesach",
+                    "Shabbos before Shabbos Hagadol",
                     "Choose by Friday whether this Shabbos runs like Shabbos Hagadol. It is in the app, under Shabbos before Pesach.",
                 )
             )

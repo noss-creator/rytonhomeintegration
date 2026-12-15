@@ -51,7 +51,7 @@ def test_settings_start_on_with_their_own_values():
     assert kept["hold"] is True
     assert set(kept["items"]) == {kind.id for kind in CATALOGUE}
     assert kept["items"]["candle_lighting"] == {"on": False, "minutes": 40}
-    assert kept["items"]["shabbos_summary"] == {"on": False, "at": "20:00", "repeat": False, "again": "22:00"}
+    assert kept["items"]["shabbos_summary"] == {"on": False, "day": "thu", "at": "20:00", "repeat": False, "again": "22:00"}
     assert not any(item["on"] for item in kept["items"].values())
 
 
@@ -80,7 +80,16 @@ def test_the_app_is_told_each_notification_and_its_settings():
     candle = next(item for group in told["groups"] for item in group["items"] if item["id"] == "candle_lighting")
     assert candle["on"] is True
     assert candle["fields"] == [
-        {"key": "minutes", "label": "Minutes before", "kind": "minutes", "value": 25, "low": 5, "high": 180}
+        {
+            "key": "minutes",
+            "label": "Warn me",
+            "kind": "minutes",
+            "value": 25,
+            "low": 5,
+            "high": 180,
+            "after": "minutes before candle lighting",
+            "step": 5,
+        }
     ]
 
 
@@ -116,6 +125,34 @@ def test_thursday_night_says_the_coming_shabbos():
     )
     assert "Away for: Friday night." in next(r for r in away if r.id == "shabbos_summary").body
     assert not [r for r in found(TUESDAY) if r.id == "shabbos_summary"]
+
+
+def test_the_summary_on_the_day_the_phone_chooses():
+    wednesday = THURSDAY - timedelta(days=1)
+    on_wed = {"items": {"shabbos_summary": {"day": "wed"}}}
+    assert [r.at for r in found(wednesday, on_wed) if r.id == "shabbos_summary"] == [at(wednesday, "20:00")]
+    assert not [r for r in found(THURSDAY, on_wed) if r.id == "shabbos_summary"]
+    # On Friday it has to come before Shabbos does: 8:00 PM is not sent, the morning is.
+    assert not [r for r in found(FRIDAY, {"items": {"shabbos_summary": {"day": "fri"}}}) if r.id == "shabbos_summary"]
+    morning = {"items": {"shabbos_summary": {"day": "fri", "at": "09:00"}}}
+    assert [r.at for r in found(FRIDAY, morning) if r.id == "shabbos_summary"] == [at(FRIDAY, "09:00")]
+    assert not [r for r in found(THURSDAY, morning) if r.id == "shabbos_summary"]
+
+
+def test_those_with_no_time_to_choose_go_at_their_own():
+    for kind in ("selichos_tomorrow", "holiday_tomorrow", "away_tomorrow", "change_ending", "change_ended"):
+        assert clean({"items": {kind: {"at": "23:00"}}})["items"][kind] == {"on": False}
+    tomorrow = (TUESDAY + timedelta(days=1)).isoformat()
+    yesterday = (TUESDAY - timedelta(days=1)).isoformat()
+    got = found(
+        TUESDAY,
+        changes=[
+            {"kind": "away", "from": tomorrow, "until": "2027-06-20"},
+            {"kind": "time", "automation": "night", "from": "2027-06-10", "until": yesterday},
+        ],
+    )
+    assert next(r for r in got if r.id == "away_tomorrow").at == at(TUESDAY, "20:00")
+    assert next(r for r in got if r.id == "change_ended").at == at(TUESDAY, "08:00")
 
 
 def test_the_night_before_a_planned_vacation_and_a_change_ending():
@@ -178,7 +215,8 @@ def test_a_meal_away_or_a_night_party_tonight():
     )
     tonight = next(r for r in got if r.id == "tonight")
     assert tonight.at == at(TUESDAY, "15:00")
-    assert "away for tonight's meal" in tonight.body and "night party is set for tonight until 1:00 AM" in tonight.body
+    # A meal away is in the summary, not here.
+    assert tonight.body == "A night party is set for tonight until 1:00 AM."
     assert "tonight" not in ids(TUESDAY)
 
 
@@ -230,7 +268,8 @@ def test_thursday_before_an_early_shabbos():
         today_list=build(schedule, THURSDAY),
         tomorrow_list=friday,
     )
-    assert "early_shabbos" in [r.id for r in got]
+    # It is in the summary: there is no notification of its own for it.
+    assert "Early Shabbos: it starts at" in next(r for r in got if r.id == "shabbos_summary").body
 
 
 def test_no_news_on_a_plain_week():
@@ -250,7 +289,11 @@ def test_every_notification_has_its_settings_and_a_group():
     listed = [item["id"] for group in told["groups"] for item in group["items"]]
     assert sorted(listed) == sorted(kind.id for kind in CATALOGUE)
     suspended = next(item for group in told["groups"] for item in group["items"] if item["id"] == "climate_suspended")
-    assert [field["kind"] for field in suspended["fields"]] == ["time", "days"]
+    assert [field["kind"] for field in suspended["fields"]] == ["days"]
+    summary = next(item for group in told["groups"] for item in group["items"] if item["id"] == "shabbos_summary")
+    day = summary["fields"][0]
+    assert day["kind"] == "choice" and [option["value"] for option in day["options"]] == ["wed", "thu", "fri"]
+    assert summary["fields"][-1]["needs"] == "repeat"
     assert clean({"items": {"climate_suspended": {"days": 99}}})["items"]["climate_suspended"]["days"] == 3
 
 
@@ -329,7 +372,7 @@ def test_the_shabbos_summary_a_second_time():
     first = next(r for r in twice if r.id == "shabbos_summary")
     assert again.at == at(THURSDAY, "21:45") and again.body == first.body
     kept = clean({"items": {"shabbos_summary": {"repeat": "yes"}}})["items"]["shabbos_summary"]
-    assert kept == {"on": False, "at": "20:00", "repeat": False, "again": "22:00"}
+    assert kept == {"on": False, "day": "thu", "at": "20:00", "repeat": False, "again": "22:00"}
 
 
 def test_a_cold_room_while_away_is_its_own_problem():

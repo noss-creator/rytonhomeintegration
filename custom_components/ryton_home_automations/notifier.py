@@ -196,7 +196,7 @@ class Notifier:
         for entity_id in suspended:
             since.setdefault(entity_id, today.isoformat())
         item = notify.clean(phone.get("settings"))["items"]["climate_suspended"]
-        clock = notify._clock(item.get("at"))  # noqa: SLF001
+        clock = notify._clock(notify.KINDS["climate_suspended"].fixed)  # noqa: SLF001
         if not item["on"] or clock is None:
             return []
         long = [
