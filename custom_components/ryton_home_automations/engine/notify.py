@@ -10,7 +10,7 @@ off: a phone gets only the ones its owner turned on.
 Built in integration 0.54.0: the Shabbos summary on Thursday night, the
 candle lighting reminder, a special day tomorrow, vacation mode starting
 tomorrow, a temporary change ending tomorrow, the problems, and the two from
-the installer. Added in 0.55.0: the Yom Tov summary, a meal away or a party
+the installer. Added in 0.55.0: the Yom Tov summary (since 0.57.0 one notification with the Shabbos summary), a meal away or a party
 tonight, early Shabbos this week, the Shabbos before Pesach to choose,
 Selichos starting, a legal holiday tomorrow, vacation mode ended or on with
 Shabbos coming, a change that ended, a climate device left suspended, and a
@@ -85,8 +85,8 @@ CATALOGUE: tuple[Kind, ...] = (
     Kind(
         "shabbos_summary",
         "before",
-        "Shabbos summary",
-        "On Thursday night: candle lighting, whether Shabbos is early, the meals marked away and the oven's times. It can be sent a second time on Thursday.",
+        "Shabbos and Yom Tov summary",
+        "The night before Erev Shabbos or Erev Yom Tov: candle lighting, whether Shabbos is early, the meals marked away and the oven's times. It can be sent a second time that night.",
         (
             _AT_NIGHT,
             Field("repeat", "Send it a second time", "switch", False),
@@ -99,13 +99,6 @@ CATALOGUE: tuple[Kind, ...] = (
         "Candle lighting",
         "So many minutes before Shabbos or Yom Tov comes in.",
         (Field("minutes", "Minutes before", "minutes", 40, 5, 180),),
-    ),
-    Kind(
-        "yom_tov_summary",
-        "before",
-        "Yom Tov summary",
-        "Two nights before Yom Tov: candle lighting on Erev Yom Tov, and the meals marked away.",
-        (_AT_NIGHT,),
     ),
     Kind(
         "tonight",
@@ -411,6 +404,15 @@ def reminders(
                 )
             )
 
+    def summary(first: datetime, title: str, words: str) -> None:
+        """The summary, and a second time that night where the phone asks for it."""
+        found.append(Reminder("shabbos_summary", first, title, words))
+        again = _clock(kept["shabbos_summary"].get("again"))
+        if kept["shabbos_summary"].get("repeat") is True and again is not None:
+            second = datetime.combine(today, again, tz)
+            if second != first:
+                found.append(Reminder("shabbos_summary_again", second, title, words))
+
     # Thursday night: the coming Shabbos.
     moment = at("shabbos_summary")
     if on("shabbos_summary") and moment is not None and today.weekday() == THU:
@@ -431,13 +433,7 @@ def reminders(
             ]
             lines.append(f"Away for: {', '.join(away)}." if away else "All meals are at home.")
             words = " ".join(lines) + oven(tomorrow)
-            found.append(Reminder("shabbos_summary", moment, "This Shabbos", words))
-            # A second time on Thursday, where the phone asks for it.
-            again = _clock(kept["shabbos_summary"].get("again"))
-            if kept["shabbos_summary"].get("repeat") is True and again is not None:
-                second = datetime.combine(today, again, tz)
-                if second != moment:
-                    found.append(Reminder("shabbos_summary_again", second, "This Shabbos", words))
+            summary(moment, "This Shabbos", words)
 
     # Tomorrow is a day with a schedule of its own.
     moment = at("special_tomorrow")
@@ -464,10 +460,11 @@ def reminders(
         ]
         return f"Away for: {', '.join(away)}." if away else "All meals are at home."
 
-    # Two nights before Yom Tov: the coming Yom Tov. On a Thursday the Shabbos summary says it.
-    moment = at("yom_tov_summary")
+    # The night before Erev Yom Tov: the same summary, for the coming Yom Tov (one notification
+    # with the Shabbos one: Nosson, 15 December 2026). On a Thursday the Shabbos summary says it.
+    moment = at("shabbos_summary")
     if (
-        on("yom_tov_summary")
+        on("shabbos_summary")
         and moment is not None
         and today.weekday() != THU
         and not is_holy(schedule, tomorrow, source)
@@ -479,13 +476,10 @@ def reminders(
         except Exception:  # noqa: BLE001 - the name is not worth losing the reminder for
             name = "Yom Tov"
         if candle is not None:
-            found.append(
-                Reminder(
-                    "yom_tov_summary",
-                    moment,
-                    f"{name} is coming",
-                    f"Candle lighting tomorrow is at {says(candle)}. {meals_away(tomorrow, after)}{oven(tomorrow)}",
-                )
+            summary(
+                moment,
+                f"{name} is coming",
+                f"Candle lighting tomorrow is at {says(candle)}. {meals_away(tomorrow, after)}{oven(tomorrow)}",
             )
 
     # A meal marked away, or a night party, tonight.

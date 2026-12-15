@@ -275,12 +275,19 @@ def test_two_nights_before_yom_tov():
         today_list=None,
         tomorrow_list=None,
     )
-    summary = next(r for r in got if r.id == "yom_tov_summary")
+    summary = next(r for r in got if r.id == "shabbos_summary")
     assert summary.at == at(tuesday, "20:00")
     assert "Pesach" in summary.title and "Candle lighting tomorrow is at 7:20 PM" in summary.body
     # The night before Erev Yom Tov is not two nights before, and a plain week has none.
     later = reminders(all_on(), schedule=schedule, today=date(2027, 4, 21), source=source, tz=TZ, today_list=None, tomorrow_list=None)
-    assert "yom_tov_summary" not in [r.id for r in later]
+    assert "shabbos_summary" not in [r.id for r in later]
+    # It is the Shabbos summary's own notification: off with it, and sent a second time with it.
+    kept = all_on({"items": {"shabbos_summary": {"repeat": True, "again": "22:00"}}})
+    twice = reminders(kept, schedule=schedule, today=tuesday, source=source, tz=TZ, today_list=None, tomorrow_list=None)
+    assert next(r for r in twice if r.id == "shabbos_summary_again").at == at(tuesday, "22:00")
+    kept["items"]["shabbos_summary"]["on"] = False
+    none = reminders(kept, schedule=schedule, today=tuesday, source=source, tz=TZ, today_list=None, tomorrow_list=None)
+    assert not [r for r in none if r.id.startswith("shabbos_summary")]
 
 
 def test_the_ovens_times_are_read_off_the_days_lists():
