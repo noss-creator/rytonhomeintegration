@@ -767,11 +767,13 @@ class Scheduler:
         found: list[dict[str, Any]] = []
         # Its own list, with the shades: the house's rooms hold only what "everything off"
         # switches, so no shade was found there and none closed (seen by Nosson, 16 December 2026).
+        house: dict[str, list[str]] = {room: list(ids) for room, ids in self._house_rooms().items()}
         try:
-            house = self.all_off_rooms() if self.all_off_rooms else self._house_rooms()
+            for room, ids in (self.all_off_rooms() if self.all_off_rooms else {}).items():
+                known = house.setdefault(room, [])
+                known.extend(entity_id for entity_id in ids if entity_id not in known)
         except Exception:  # noqa: BLE001
-            _LOGGER.exception("The house's lights and shades could not be read")
-            house = self._house_rooms()
+            _LOGGER.exception("The house's shades could not be read")
         for room, entities in house.items():
             if rooms is not None and room not in rooms:
                 continue
