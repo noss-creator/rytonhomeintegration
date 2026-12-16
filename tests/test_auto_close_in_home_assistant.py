@@ -124,8 +124,11 @@ async def test_a_gate_kept_open_for_a_while_closes_after_it(house):
     await house.move_to(NOW + timedelta(minutes=29))
     await house.hass.async_block_till_done()
     assert closed == []
-    # The time is up: still open, it closes after its usual wait.
-    await house.move_to(NOW + timedelta(minutes=30, seconds=31))
+    # The time is up: still open, it closes after its usual wait, counted from then.
+    await house.move_to(NOW + timedelta(minutes=30, seconds=1))
+    await house.hass.async_block_till_done()
+    assert closed == []
+    await house.move_to(NOW + timedelta(minutes=30, seconds=40))
     await house.hass.async_block_till_done()
     assert closed == [GATE]
 
