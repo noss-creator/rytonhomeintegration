@@ -1002,6 +1002,25 @@ async def test_a_phone_deletes_the_account_with_its_password(
     assert not await gets_in(client, first)
 
 
+async def test_a_signed_in_phone_has_its_home_vouch_for_it(paired, hass_client_no_auth, hass_ws_client, aioclient_mock):
+    """The home leaves the email's proof for a phone that gives the right password, and for no other."""
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    first = await first_phone(hass, client)
+    socket = await hass_ws_client(hass, first["access_token"])
+    before = len(calls_to(aioclient_mock, "automations_put_email_proof"))
+
+    await socket.send_json({"id": 1, "type": f"{DOMAIN}/app/vouch", "password": "not it"})
+    answer = await socket.receive_json()
+    assert answer["success"] is False and answer["error"]["code"] == "wrong"
+    assert len(calls_to(aioclient_mock, "automations_put_email_proof")) == before
+
+    await socket.send_json({"id": 2, "type": f"{DOMAIN}/app/vouch", "password": PASSWORD})
+    proof = (await socket.receive_json())["result"]["proof"]
+    left = calls_to(aioclient_mock, "automations_put_email_proof")[-1]
+    assert left["email"] == EMAIL and left["proof"] == proof and len(proof) >= 32
+
+
 async def test_a_phone_checks_and_sets_the_password(paired, hass_client_no_auth, hass_ws_client):
     hass = paired.hass
     client = await hass_client_no_auth()

@@ -896,6 +896,22 @@ class AppAccount:
         self._door.right_password()
         return person
 
+    async def async_vouch(self, user_id: str | None, password: Any) -> dict[str, Any]:
+        """A signed-in phone gives its password: the home notes on the website that it is this person's.
+
+        The phone shows the proof to the account's other homes, which sign it
+        in with the password and that proof and email no code: a home added
+        to the account shows up on every phone of it, and a code typed on one
+        phone opens the home on the others (Nosson, 16 December 2026). It is
+        the proof an emailed code leaves, and like it is never taken without
+        the right password. Not for a kiosk. Integration 0.58.0.
+        """
+        person = await self.async_check_own_password(user_id, password)
+        proof = await self._async_leave_proof(person)
+        if proof is None:
+            raise AccountError("failed", "This home could not reach the Ryton Home website just now.")
+        return {"proof": proof}
+
     async def async_set_password(
         self, user_id: str | None, password: Any, if_at: Any = _ANY_TIME
     ) -> int:
@@ -1136,6 +1152,26 @@ async def ws_app_check_password(
 
 
 @websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/app/vouch", vol.Required("password"): str}
+)
+@websocket_api.async_response
+async def ws_app_vouch(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """A phone of the account, with its password, has this home say so to the account's other homes."""
+    account: AppAccount | None = hass.data.get(DATA_APP)
+    if account is None:
+        connection.send_error(msg["id"], "not_ready", _NOT_READY.message)
+        return
+    try:
+        answer = await account.async_vouch(connection.user.id if connection.user else None, msg["password"])
+    except AccountError as err:
+        connection.send_error(msg["id"], err.code, err.message)
+        return
+    connection.send_result(msg["id"], answer)
+
+
+@websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/app/set_password",
         vol.Required("password"): str,
@@ -1260,6 +1296,7 @@ def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
     websocket_api.async_register_command(hass, ws_app_delete_account)
     websocket_api.async_register_command(hass, ws_app_check_password)
     websocket_api.async_register_command(hass, ws_app_set_password)
+    websocket_api.async_register_command(hass, ws_app_vouch)
     websocket_api.async_register_command(hass, ws_app_people)
     websocket_api.async_register_command(hass, ws_app_add_person)
     websocket_api.async_register_command(hass, ws_app_remove_person)
