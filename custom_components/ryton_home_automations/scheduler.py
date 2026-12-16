@@ -139,6 +139,8 @@ class Scheduler:
         # Says which entities each room has that are switched on and off.
         # It is what "everything off" switches off when away mode starts.
         self.house_rooms: Callable[[], Mapping[str, Collection[str]]] | None = None
+        self.all_off_rooms: Callable[[], Mapping[str, Collection[str]]] | None = None
+        self._all_off_task: asyncio.Task | None = None
         self._run_through: asyncio.Task[None] | None = None
         self.problems: deque[dict[str, str]] = deque(maxlen=50)
         self._listeners: list[Callable[[], Awaitable[None]]] = []
@@ -751,9 +753,26 @@ class Scheduler:
         is any cover that is not a garage door, a gate or a door: those are
         never closed by this (Nosson, 16 December 2026). Each is held so until
         the time, marked so that the whole of it can be cancelled at once.
+
+        The house runs it by itself, as it runs an automation (Nosson, 16
+        December 2026): the settings for a while are kept first, so that it
+        can be cancelled from that moment, the caller is answered at once, and
+        the lights and shades are then set in order with the house's pause. The
+        app closing changes nothing. Cancelled before it is done, it stops
+        there, and what it reached goes back with the rest.
         """
+        now = dt_util.now()
+        if ends_at <= now:
+            raise ChangeError("That time has already passed")
         found: list[dict[str, Any]] = []
-        for room, entities in self._house_rooms().items():
+        # Its own list, with the shades: the house's rooms hold only what "everything off"
+        # switches, so no shade was found there and none closed (seen by Nosson, 16 December 2026).
+        try:
+            house = self.all_off_rooms() if self.all_off_rooms else self._house_rooms()
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("The house's lights and shades could not be read")
+            house = self._house_rooms()
+        for room, entities in house.items():
             if rooms is not None and room not in rooms:
                 continue
             for entity_id in entities:
@@ -765,7 +784,57 @@ class Scheduler:
                     kind = state.attributes.get("device_class") if state else None
                     if kind not in ("garage", "gate", "door"):
                         found.append({"room": room, "entity_id": entity_id, "action": {"state": "closed"}})
-        return await self.async_set_entities(found, {"state": "off"}, ends_at, by=ALL_OFF)
+        if not found:
+            return {"ok": True, "set": 0, "failing": []}
+        # One still running gives way to the new one.
+        await self._async_stop_all_off()
+        tz = ZoneInfo(self.hass.config.time_zone)
+        todo: dict[str, dict[str, Any]] = {}
+        ids = {one["entity_id"] for one in found}
+        self.changes = [c for c in self.changes if not (c.get("kind") == HOLD and c.get("entity") in ids)]
+        for one in found:
+            entity_id, room = one["entity_id"], one["room"]
+            todo.setdefault(room, {"entities": {}})["entities"][entity_id] = dict(one["action"])
+            state = self.hass.states.get(entity_id)
+            before = action_from_state(entity_id, state.state if state else None, state.attributes if state else {})
+            change: dict[str, Any] = {
+                "from": schedule_date(now, self.schedule, tz).isoformat(),
+                "until": schedule_date(ends_at, self.schedule, tz).isoformat(),
+                "days": "all",
+                "kind": HOLD,
+                "room": room,
+                "entity": entity_id,
+                "action": dict(one["action"]),
+                "starts_at": now.astimezone(tz).isoformat(),
+                "ends_at": ends_at.astimezone(tz).isoformat(timespec="seconds"),
+                "id": uuid.uuid4().hex[:8],
+                "made_at": now.isoformat(timespec="seconds"),
+                "by": ALL_OFF,
+            }
+            if before is not None:
+                change["before"] = before
+            check_change(change)
+            self.changes.append(change)
+        await self._async_save_changes()
+        await self._async_changes_made()
+        self._all_off_task = self.hass.async_create_task(
+            self._async_carry_out(todo, f"All off: {len(found)} lights and shades", check_wait=APP_CHECK_SECONDS)
+        )
+        return {"ok": True, "set": len(found), "started": True, "failing": []}
+
+    async def _async_stop_all_off(self) -> None:
+        """Stop an "All off" that is still setting its lights and shades, where one is."""
+        task = getattr(self, "_all_off_task", None)
+        self._all_off_task = None
+        if task is None or task.done():
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:  # noqa: BLE001 - whatever it met, it is stopped
+            _LOGGER.exception("All off stopped with an error")
 
     async def async_cancel_all_off(self, rooms: Collection[str] | None = None) -> int:
         """End "All off" now, in the rooms given or everywhere: each goes back as at its end. How many."""
@@ -776,6 +845,8 @@ class Scheduler:
         ]
         if not held:
             return 0
+        # One still running stops where it is: the rest of its lights and shades are not set.
+        await self._async_stop_all_off()
         ids = {f"hold#{c['id']}" for c in held}
         back: dict[str, dict[str, Any]] = {}
         try:

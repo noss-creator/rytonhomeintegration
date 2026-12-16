@@ -40,7 +40,7 @@ from .engine.preview import (
 from .engine.changes import ChangeError, dates_between
 from .engine.day_list import build_day_list, resolve_schedule_day
 from .engine.run_through import automations_of_dates, every_automation
-from .engine.sync_logic import on_off_rooms
+from .engine.sync_logic import on_off_rooms, rooms_with
 from .engine.time_resolver import ScheduleError
 from .scheduler import ENGINE_ERRORS, Scheduler
 from .sync import Syncer
@@ -276,6 +276,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     syncer = Syncer(hass, entry, scheduler)
     await syncer.async_load()
     scheduler.house_rooms = lambda: on_off_rooms(syncer.inventory())
+    # All off: the lights and the shades. Shades are not among what "everything off" switches.
+    scheduler.all_off_rooms = lambda: rooms_with(syncer.inventory(), ("light", "cover"))
     # The schedule's own scenes are offered from the stored schedule.
     entry.runtime_data = scheduler
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

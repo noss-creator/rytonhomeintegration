@@ -50,6 +50,23 @@ def accept_schedule(
 ON_OFF_DOMAINS = ("light", "switch", "input_boolean", "fan")
 
 
+def rooms_with(inventory: Mapping[str, Any], domains: Collection[str]) -> dict[str, list[str]]:
+    """Each room of the house with its entities of the kinds given."""
+    rooms = [
+        room
+        for floor in [*inventory.get("floors", []), {"rooms": inventory.get("rooms_with_no_floor", [])}]
+        for room in floor.get("rooms", [])
+    ]
+    return {
+        room["id"]: [
+            entity["entity_id"]
+            for entity in room.get("entities", [])
+            if entity["entity_id"].split(".", 1)[0] in domains
+        ]
+        for room in rooms
+    }
+
+
 def on_off_rooms(inventory: Mapping[str, Any]) -> dict[str, list[str]]:
     """Each room of the house with its entities that are switched on and off.
 

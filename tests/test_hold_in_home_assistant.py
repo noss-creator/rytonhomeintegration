@@ -194,3 +194,28 @@ async def test_all_off_is_one_request_and_is_cancelled_as_one(house):
     assert ended == {"ended": 2}
     # The schedule never set them: each goes back to how it was, on.
     assert sorted(house.light_calls) == [(DEN, "turn_on"), (HALL, "turn_on")]
+
+
+async def test_all_off_answers_at_once_and_a_cancel_stops_it(house):
+    """Nosson, 16 December 2026: the house runs All off by itself; cancelled before it is done, all goes back."""
+    await _start(house, make_schedule())
+    answer = await house.hass.services.async_call(
+        DOMAIN, "all_off", {"rooms": ["den", "hall"], "minutes": 360}, blocking=True, return_response=True
+    )
+    # Answered before the lights are set: they are set by the house afterwards.
+    assert answer["ok"] is True and answer["started"] is True and answer["set"] == 2
+    # Cancelled at once, while it is still running.
+    ended = await house.hass.services.async_call(
+        DOMAIN, "cancel_all_off", {}, blocking=True, return_response=True
+    )
+    await house.hass.async_block_till_done()
+    assert ended == {"ended": 2}
+    # Whatever it reached, each light's last word is to go back on.
+    last = {}
+    for entity, call in house.light_calls:
+        last[entity] = call
+    assert last == {DEN: "turn_on", HALL: "turn_on"}
+    listed = await house.hass.services.async_call(
+        DOMAIN, "list_changes", {}, blocking=True, return_response=True
+    )
+    assert not [c for c in listed["changes"] if c.get("kind") == "hold"]

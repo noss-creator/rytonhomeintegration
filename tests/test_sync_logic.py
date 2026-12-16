@@ -247,3 +247,20 @@ def test_the_sensors_a_climate_device_can_go_by_are_sent():
         {"entity_id": "sensor.den_humidity", "name": "sensor.den_humidity", "area_id": "den", "measures": "humidity"},
         {"entity_id": "sensor.den_temperature", "name": "Den", "area_id": "den", "measures": "temperature"},
     ]
+
+
+def test_all_off_finds_the_shades_as_well_as_the_lights():
+    """All off closed no shade: it looked in the list of what "everything off" switches (16 December 2026)."""
+    from engine.sync_logic import on_off_rooms, rooms_with
+
+    inventory = {
+        "floors": [{"rooms": [{"id": "den", "entities": [
+            {"entity_id": "light.den"}, {"entity_id": "cover.den_shade"}, {"entity_id": "switch.den_fan"},
+        ]}]}],
+        "rooms_with_no_floor": [{"id": "porch", "entities": [{"entity_id": "cover.porch_shade"}]}],
+    }
+    assert rooms_with(inventory, ("light", "cover")) == {
+        "den": ["light.den", "cover.den_shade"],
+        "porch": ["cover.porch_shade"],
+    }
+    assert on_off_rooms(inventory) == {"den": ["light.den", "switch.den_fan"], "porch": []}
