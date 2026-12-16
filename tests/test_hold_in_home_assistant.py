@@ -8,7 +8,7 @@ pytest.importorskip("pytest_homeassistant_custom_component.common")
 
 from custom_components.ryton_home_automations.const import DOMAIN  # noqa: E402
 
-from .test_away_in_home_assistant import DEN, _start  # noqa: E402
+from .test_away_in_home_assistant import DEN, HALL, _start  # noqa: E402
 from .test_day_list import make_schedule  # noqa: E402
 from .test_time_travel import (  # noqa: E402, F401
     START,
@@ -143,3 +143,22 @@ async def test_an_entity_hidden_in_the_app_is_marked_and_can_be_brought_back(hou
         DOMAIN, "set_entity_hidden", {"entity_id": DEN, "hidden": False}, blocking=True
     )
     assert "hidden_here" not in await den_light()
+
+
+async def test_many_entities_are_set_in_one_request_and_held_together(house):
+    """As "All lights off": each light off, one setting for a while kept for each, in one call."""
+    await _start(house, night_switches_the_den_off())
+    answer = await house.hass.services.async_call(
+        DOMAIN,
+        "set_entities",
+        {
+            "entities": [{"room": "den", "entity_id": DEN}, {"room": "hall", "entity_id": HALL}],
+            "action": {"state": "off"},
+            "minutes": 360,
+        },
+        blocking=True,
+        return_response=True,
+    )
+    await house.hass.async_block_till_done()
+    assert answer["ok"] is True and answer["set"] == 2 and answer["failing"] == []
+    assert sorted(house.light_calls) == [(DEN, "turn_off"), (HALL, "turn_off")]

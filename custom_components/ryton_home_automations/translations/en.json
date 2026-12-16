@@ -195,6 +195,28 @@
         }
       }
     },
+    "set_entities": {
+      "name": "Set many entities now",
+      "description": "Sets many entities the same way in one request, as the Ryton Home app's \"All lights off\" does. With a number of minutes or a time, no automation sets them until then.",
+      "fields": {
+        "entities": {
+          "name": "Entities",
+          "description": "Each as {\"room\": \"den\", \"entity_id\": \"light.den\"}."
+        },
+        "action": {
+          "name": "Setting",
+          "description": "What to set each to, as in the schedule: {\"state\": \"off\"} and so on."
+        },
+        "minutes": {
+          "name": "For so many minutes",
+          "description": "How long they are held so."
+        },
+        "until": {
+          "name": "Until a time",
+          "description": "The clock time they are held until."
+        }
+      }
+    },
     "set_entity": {
       "name": "Set an entity now",
       "description": "Sets one entity now, as the Ryton Home app does. With a number of minutes or a time, no automation sets it until then, and then it goes back to what it would have been; with neither, it stays until the schedule next sets it.",

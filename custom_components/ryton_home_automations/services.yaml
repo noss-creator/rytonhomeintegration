@@ -153,6 +153,27 @@ start_away:
 
 end_away:
 
+set_entities:
+  fields:
+    entities:
+      required: true
+      selector:
+        object:
+    action:
+      required: true
+      selector:
+        object:
+    minutes:
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 1440
+    until:
+      required: false
+      selector:
+        time:
+
 set_entity:
   fields:
     room:

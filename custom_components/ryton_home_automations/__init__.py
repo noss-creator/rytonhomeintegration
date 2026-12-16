@@ -69,6 +69,7 @@ SERVICE_RESUME_CLIMATE = "resume_climate"
 SERVICE_SET_CLIMATE = "set_climate"
 # One entity set from the app, now or for a while.
 SERVICE_SET_ENTITY = "set_entity"
+SERVICE_SET_ENTITIES = "set_entities"
 SERVICE_END_HOLD = "end_hold"
 # The Ryton Home app's account, for administrators only.
 SERVICE_APP_STATUS = "app_status"
@@ -120,6 +121,18 @@ SET_ENTITY_SCHEMA = vol.Schema(
         vol.Exclusive("until", "while"): cv.time,
         # The code of a lock or an alarm, typed in the app for this one command. Kept nowhere.
         vol.Optional("code"): vol.All(cv.string, vol.Length(min=1, max=64)),
+    }
+)
+SET_ENTITIES_SCHEMA = vol.Schema(
+    {
+        # Many entities set the same way in one request, as "All lights off".
+        vol.Required("entities"): vol.All(
+            [vol.Schema({vol.Required("room"): cv.string, vol.Required("entity_id"): cv.entity_id})],
+            vol.Length(min=1, max=500),
+        ),
+        vol.Required("action"): vol.All(dict, vol.Length(min=1)),
+        vol.Exclusive("minutes", "while"): vol.All(vol.Coerce(int), vol.Range(min=1, max=1440)),
+        vol.Exclusive("until", "while"): cv.time,
     }
 )
 END_HOLD_SCHEMA = vol.Schema({vol.Required("entity_id"): cv.entity_id})
@@ -474,6 +487,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # "ok": whether the device took it within its three tries; "change": a setting for a while.
         return made
 
+    async def handle_set_entities(call: ServiceCall) -> ServiceResponse:
+        """Set many entities the same way in one request, from the app."""
+        now = dt_util.now()
+        ends_at = None
+        if "minutes" in call.data:
+            ends_at = now + timedelta(minutes=call.data["minutes"])
+        elif "until" in call.data:
+            local = now.astimezone(ZoneInfo(hass.config.time_zone))
+            ends_at = local.replace(
+                hour=call.data["until"].hour, minute=call.data["until"].minute, second=0, microsecond=0
+            )
+            if ends_at <= now:
+                ends_at += timedelta(days=1)
+        try:
+            return await scheduler.async_set_entities(call.data["entities"], call.data["action"], ends_at)
+        except ChangeError as err:
+            raise ServiceValidationError(f"They were not set: {err}") from err
+        except ENGINE_ERRORS as err:
+            raise HomeAssistantError(f"They were not set: {err}") from err
+
     async def handle_end_hold(call: ServiceCall) -> ServiceResponse:
         """End a setting for a while now: the entity goes back to the schedule."""
         return {"ended": await scheduler.async_end_hold(call.data["entity_id"])}
@@ -648,6 +681,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         (SERVICE_SET_ROOM_NIGHT, handle_set_room_night, ROOM_NIGHT_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_END_AWAY, handle_end_away, None, SupportsResponse.OPTIONAL),
         (SERVICE_SET_ENTITY, handle_set_entity, SET_ENTITY_SCHEMA, SupportsResponse.OPTIONAL),
+        (SERVICE_SET_ENTITIES, handle_set_entities, SET_ENTITIES_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_END_HOLD, handle_end_hold, END_HOLD_SCHEMA, SupportsResponse.OPTIONAL),
         (
             SERVICE_SUSPEND_CLIMATE,
@@ -746,6 +780,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         SERVICE_START_AWAY,
         SERVICE_END_AWAY,
         SERVICE_SET_ENTITY,
+        SERVICE_SET_ENTITIES,
         SERVICE_END_HOLD,
         SERVICE_SET_ROOM_NIGHT,
         SERVICE_SUSPEND_CLIMATE,

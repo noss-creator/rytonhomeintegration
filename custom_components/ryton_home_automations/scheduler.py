@@ -641,6 +641,82 @@ class Scheduler:
             change["before"] = before
         return {"ok": True, "change": await self.async_add_change(change)}
 
+    async def async_set_entities(
+        self,
+        entities: Collection[Mapping[str, Any]],
+        action: Mapping[str, Any],
+        ends_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Set many entities the same way in one go, from the app: as "All lights off".
+
+        Each is ``{"room": ..., "entity_id": ...}``. They are set as an
+        automation sets its entities, in the house's groups with its pause
+        between them, and checked together; the settings for a while are kept
+        together, and the day's list is fixed again once. Asked for one at a
+        time, 51 lights took over three minutes, most of it fixing the list 51
+        times (seen in the test house, 16 December 2026). Returns whether all
+        took (``ok``), how many did (``set``), and a line for each that did not.
+        No code goes with it: a lock or an alarm is set one at a time.
+        """
+        now = dt_util.now()
+        if ends_at is not None and ends_at <= now:
+            raise ChangeError("That time has already passed")
+        rooms: dict[str, dict[str, Any]] = {}
+        room_of: dict[str, str] = {}
+        before: dict[str, Any] = {}
+        for one in entities:
+            room, entity_id = str(one.get("room")), str(one.get("entity_id"))
+            if entity_id.startswith("scene."):
+                raise ChangeError("A scene cannot be set from here")
+            if entity_id in room_of:
+                continue
+            room_of[entity_id] = room
+            rooms.setdefault(room, {"entities": {}})["entities"][entity_id] = dict(action)
+            state = self.hass.states.get(entity_id)
+            before[entity_id] = action_from_state(
+                entity_id, state.state if state else None, state.attributes if state else {}
+            )
+        if not room_of:
+            return {"ok": True, "set": 0, "failing": []}
+        try:
+            # A setting the house cannot understand is refused at once.
+            plan_steps(rooms)
+        except ScheduleError as err:
+            raise ChangeError(str(err)) from err
+        failing = await self._async_carry_out(
+            rooms, f"Set from the app: {len(room_of)} devices", check_wait=APP_CHECK_SECONDS
+        )
+        # Each line starts with the entity it is about.
+        failed = {line.split(":", 1)[0].strip() for line in failing}
+        took = [entity_id for entity_id in room_of if entity_id not in failed]
+        held = [c for c in self.changes if c.get("kind") == HOLD and c.get("entity") in took]
+        self.changes = [c for c in self.changes if c not in held]
+        if ends_at is not None:
+            tz = ZoneInfo(self.hass.config.time_zone)
+            for entity_id in took:
+                change: dict[str, Any] = {
+                    "from": schedule_date(now, self.schedule, tz).isoformat(),
+                    "until": schedule_date(ends_at, self.schedule, tz).isoformat(),
+                    "days": "all",
+                    "kind": HOLD,
+                    "room": room_of[entity_id],
+                    "entity": entity_id,
+                    "action": dict(action),
+                    "starts_at": now.astimezone(tz).isoformat(),
+                    "ends_at": ends_at.astimezone(tz).isoformat(timespec="seconds"),
+                    "id": uuid.uuid4().hex[:8],
+                    "made_at": now.isoformat(timespec="seconds"),
+                }
+                if before.get(entity_id) is not None:
+                    change["before"] = before[entity_id]
+                check_change(change)
+                self.changes.append(change)
+        if held or (ends_at is not None and took):
+            # Kept together, and the day's list fixed again once.
+            await self._async_save_changes()
+            await self._async_changes_made()
+        return {"ok": not failing, "set": len(took), "failing": failing}
+
     async def async_end_hold(self, entity_id: str) -> bool:
         """End a setting for a while now: the entity goes back as it would at its end."""
         held = [c for c in self.changes if c.get("kind") == HOLD and c.get("entity") == entity_id]

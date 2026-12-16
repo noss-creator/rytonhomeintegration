@@ -40,3 +40,4 @@ jobs:
           tests/test_auto_close_in_home_assistant.py
           tests/test_climate_in_home_assistant.py
           tests/test_app_in_home_assistant.py tests/test_notify_in_home_assistant.py
+          tests/test_hold_in_home_assistant.py tests/test_when_on_in_home_assistant.py
