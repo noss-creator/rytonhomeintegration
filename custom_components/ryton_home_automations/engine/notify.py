@@ -325,6 +325,48 @@ def sample(kind: Any) -> tuple[str, str] | None:
     return f"Test: {title}", body
 
 
+def next_summary(
+    settings: Any,
+    *,
+    schedule: Mapping[str, Any],
+    lists: Iterable[DayList],
+    source: CalendarSource,
+    tz: ZoneInfo,
+    changes: Iterable[Mapping[str, Any]] = (),
+) -> Reminder | None:
+    """The next Shabbos and Yom Tov summary this phone will really get, from the home's own days.
+
+    For the app's Test button (Nosson, 16 December 2026: the summary's test
+    reads the home's real data; the other tests stay made-up examples): the
+    coming Shabbos's or Yom Tov's own candle lighting, early time, meals
+    marked away and oven times, on the day and at the time the phone chose.
+    It is looked for on each of the dates given, as if it were switched on.
+    """
+    kept = clean(settings)
+    kept["items"]["shabbos_summary"]["on"] = True
+    by_date = {one.date: one for one in lists}
+    changes = list(changes)
+    for day in sorted(by_date):
+        try:
+            due = reminders(
+                kept,
+                schedule=schedule,
+                today=day,
+                source=source,
+                tz=tz,
+                today_list=by_date[day],
+                tomorrow_list=by_date.get(day + timedelta(days=1)),
+                changes=changes,
+                coming=[by_date[later] for later in sorted(by_date) if day < later <= day + timedelta(days=5)],
+            )
+        except Exception:  # noqa: BLE001 - a date that cannot be worked out is passed over
+            continue
+        for reminder in due:
+            if reminder.id == "shabbos_summary":
+                return reminder
+    return None
+
+
 def _clock(text: Any) -> time | None:
     """A clock time written "20:00", or None where it is not one."""
     if not isinstance(text, str) or len(text) != 5 or text[2] != ":":

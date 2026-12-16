@@ -28,8 +28,10 @@ from homeassistant.helpers.event import async_track_point_in_time
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .calendar_reader import async_read_calendar
 from .const import DOMAIN
 from .engine import notify
+from .engine.preview import LOOK_AHEAD_DAYS, LOOK_BACK_DAYS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -283,10 +285,50 @@ class Notifier:
         words = notify.sample(kind)
         if words is None:
             return "unknown"
-        if not (self._kept["phones"].get(phone_id) or {}).get("token"):
+        phone = self._kept["phones"].get(phone_id) or {}
+        if not phone.get("token"):
             return "no_address"
+        if kind == "shabbos_summary":
+            # The summary's test is the real one: this week's own times and meals. The other
+            # tests are made-up examples (Nosson, 16 December 2026).
+            try:
+                words = await self._async_real_summary(phone) or words
+            except Exception:  # noqa: BLE001 - the test is still sent, as the example
+                _LOGGER.exception("The summary's test could not be read from the home's days")
         await self._async_push([(phone_id, words[0], words[1])])
         return "sent"
+
+    async def _async_real_summary(self, phone: dict[str, Any]) -> tuple[str, str] | None:
+        """The next summary as this phone will really get it, or None where it cannot be told."""
+        scheduler = self.scheduler
+        lists = list(scheduler.day_lists)
+        if scheduler.schedule is None or not lists:
+            return None
+        tz = ZoneInfo(self.hass.config.time_zone)
+        today = lists[-1].date
+        # A Shabbos is never more than a week off; two more days for a summary sent on Wednesday.
+        last = today + timedelta(days=10)
+        found = list(await scheduler.async_day_lists(today, last))
+        if not found:
+            return None
+        calendar = await async_read_calendar(
+            self.hass, today - timedelta(days=LOOK_BACK_DAYS), last + timedelta(days=LOOK_AHEAD_DAYS)
+        )
+        due = await self.hass.async_add_executor_job(
+            lambda: notify.next_summary(
+                phone.get("settings"),
+                schedule=scheduler.schedule,
+                lists=found,
+                source=calendar,
+                tz=tz,
+                changes=scheduler.changes,
+            )
+        )
+        if due is None:
+            return None
+        when = due.at.astimezone(tz)
+        on = "today" if when.date() == today else when.strftime("%A, %B ") + str(when.day)
+        return f"Test: {due.title}", f"{due.body}\nAs it will be sent {on} at {notify.says(when)}."
 
     def _watch_held(self) -> None:
         """One timer for the earliest moment something kept back is due."""

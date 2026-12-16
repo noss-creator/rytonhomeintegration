@@ -436,3 +436,20 @@ def test_every_notification_has_a_test_to_send():
     title, body = sample("candle_lighting")
     assert title.startswith("Test: ") and "Candle lighting is at" in body
     assert sample("no_such_thing") is None
+
+
+def test_the_summarys_test_says_what_will_really_be_sent():
+    """From the home's own days: this week's candle lighting and the meals marked away."""
+    from engine.notify import next_summary
+
+    schedule = make_schedule()
+    lists = [build(schedule, TUESDAY + timedelta(days=n)) for n in range(6)]
+    away = [{"kind": "meal_out", "meal": "night", "from": FRIDAY.isoformat(), "until": FRIDAY.isoformat()}]
+    real = next_summary(None, schedule=schedule, lists=lists, source=SOURCE, tz=TZ, changes=away)
+    # Switched off on the phone, it is still found: Thursday, at the phone's own time.
+    assert real is not None and real.at == at(THURSDAY, "20:00")
+    assert "Candle lighting is at" in real.body and "Away for: Friday night." in real.body
+    # On the day and at the time the phone chose.
+    chosen = {"items": {"shabbos_summary": {"day": "wed", "at": "19:15"}}}
+    wednesday = next_summary(chosen, schedule=schedule, lists=lists, source=SOURCE, tz=TZ)
+    assert wednesday is not None and wednesday.at == at(THURSDAY - timedelta(days=1), "19:15")
