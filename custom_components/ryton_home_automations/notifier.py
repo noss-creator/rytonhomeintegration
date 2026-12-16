@@ -23,6 +23,7 @@ import aiohttp
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_point_in_time
 from homeassistant.helpers.storage import Store
@@ -80,8 +81,8 @@ class Notifier:
             await self._async_save()
             self.said(
                 "integration_updated",
-                "The home was updated",
-                f"Ryton Home in this home is now version {self.version}.",
+                "Your Ryton Home hub was updated",
+                f"It is now on version {self.version}.",
             )
 
     async def _async_save(self) -> None:
@@ -144,6 +145,9 @@ class Notifier:
                 coming = list(await scheduler.async_day_lists(today + timedelta(days=1), today + timedelta(days=5)))
             except Exception:  # noqa: BLE001 - the summary is sent without the oven's times
                 coming = []
+        # The rooms' names, for a reminder that says which room's change it is.
+        areas = ar.async_get(self.hass)
+        rooms = {area.id: area.name for area in areas.async_list_areas()}
         for phone_id, phone in self._living().items():
             if not phone.get("token"):
                 continue
@@ -158,6 +162,7 @@ class Notifier:
                     tomorrow_list=scheduler.next_day,
                     changes=scheduler.changes,
                     coming=coming,
+                    names=rooms,
                 )
             except Exception:  # noqa: BLE001 - a reminder must never stop the schedule
                 _LOGGER.exception("The reminders could not be worked out")
@@ -174,7 +179,7 @@ class Notifier:
                     if reminder.id == "away_ended" and late < 180 and reminder.at.second == 0:
                         self._kept["sent"].append(key)
                         self.hass.async_create_task(
-                            self._async_deliver([phone_id], reminder.title, reminder.body)
+                            self._async_deliver([phone_id], reminder.title, reminder.body, reminder.id)
                         )
                     continue
                 self._timers.append(
@@ -225,7 +230,7 @@ class Notifier:
             if key in self._kept["sent"]:
                 return
             self._kept["sent"].append(key)
-            await self._async_deliver([phone_id], reminder.title, reminder.body)
+            await self._async_deliver([phone_id], reminder.title, reminder.body, reminder.id)
 
         return fire
 
@@ -240,7 +245,7 @@ class Notifier:
             if phone.get("token") and notify.clean(phone.get("settings"))["items"].get(kind, {}).get("on")
         ]
         if phones:
-            self.hass.async_create_task(self._async_deliver(phones, title, body))
+            self.hass.async_create_task(self._async_deliver(phones, title, body, kind))
 
     @callback
     def problem(self, message: str) -> None:
@@ -250,7 +255,7 @@ class Notifier:
 
     # --- sending, and keeping back over Shabbos and Yom Tov -----------------
 
-    async def _async_deliver(self, phone_ids: list[str], title: str, body: str) -> None:
+    async def _async_deliver(self, phone_ids: list[str], title: str, body: str, kind: str | None = None) -> None:
         now = dt_util.now()
         until = None
         if self._calendar is not None and self.scheduler.schedule is not None:
@@ -265,7 +270,7 @@ class Notifier:
                 continue
             if until is not None and notify.clean(phone.get("settings"))["hold"]:
                 self._kept["held"].append(
-                    {"phone": phone_id, "title": title, "body": body, "until": until.isoformat()}
+                    {"phone": phone_id, "title": title, "body": body, "kind": kind, "until": until.isoformat()}
                 )
             else:
                 send.append(phone_id)
@@ -273,7 +278,7 @@ class Notifier:
             self._kept["held"] = self._kept["held"][-MOST_HELD * max(1, len(self._kept["phones"])) :]
         await self._async_save()
         self._watch_held()
-        await self._async_push([(phone_id, title, body) for phone_id in send])
+        await self._async_push([(phone_id, title, body, kind) for phone_id in send])
 
     async def async_test(self, phone_id: str, kind: Any) -> str:
         """Send this phone a test of one notification, now (Nosson, 16 December 2026).
@@ -295,7 +300,7 @@ class Notifier:
                 words = await self._async_real_summary(phone) or words
             except Exception:  # noqa: BLE001 - the test is still sent, as the example
                 _LOGGER.exception("The summary's test could not be read from the home's days")
-        await self._async_push([(phone_id, words[0], words[1])])
+        await self._async_push([(phone_id, words[0], words[1], kind)])
         return "sent"
 
     async def _async_real_summary(self, phone: dict[str, Any]) -> tuple[str, str] | None:
@@ -351,15 +356,31 @@ class Notifier:
         self._kept["held"] = later
         await self._async_save()
         self._watch_held()
-        await self._async_push([(one["phone"], one["title"], one["body"]) for one in due])
+        await self._async_push([(one["phone"], one["title"], one["body"], one.get("kind")) for one in due])
 
-    async def _async_push(self, messages: list[tuple[str, str, str]]) -> None:
-        """Hand the messages to Expo's push service. A failure is logged and nothing else."""
+    async def _async_push(self, messages: list[tuple[str, str, str, str | None]]) -> None:
+        """Hand the messages to Expo's push service. A failure is logged and nothing else.
+
+        Each carries which notification it is and where the app opens when it
+        is tapped (Nosson, 16 December 2026): nothing of the home is in that.
+        """
         sending = []
-        for phone_id, title, body in messages:
+        for phone_id, title, body, kind in messages:
             token = (self._kept["phones"].get(phone_id) or {}).get("token")
             if token:
-                sending.append((phone_id, {"to": token, "title": title, "body": body, "sound": "default"}))
+                where = notify.opens(kind)
+                sending.append(
+                    (
+                        phone_id,
+                        {
+                            "to": token,
+                            "title": title,
+                            "body": body,
+                            "sound": "default",
+                            **({"data": {"kind": kind, "open": where}} if kind and where else {}),
+                        },
+                    )
+                )
         if not sending:
             return
         try:

@@ -172,7 +172,18 @@ def test_the_night_before_a_planned_vacation_and_a_change_ending():
     ids = [r.id for r in got]
     assert "away_tomorrow" in ids and "change_ending" in ids
     ending = next(r for r in got if r.id == "change_ending")
-    assert "1 changed time and 1 room scheduling switch" in ending.body
+    # Each change is named.
+    assert "Night's changed time; hall: scheduling changed" in ending.body
+    named = found(
+        TUESDAY,
+        changes=[
+            {"kind": "time", "automation": "night", "shift_minutes": 30, "from": "2027-06-10", "until": tomorrow},
+            {"kind": "time", "automation": "sunset", "time": {"kind": "clock", "at": "18:15"}, "from": "2027-06-10", "until": tomorrow},
+            {"kind": "room_switch", "room": "hall", "scheduling": "off", "from": "2027-06-10", "until": tomorrow},
+        ],
+    )
+    body = next(r for r in named if r.id == "change_ending").body
+    assert "Night 30 minutes later; Sunset at 6:15 PM; hall: scheduling off" in body
     assert all(r.at == at(TUESDAY, "20:00") for r in got)
 
 
@@ -453,3 +464,13 @@ def test_the_summarys_test_says_what_will_really_be_sent():
     chosen = {"items": {"shabbos_summary": {"day": "wed", "at": "19:15"}}}
     wednesday = next_summary(chosen, schedule=schedule, lists=lists, source=SOURCE, tz=TZ)
     assert wednesday is not None and wednesday.at == at(THURSDAY - timedelta(days=1), "19:15")
+
+
+def test_each_notification_says_where_the_app_opens():
+    from engine.notify import opens
+
+    assert all(opens(kind.id) for kind in CATALOGUE)
+    assert opens("hagadol_choice") == "dashboard:hagadol" and opens("shabbos_summary_again") == "dashboard:shabbos"
+    assert opens("no_such_thing") is None and opens(None) is None
+    # Not one of the family's notifications: it is not on the list to switch on.
+    assert "zmanim_unread" not in {kind.id for kind in CATALOGUE}

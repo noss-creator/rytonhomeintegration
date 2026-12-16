@@ -146,7 +146,7 @@ CATALOGUE: tuple[Kind, ...] = (
         "hagadol_choice",
         "before",
         "Shabbos before Shabbos Hagadol",
-        "On the Thursday before it: whether that Shabbos runs like Shabbos Hagadol is yours to choose.",
+        "On the Thursday before it: whether that Shabbos runs like Shabbos Hagadol (eating in a different room) is yours to choose.",
         (_AT_NIGHT,),
     ),
     Kind(
@@ -220,13 +220,6 @@ CATALOGUE: tuple[Kind, ...] = (
         as_it_happens=True,
     ),
     Kind(
-        "zmanim_unread",
-        "problems",
-        "Zmanim not read",
-        "The house could not read the Jewish calendar, so nothing is scheduled.",
-        as_it_happens=True,
-    ),
-    Kind(
         "thermostat_refused",
         "problems",
         "Thermostat problem",
@@ -236,8 +229,8 @@ CATALOGUE: tuple[Kind, ...] = (
     Kind(
         "cover_not_closed",
         "problems",
-        "Gate left open",
-        "A gate or garage door set to close after opening was still open afterwards.",
+        "Gate didn't close",
+        "A gate or garage door that was set to close after opening was not able to close.",
         as_it_happens=True,
     ),
     Kind(
@@ -265,7 +258,7 @@ CATALOGUE: tuple[Kind, ...] = (
         "integration_updated",
         "installer",
         "Home updated",
-        "Ryton Home in this home was updated to a new version.",
+        "Your Ryton Home hub was updated to a new version.",
         as_it_happens=True,
     ),
 )
@@ -283,7 +276,7 @@ _SAMPLES: dict[str, tuple[str, str]] = {
     "tonight": ("Tonight", "A night party is set for tonight until 1:00 AM."),
     "hagadol_choice": (
         "Shabbos before Shabbos Hagadol",
-        "Choose by Friday whether this Shabbos runs like Shabbos Hagadol. It is in the app, under Shabbos before Shabbos Hagadol.",
+        "Choose by Friday whether this Shabbos runs like Shabbos Hagadol (eating in a different room). Tap here, or open the app's Dashboard tab and scroll to \"Shabbos before Shabbos Hagadol\".",
     ),
     "selichos_tomorrow": ("Selichos start tomorrow", "From tomorrow, Morning will be earlier in the rooms set for Selichos."),
     "holiday_tomorrow": ("A legal holiday tomorrow", "Tomorrow will run the Sunday schedule."),
@@ -307,13 +300,12 @@ _SAMPLES: dict[str, tuple[str, str]] = {
     ),
     "automation_failed": ("Automation problem", "Night: 1 entity did not reach its state: Den lamp."),
     "list_not_fixed": ("Day not scheduled", "Today's list could not be fixed: Night has no time. Nothing runs today."),
-    "zmanim_unread": ("Zmanim not read", "The house could not read the Jewish calendar, so nothing is scheduled."),
     "thermostat_refused": ("Thermostat problem", "Den thermostat did not take what was sent."),
-    "cover_not_closed": ("Gate left open", "Front gate did not close after it was opened."),
+    "cover_not_closed": ("Gate didn't close", "Front gate did not close after it was opened."),
     "away_cold": ("Room too cold", "Den is at 34 °F, under the 38 °F it is kept above while away."),
     "other_problem": ("A problem at home", "The house reported a problem. It is listed in History."),
     "schedule_published": ("New schedule", "Your installer published a new schedule for this home."),
-    "integration_updated": ("Home updated", "Ryton Home in this home was updated to a new version."),
+    "integration_updated": ("Your Ryton Home hub was updated", "Your Ryton Home hub was updated to a new version."),
 }
 
 
@@ -365,6 +357,39 @@ def next_summary(
             if reminder.id == "shabbos_summary":
                 return reminder
     return None
+
+
+# Where the app opens when a notification is tapped (Nosson, 16 December 2026): a tab of the
+# app, and after a colon the section of it. The app goes by these words and builds none in.
+_OPENS: dict[str, str] = {
+    "shabbos_summary": "dashboard:shabbos",
+    "candle_lighting": "dashboard:shabbos",
+    "tonight": "dashboard:night-party",
+    "hagadol_choice": "dashboard:hagadol",
+    "selichos_tomorrow": "upcoming",
+    "holiday_tomorrow": "upcoming",
+    "away_tomorrow": "dashboard:away",
+    "change_ending": "dashboard:now",
+    "away_ended": "dashboard:away",
+    "away_shabbos": "dashboard:away",
+    "change_ended": "dashboard:now",
+    "climate_suspended": "climate",
+    "automation_failed": "history",
+    "list_not_fixed": "history",
+    "thermostat_refused": "climate",
+    "cover_not_closed": "history",
+    "away_cold": "climate",
+    "other_problem": "history",
+    "schedule_published": "upcoming",
+    "integration_updated": "settings",
+}
+
+
+def opens(kind: Any) -> str | None:
+    """Where the app opens for a notification, by its kind; a second sending opens where the first does."""
+    if not isinstance(kind, str):
+        return None
+    return _OPENS.get(kind.removesuffix("_again"))
 
 
 def _clock(text: Any) -> time | None:
@@ -494,6 +519,7 @@ def reminders(
     tomorrow_list: DayList | None,
     changes: Iterable[Mapping[str, Any]] = (),
     coming: Iterable[DayList] = (),
+    names: Mapping[str, str] | None = None,
 ) -> list[Reminder]:
     """The reminders of one phone for the schedule's ``today``, in the order they come.
 
@@ -502,6 +528,8 @@ def reminders(
     missing, gives no reminder: it never stops the others.
     """
     kept = clean(settings)["items"]
+    # The rooms' names, for saying which change it is; a room not in it is said by its identifier.
+    names = names or {}
     tomorrow = today + timedelta(days=1)
     house = schedule.get("settings") if isinstance(schedule.get("settings"), Mapping) else {}
     changes = [change for change in changes if isinstance(change, Mapping)]
@@ -664,7 +692,7 @@ def reminders(
                     "hagadol_choice",
                     moment,
                     "Shabbos before Shabbos Hagadol",
-                    "Choose by Friday whether this Shabbos runs like Shabbos Hagadol. It is in the app, under Shabbos before Shabbos Hagadol.",
+                    "Choose by Friday whether this Shabbos runs like Shabbos Hagadol (eating in a different room). Tap here, or open the app's Dashboard tab and scroll to \"Shabbos before Shabbos Hagadol\".",
                 )
             )
 
@@ -793,18 +821,35 @@ def reminders(
             and change.get("from") != change.get("until")
         ]
         if ending:
-            times = sum(1 for change in ending if change.get("kind") == "time")
-            rooms = len(ending) - times
-            parts = [
-                *([f"{times} changed {'time' if times == 1 else 'times'}"] if times else []),
-                *([f"{rooms} room scheduling {'switch' if rooms == 1 else 'switches'}"] if rooms else []),
-            ]
+            # Each change is named, so that it is plain which one ends (Nosson, 16 December 2026).
+            known = {
+                one.id: one.name
+                for listed in (today_list, tomorrow_list, *coming)
+                if listed is not None
+                for one in listed.automations
+            }
+
+            def named(change: Mapping[str, Any]) -> str:
+                if change.get("kind") == "room_switch":
+                    room = str(change.get("room"))
+                    return f"{names.get(room, room)}: scheduling {change.get('scheduling', 'changed')}"
+                automation = str(change.get("automation"))
+                name = known.get(automation) or automation.replace("_", " ").capitalize()
+                set_to = change.get("time")
+                clock = _clock(str(set_to.get("at") or "")[:5]) if isinstance(set_to, Mapping) else None
+                shift = change.get("shift_minutes")
+                if clock is not None:
+                    return f"{name} at {says(datetime.combine(today, clock, tz))}"
+                if isinstance(shift, int) and shift:
+                    return f"{name} {abs(shift)} minutes {'later' if shift > 0 else 'earlier'}"
+                return f"{name}'s changed time"
+
             found.append(
                 Reminder(
                     "change_ending",
                     moment,
                     "A change ends tomorrow",
-                    f"Tomorrow is the last day of {' and '.join(parts)}. After it the schedule goes back to usual.",
+                    f"Tomorrow is the last day of: {'; '.join(named(change) for change in ending)}. After it the schedule goes back to usual.",
                 )
             )
 
@@ -872,6 +917,8 @@ def held_until(
 def problem_kind(message: str) -> str:
     """Which notification a problem the house reports belongs to, by what it says."""
     if "could not be read" in message and "Jewish Calendar" in message:
+        # Not a notification of the family's (Nosson, 16 December 2026: it is for the installer,
+        # not the client). No phone has it to switch on, so it is sent to none.
         return "zmanim_unread"
     if message.startswith("The list for "):
         return "list_not_fixed"
