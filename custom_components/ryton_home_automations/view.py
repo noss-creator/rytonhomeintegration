@@ -648,8 +648,15 @@ async def async_view_data(
             "on": scheduler.auto_close_on,
             "covers": [
                 {
+                    "entity": entity_id,
                     "name": (state.name if (state := hass.states.get(entity_id)) else entity_id),
                     "seconds": seconds,
+                    # The client is keeping it open: until a moment, or with no moment until it is closed.
+                    **(
+                        {"keep_open": {"until": scheduler.keep_open[entity_id]}}
+                        if entity_id in scheduler.keep_open
+                        else {}
+                    ),
                 }
                 for entity_id, seconds in scheduler.auto_close_covers().items()
             ],

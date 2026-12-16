@@ -276,7 +276,7 @@ _SAMPLES: dict[str, tuple[str, str]] = {
     "tonight": ("Tonight", "A night party is set for tonight until 1:00 AM."),
     "hagadol_choice": (
         "Shabbos before Shabbos Hagadol",
-        "Choose by Friday whether this Shabbos runs like Shabbos Hagadol (eating in a different room). Tap here, or open the app's Dashboard tab and scroll to \"Shabbos before Shabbos Hagadol\".",
+        "Choose by Friday if this Shabbos runs like Shabbos Hagadol (eating in a different room). Tap to choose.",
     ),
     "selichos_tomorrow": ("Selichos start tomorrow", "From tomorrow, Morning will be earlier in the rooms set for Selichos."),
     "holiday_tomorrow": ("A legal holiday tomorrow", "Tomorrow will run the Sunday schedule."),
@@ -284,19 +284,16 @@ _SAMPLES: dict[str, tuple[str, str]] = {
         "Vacation mode starts tomorrow",
         "The planned vacation will start tomorrow. It can be changed or cancelled in the app.",
     ),
-    "change_ending": (
-        "A change ends tomorrow",
-        "Tomorrow is the last day of 1 changed time. After it the schedule goes back to usual.",
-    ),
+    "change_ending": ("A change ends tomorrow", "Last day tomorrow: Night 30 minutes later. Then back to usual."),
     "away_ended": ("Vacation mode has ended", "The home is back on its regular schedule."),
     "away_shabbos": (
         "Vacation mode is on, and Shabbos is coming",
-        "Vacation mode will still be on at candle lighting, 4:23 PM. If you are home, end it in the app before then.",
+        "Vacation mode will still be on at candle lighting, 4:23 PM. If you are home, end it before then.",
     ),
     "change_ended": ("A change has ended", "1 temporary change ended yesterday. The schedule is back to usual."),
     "climate_suspended": (
         "Climate is still suspended",
-        "Den thermostat: suspended for 3 days. Resume it in the app when you want climate to run it again.",
+        "Paused for 3 days: Den thermostat. Tap to resume it.",
     ),
     "automation_failed": ("Automation problem", "Night: 1 entity did not reach its state: Den lamp."),
     "list_not_fixed": ("Day not scheduled", "Today's list could not be fixed: Night has no time. Nothing runs today."),
@@ -511,6 +508,25 @@ _MEALS = {"night": "Friday night", "day": "Shabbos day", "shalosh_seudos": "shal
 MOST_SHOWN = 178
 
 
+def clipped(text: str, most: int = MOST_SHOWN) -> str:
+    """Any notification's words, cut to what an iPhone shows without opening it."""
+    text = " ".join(str(text).split())
+    return text if len(text) <= most else text[: most - 1].rstrip(" ,;:.") + "…"
+
+
+def listed(lead: str, items: list[str], tail: str = "", most: int = MOST_SHOWN) -> str:
+    """A lead, as many of the items as fit, and a tail; where some are left out, how many more."""
+    kept: list[str] = []
+    for index, item in enumerate(items):
+        left = len(items) - index - 1
+        more = f"; +{left} more" if left else ""
+        if kept and len(f"{lead}{'; '.join([*kept, item])}{more}.{tail}") > most:
+            break
+        kept.append(item)
+    left = len(items) - len(kept)
+    return clipped(f"{lead}{'; '.join(kept)}{f'; +{left} more' if left else ''}.{tail}", most)
+
+
 def fitted(parts: list[str], oven: list[str], most: int = MOST_SHOWN) -> str:
     """A summary's words, short enough to be read whole on an iPhone (Nosson, 16 December 2026).
 
@@ -717,7 +733,7 @@ def reminders(
                     "hagadol_choice",
                     moment,
                     "Shabbos before Shabbos Hagadol",
-                    "Choose by Friday whether this Shabbos runs like Shabbos Hagadol (eating in a different room). Tap here, or open the app's Dashboard tab and scroll to \"Shabbos before Shabbos Hagadol\".",
+                    "Choose by Friday if this Shabbos runs like Shabbos Hagadol (eating in a different room). Tap to choose.",
                 )
             )
 
@@ -781,7 +797,7 @@ def reminders(
                     "away_shabbos",
                     moment,
                     f"Vacation mode is on, and {what} is coming",
-                    f"Vacation mode will still be on at candle lighting, {says(candle)}. If you are home, end it in the app before then.",
+                    f"Vacation mode will still be on at candle lighting, {says(candle)}. If you are home, end it before then.",
                 )
             )
     if on("away_ended"):
@@ -874,7 +890,7 @@ def reminders(
                     "change_ending",
                     moment,
                     "A change ends tomorrow",
-                    f"Tomorrow is the last day of: {'; '.join(named(change) for change in ending)}. After it the schedule goes back to usual.",
+                    listed("Last day tomorrow: ", [named(change) for change in ending], " Then back to usual."),
                 )
             )
 

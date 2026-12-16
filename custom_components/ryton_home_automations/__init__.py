@@ -70,6 +70,10 @@ SERVICE_SET_CLIMATE = "set_climate"
 # One entity set from the app, now or for a while.
 SERVICE_SET_ENTITY = "set_entity"
 SERVICE_SET_ENTITIES = "set_entities"
+SERVICE_ALL_OFF = "all_off"
+SERVICE_CANCEL_ALL_OFF = "cancel_all_off"
+SERVICE_KEEP_OPEN = "keep_open"
+SERVICE_END_KEEP_OPEN = "end_keep_open"
 SERVICE_END_HOLD = "end_hold"
 # The Ryton Home app's account, for administrators only.
 SERVICE_APP_STATUS = "app_status"
@@ -131,6 +135,23 @@ SET_ENTITIES_SCHEMA = vol.Schema(
             vol.Length(min=1, max=500),
         ),
         vol.Required("action"): vol.All(dict, vol.Length(min=1)),
+        vol.Exclusive("minutes", "while"): vol.All(vol.Coerce(int), vol.Range(min=1, max=1440)),
+        vol.Exclusive("until", "while"): cv.time,
+    }
+)
+ALL_OFF_SCHEMA = vol.Schema(
+    {
+        # The rooms it is for; left out, every room of the house.
+        vol.Optional("rooms"): [cv.string],
+        vol.Exclusive("minutes", "while"): vol.All(vol.Coerce(int), vol.Range(min=1, max=1440)),
+        vol.Exclusive("until", "while"): cv.time,
+    }
+)
+CANCEL_ALL_OFF_SCHEMA = vol.Schema({vol.Optional("rooms"): [cv.string]})
+KEEP_OPEN_SCHEMA = vol.Schema(
+    {
+        vol.Required("entity_id"): cv.entity_id,
+        # For so long, or until a clock time; with neither, until it is closed by someone.
         vol.Exclusive("minutes", "while"): vol.All(vol.Coerce(int), vol.Range(min=1, max=1440)),
         vol.Exclusive("until", "while"): cv.time,
     }
@@ -507,6 +528,45 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         except ENGINE_ERRORS as err:
             raise HomeAssistantError(f"They were not set: {err}") from err
 
+    def ends_from(call: ServiceCall) -> datetime | None:
+        """When a setting for a while ends, from the call's minutes or clock time; None with neither."""
+        now = dt_util.now()
+        if "minutes" in call.data:
+            return now + timedelta(minutes=call.data["minutes"])
+        if "until" in call.data:
+            local = now.astimezone(ZoneInfo(hass.config.time_zone))
+            ends_at = local.replace(
+                hour=call.data["until"].hour, minute=call.data["until"].minute, second=0, microsecond=0
+            )
+            return ends_at + timedelta(days=1) if ends_at <= now else ends_at
+        return None
+
+    async def handle_all_off(call: ServiceCall) -> ServiceResponse:
+        """Every light off and every shade closed for a while, in some rooms or the whole house."""
+        ends_at = ends_from(call) or dt_util.now() + timedelta(hours=6)
+        try:
+            return await scheduler.async_all_off(call.data.get("rooms"), ends_at)
+        except ChangeError as err:
+            raise ServiceValidationError(f"They were not set: {err}") from err
+        except ENGINE_ERRORS as err:
+            raise HomeAssistantError(f"They were not set: {err}") from err
+
+    async def handle_cancel_all_off(call: ServiceCall) -> ServiceResponse:
+        """End "All off" now: each light and shade goes back to the schedule."""
+        return {"ended": await scheduler.async_cancel_all_off(call.data.get("rooms"))}
+
+    async def handle_keep_open(call: ServiceCall) -> ServiceResponse:
+        """Keep a gate or door open: for a while, or until it is closed by someone."""
+        try:
+            await scheduler.async_keep_open(call.data["entity_id"], ends_from(call))
+        except ChangeError as err:
+            raise ServiceValidationError(f"It was not kept open: {err}") from err
+        return {"keep_open": dict(scheduler.keep_open)}
+
+    async def handle_end_keep_open(call: ServiceCall) -> ServiceResponse:
+        """Stop keeping a gate or door open: it closes by itself again."""
+        return {"ended": await scheduler.async_end_keep_open(call.data["entity_id"])}
+
     async def handle_end_hold(call: ServiceCall) -> ServiceResponse:
         """End a setting for a while now: the entity goes back to the schedule."""
         return {"ended": await scheduler.async_end_hold(call.data["entity_id"])}
@@ -682,6 +742,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         (SERVICE_END_AWAY, handle_end_away, None, SupportsResponse.OPTIONAL),
         (SERVICE_SET_ENTITY, handle_set_entity, SET_ENTITY_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_SET_ENTITIES, handle_set_entities, SET_ENTITIES_SCHEMA, SupportsResponse.OPTIONAL),
+        (SERVICE_ALL_OFF, handle_all_off, ALL_OFF_SCHEMA, SupportsResponse.OPTIONAL),
+        (SERVICE_CANCEL_ALL_OFF, handle_cancel_all_off, CANCEL_ALL_OFF_SCHEMA, SupportsResponse.OPTIONAL),
+        (SERVICE_KEEP_OPEN, handle_keep_open, KEEP_OPEN_SCHEMA, SupportsResponse.OPTIONAL),
+        (SERVICE_END_KEEP_OPEN, handle_end_keep_open, END_HOLD_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_END_HOLD, handle_end_hold, END_HOLD_SCHEMA, SupportsResponse.OPTIONAL),
         (
             SERVICE_SUSPEND_CLIMATE,
@@ -781,6 +845,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         SERVICE_END_AWAY,
         SERVICE_SET_ENTITY,
         SERVICE_SET_ENTITIES,
+        SERVICE_ALL_OFF,
+        SERVICE_CANCEL_ALL_OFF,
+        SERVICE_KEEP_OPEN,
+        SERVICE_END_KEEP_OPEN,
         SERVICE_END_HOLD,
         SERVICE_SET_ROOM_NIGHT,
         SERVICE_SUSPEND_CLIMATE,

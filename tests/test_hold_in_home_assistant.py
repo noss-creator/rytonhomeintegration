@@ -175,3 +175,22 @@ async def test_many_entities_are_set_in_one_request_and_held_together(house):
     await house.hass.async_block_till_done()
     assert answer["ok"] is True and answer["set"] == 2 and answer["failing"] == []
     assert sorted(house.light_calls) == [(DEN, "turn_off"), (HALL, "turn_off")]
+
+
+async def test_all_off_is_one_request_and_is_cancelled_as_one(house):
+    """Nosson, 16 December 2026: every light of the rooms off for a while, and back at once when cancelled."""
+    await _start(house, make_schedule())
+    answer = await house.hass.services.async_call(
+        DOMAIN, "all_off", {"rooms": ["den", "hall"], "minutes": 360}, blocking=True, return_response=True
+    )
+    await house.hass.async_block_till_done()
+    assert answer["ok"] is True and answer["set"] == 2
+    assert sorted(house.light_calls) == [(DEN, "turn_off"), (HALL, "turn_off")]
+    house.light_calls.clear()
+    ended = await house.hass.services.async_call(
+        DOMAIN, "cancel_all_off", {}, blocking=True, return_response=True
+    )
+    await house.hass.async_block_till_done()
+    assert ended == {"ended": 2}
+    # The schedule never set them: each goes back to how it was, on.
+    assert sorted(house.light_calls) == [(DEN, "turn_on"), (HALL, "turn_on")]

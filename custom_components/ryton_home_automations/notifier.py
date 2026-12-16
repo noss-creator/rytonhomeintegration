@@ -221,7 +221,7 @@ class Notifier:
                 "climate_suspended",
                 datetime.combine(today, clock, tz),
                 "Climate is still suspended",
-                f"{', '.join(names)}: suspended for {item['days']} days. Resume it in the app when you want climate to run it again.",
+                notify.listed(f"Paused for {item['days']} days: ", names, " Tap to resume."),
             )
         ]
 
@@ -251,7 +251,8 @@ class Notifier:
     def problem(self, message: str) -> None:
         """A problem the house reported: its first line is the title, the rest what it says."""
         first, _, rest = message.partition("\n")
-        self.said(notify.problem_kind(message), "Ryton Home: a problem", f"{first}\n{rest}".strip()[:600])
+        # The first line says what went wrong; what follows it is cut to what an iPhone shows.
+        self.said(notify.problem_kind(message), "Ryton Home: a problem", notify.clipped(f"{first} {rest}"))
 
     # --- sending, and keeping back over Shabbos and Yom Tov -----------------
 
@@ -374,7 +375,8 @@ class Notifier:
                         {
                             "to": token,
                             "title": title,
-                            "body": body,
+                            # Never longer than an iPhone shows without opening it (Nosson, 16 December 2026).
+                            "body": notify.clipped(body),
                             "sound": "default",
                             **({"data": {"kind": kind, "open": where}} if kind and where else {}),
                         },

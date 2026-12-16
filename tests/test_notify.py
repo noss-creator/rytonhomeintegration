@@ -173,7 +173,7 @@ def test_the_night_before_a_planned_vacation_and_a_change_ending():
     assert "away_tomorrow" in ids and "change_ending" in ids
     ending = next(r for r in got if r.id == "change_ending")
     # Each change is named.
-    assert "Night's changed time; hall: scheduling changed" in ending.body
+    assert ending.body == "Last day tomorrow: Night's changed time; hall: scheduling changed. Then back to usual."
     named = found(
         TUESDAY,
         changes=[
@@ -492,3 +492,14 @@ def test_a_meal_marked_away_twice_is_said_once_and_the_summary_fits_an_iphone():
     long = fitted(["Candle lighting 4:23 PM.", "Away: Friday night, Shabbos day, shalosh seudos."], oven)
     assert len(long) <= MOST_SHOWN and "more." in long and long.startswith("Candle lighting 4:23 PM. Away:")
     assert fitted(["Candle lighting 4:23 PM.", "All meals home."], []) == "Candle lighting 4:23 PM. All meals home."
+
+
+def test_every_notification_is_short_enough_to_read_without_opening_it():
+    from engine.notify import MOST_SHOWN, _SAMPLES, clipped, listed
+
+    # The example of each, which is in the words the real one uses.
+    assert {kind: len(body) for kind, (_title, body) in _SAMPLES.items() if len(body) > MOST_SHOWN} == {}
+    # A long list is cut to what fits, saying how many are left out.
+    many = listed("Last day tomorrow: ", [f"Automation {n} 30 minutes later" for n in range(12)], " Then back to usual.")
+    assert len(many) <= MOST_SHOWN and "more." in many
+    assert len(clipped("x" * 500)) == MOST_SHOWN and clipped("short") == "short"

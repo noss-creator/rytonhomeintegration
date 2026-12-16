@@ -94,3 +94,52 @@ async def test_the_clients_switch_turns_it_off_for_the_whole_house(house):
     await house.move_to(NOW + timedelta(seconds=95))
     await house.hass.async_block_till_done()
     assert closed == [GATE]
+
+
+async def test_a_gate_kept_open_is_not_closed_until_it_is_closed_by_someone(house):
+    """Nosson, 16 December 2026: "until I close it"; then it closes by itself again."""
+    from custom_components.ryton_home_automations.const import DOMAIN
+
+    closed = await _start(house)
+    await house.hass.services.async_call(DOMAIN, "keep_open", {"entity_id": GATE}, blocking=True)
+    await _open(house)
+    await house.move_to(NOW + timedelta(minutes=10))
+    await house.hass.async_block_till_done()
+    assert closed == []
+    # Closed by someone: the next time it is opened it closes by itself again.
+    house.hass.states.async_set(GATE, "closed")
+    await house.hass.async_block_till_done()
+    await _open(house)
+    await house.move_to(NOW + timedelta(minutes=10, seconds=31))
+    await house.hass.async_block_till_done()
+    assert closed == [GATE]
+
+
+async def test_a_gate_kept_open_for_a_while_closes_after_it(house):
+    from custom_components.ryton_home_automations.const import DOMAIN
+
+    closed = await _start(house)
+    await _open(house)
+    await house.hass.services.async_call(DOMAIN, "keep_open", {"entity_id": GATE, "minutes": 30}, blocking=True)
+    await house.move_to(NOW + timedelta(minutes=29))
+    await house.hass.async_block_till_done()
+    assert closed == []
+    # The time is up: still open, it closes after its usual wait.
+    await house.move_to(NOW + timedelta(minutes=30, seconds=31))
+    await house.hass.async_block_till_done()
+    assert closed == [GATE]
+
+
+async def test_ending_keep_open_closes_a_gate_that_is_open(house):
+    from custom_components.ryton_home_automations.const import DOMAIN
+
+    closed = await _start(house)
+    await house.hass.services.async_call(DOMAIN, "keep_open", {"entity_id": GATE}, blocking=True)
+    await _open(house)
+    answer = await house.hass.services.async_call(
+        DOMAIN, "end_keep_open", {"entity_id": GATE}, blocking=True, return_response=True
+    )
+    assert answer == {"ended": True}
+    await house.move_to(NOW + timedelta(seconds=31))
+    await house.hass.async_block_till_done()
+    assert closed == [GATE]

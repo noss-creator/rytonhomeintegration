@@ -153,6 +153,58 @@ start_away:
 
 end_away:
 
+all_off:
+  fields:
+    rooms:
+      required: false
+      selector:
+        area:
+          multiple: true
+    minutes:
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 1440
+    until:
+      required: false
+      selector:
+        time:
+
+cancel_all_off:
+  fields:
+    rooms:
+      required: false
+      selector:
+        area:
+          multiple: true
+
+keep_open:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          domain: cover
+    minutes:
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 1440
+    until:
+      required: false
+      selector:
+        time:
+
+end_keep_open:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          domain: cover
+
 set_entities:
   fields:
     entities:

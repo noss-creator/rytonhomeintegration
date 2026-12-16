@@ -416,6 +416,62 @@
           "description": "Hidden, or shown again."
         }
       }
+    },
+    "all_off": {
+      "name": "All off",
+      "description": "Switches every light off and closes every shade for a while, in the rooms given or in the whole house, as the Ryton Home app's \"All off\" does. Garage doors, gates and doors are not closed.",
+      "fields": {
+        "rooms": {
+          "name": "Rooms",
+          "description": "The rooms it is for. Left out, the whole house."
+        },
+        "minutes": {
+          "name": "For so many minutes",
+          "description": "How long they are held so. Six hours with neither this nor a time."
+        },
+        "until": {
+          "name": "Until a time",
+          "description": "The clock time they are held until."
+        }
+      }
+    },
+    "cancel_all_off": {
+      "name": "Cancel All off",
+      "description": "Ends \"All off\" now: each light and shade goes back to the schedule.",
+      "fields": {
+        "rooms": {
+          "name": "Rooms",
+          "description": "The rooms it is ended in. Left out, the whole house."
+        }
+      }
+    },
+    "keep_open": {
+      "name": "Keep a gate or door open",
+      "description": "A gate or door that closes by itself after it is opened is left open: for some minutes, until a time, or with neither until it is closed by someone.",
+      "fields": {
+        "entity_id": {
+          "name": "Gate or door",
+          "description": "The cover to keep open."
+        },
+        "minutes": {
+          "name": "For so many minutes",
+          "description": "How long it is kept open."
+        },
+        "until": {
+          "name": "Until a time",
+          "description": "The clock time it is kept open until."
+        }
+      }
+    },
+    "end_keep_open": {
+      "name": "Stop keeping it open",
+      "description": "The gate or door closes by itself again; one that is open is closed after its usual wait.",
+      "fields": {
+        "entity_id": {
+          "name": "Gate or door",
+          "description": "The cover."
+        }
+      }
     }
   }
 }

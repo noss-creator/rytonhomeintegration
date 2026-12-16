@@ -72,6 +72,9 @@ from .engine.time_resolver import (
     ZmanUnavailableError,
 )
 
+# The mark on the settings for a while that "All off" made, so that they are ended together.
+ALL_OFF = "all_off"
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -165,6 +168,9 @@ class Scheduler:
         self._auto_close: dict[str, float] = {}
         # The client's one switch for all of them. It is kept in the house.
         self.auto_close_on = True
+        # The gates and doors the client keeps open: each until a moment, or with None until it
+        # is closed by someone (Nosson, 16 December 2026). While kept open it is not closed by itself.
+        self.keep_open: dict[str, str | None] = {}
         # What the family hid in the app, or brought back, and for whom (engine/app_hidden.py).
         self.hidden_in_app: dict[str, Any] = app_hidden.clean(None)
         self._cover_watch: CALLBACK_TYPE | None = None
@@ -288,6 +294,16 @@ class Scheduler:
             else {}
         )
         self.auto_close_on = kept.get("auto_close_on") is not False
+        keeps = kept.get("keep_open")
+        self.keep_open = (
+            {
+                entity: until
+                for entity, until in keeps.items()
+                if isinstance(entity, str) and (until is None or isinstance(until, str))
+            }
+            if isinstance(keeps, dict)
+            else {}
+        )
         self.hidden_in_app = app_hidden.clean(kept.get("hidden_in_app"))
         self._watch_covers()
         await self.climate.async_load()
@@ -309,6 +325,7 @@ class Scheduler:
                 "rooms_off": self.rooms_off,
                 "room_night": self.room_night,
                 "auto_close_on": self.auto_close_on,
+                "keep_open": self.keep_open,
                 "hidden_in_app": self.hidden_in_app,
                 "changes": self.changes,
             }
@@ -646,6 +663,7 @@ class Scheduler:
         entities: Collection[Mapping[str, Any]],
         action: Mapping[str, Any],
         ends_at: datetime | None = None,
+        by: str | None = None,
     ) -> dict[str, Any]:
         """Set many entities the same way in one go, from the app: as "All lights off".
 
@@ -656,13 +674,17 @@ class Scheduler:
         time, 51 lights took over three minutes, most of it fixing the list 51
         times (seen in the test house, 16 December 2026). Returns whether all
         took (``ok``), how many did (``set``), and a line for each that did not.
-        No code goes with it: a lock or an alarm is set one at a time.
+        No code goes with it: a lock or an alarm is set one at a time. An
+        entity can carry an ``action`` of its own, as a shade closed among
+        lights switched off; ``by`` marks the settings for a while, so that
+        they can be ended together (``all_off``).
         """
         now = dt_util.now()
         if ends_at is not None and ends_at <= now:
             raise ChangeError("That time has already passed")
         rooms: dict[str, dict[str, Any]] = {}
         room_of: dict[str, str] = {}
+        action_of: dict[str, dict[str, Any]] = {}
         before: dict[str, Any] = {}
         for one in entities:
             room, entity_id = str(one.get("room")), str(one.get("entity_id"))
@@ -671,7 +693,9 @@ class Scheduler:
             if entity_id in room_of:
                 continue
             room_of[entity_id] = room
-            rooms.setdefault(room, {"entities": {}})["entities"][entity_id] = dict(action)
+            own = one.get("action") if isinstance(one.get("action"), Mapping) else action
+            action_of[entity_id] = dict(own)
+            rooms.setdefault(room, {"entities": {}})["entities"][entity_id] = dict(own)
             state = self.hass.states.get(entity_id)
             before[entity_id] = action_from_state(
                 entity_id, state.state if state else None, state.attributes if state else {}
@@ -701,11 +725,12 @@ class Scheduler:
                     "kind": HOLD,
                     "room": room_of[entity_id],
                     "entity": entity_id,
-                    "action": dict(action),
+                    "action": action_of[entity_id],
                     "starts_at": now.astimezone(tz).isoformat(),
                     "ends_at": ends_at.astimezone(tz).isoformat(timespec="seconds"),
                     "id": uuid.uuid4().hex[:8],
                     "made_at": now.isoformat(timespec="seconds"),
+                    **({"by": by} if by else {}),
                 }
                 if before.get(entity_id) is not None:
                     change["before"] = before[entity_id]
@@ -716,6 +741,66 @@ class Scheduler:
             await self._async_save_changes()
             await self._async_changes_made()
         return {"ok": not failing, "set": len(took), "failing": failing}
+
+    async def async_all_off(
+        self, rooms: Collection[str] | None, ends_at: datetime
+    ) -> dict[str, Any]:
+        """Every light off and every shade closed, for a while: the app's "All off".
+
+        In the rooms given, or with none in every room of the house. A shade
+        is any cover that is not a garage door, a gate or a door: those are
+        never closed by this (Nosson, 16 December 2026). Each is held so until
+        the time, marked so that the whole of it can be cancelled at once.
+        """
+        found: list[dict[str, Any]] = []
+        for room, entities in self._house_rooms().items():
+            if rooms is not None and room not in rooms:
+                continue
+            for entity_id in entities:
+                domain = entity_id.split(".", 1)[0]
+                if domain == "light":
+                    found.append({"room": room, "entity_id": entity_id, "action": {"state": "off"}})
+                elif domain == "cover":
+                    state = self.hass.states.get(entity_id)
+                    kind = state.attributes.get("device_class") if state else None
+                    if kind not in ("garage", "gate", "door"):
+                        found.append({"room": room, "entity_id": entity_id, "action": {"state": "closed"}})
+        return await self.async_set_entities(found, {"state": "off"}, ends_at, by=ALL_OFF)
+
+    async def async_cancel_all_off(self, rooms: Collection[str] | None = None) -> int:
+        """End "All off" now, in the rooms given or everywhere: each goes back as at its end. How many."""
+        held = [
+            c
+            for c in self.changes
+            if c.get("kind") == HOLD and c.get("by") == ALL_OFF and (rooms is None or c.get("room") in rooms)
+        ]
+        if not held:
+            return 0
+        ids = {f"hold#{c['id']}" for c in held}
+        back: dict[str, dict[str, Any]] = {}
+        try:
+            tz = ZoneInfo(self.hass.config.time_zone)
+            now = dt_util.now()
+            ending = [{**c, "ends_at": now.astimezone(tz).isoformat()} for c in held]
+            today = schedule_date(now, self.schedule, tz)
+            # Where each would go back to, worked out once for all of them.
+            lists = await self.async_day_lists(
+                today, today, [*(c for c in self.changes if c not in held), *ending]
+            )
+            for day_list in lists:
+                for item in day_list.switches:
+                    if item.id not in ids:
+                        continue
+                    for room, body in item.rooms.items():
+                        back.setdefault(room, {"entities": {}})["entities"].update(body.get("entities") or {})
+        except ENGINE_ERRORS:
+            back = {}
+        self.changes = [c for c in self.changes if c not in held]
+        await self._async_save_changes()
+        await self._async_changes_made()
+        if back:
+            self.hass.async_create_task(self._async_carry_out(back, "Back to the schedule", merged=True))
+        return len(held)
 
     async def async_end_hold(self, entity_id: str) -> bool:
         """End a setting for a while now: the entity goes back as it would at its end."""
@@ -1324,6 +1409,7 @@ class Scheduler:
             state = self.hass.states.get(entity_id)
             if state is not None and state.state == "open":
                 self._close_later(entity_id)
+            self._watch_kept_open(entity_id)
 
     def auto_close_covers(self) -> dict[str, float]:
         """Each cover the schedule says closes by itself, with its wait."""
@@ -1354,6 +1440,67 @@ class Scheduler:
         self._watch_covers()
         self._lists_changed()
 
+    def _kept_open(self, entity_id: str) -> bool:
+        """Whether the client is keeping this cover open now. One whose time has passed is dropped."""
+        if entity_id not in self.keep_open:
+            return False
+        until = self.keep_open[entity_id]
+        if until is None:
+            return True
+        moment = dt_util.parse_datetime(until)
+        if moment is not None and moment > dt_util.now():
+            return True
+        self.keep_open.pop(entity_id, None)
+        return False
+
+    async def async_keep_open(self, entity_id: str, until: datetime | None) -> None:
+        """Keep a gate or door open: it is not closed by itself until then, or with None until it is closed.
+
+        Only for a cover the schedule says closes by itself. When the time
+        comes, one still open is closed after its usual wait.
+        """
+        if entity_id not in self._auto_close:
+            raise ChangeError("That is not a gate or door that closes by itself")
+        if until is not None and until <= dt_util.now():
+            raise ChangeError("That time has already passed")
+        self.keep_open[entity_id] = until.isoformat(timespec="seconds") if until is not None else None
+        await self._async_save_changes()
+        for key in (entity_id, f"{entity_id}|keep"):
+            cancel = self._cover_timers.pop(key, None)
+            if cancel is not None:
+                cancel()
+        self._watch_kept_open(entity_id)
+        self._lists_changed()
+
+    async def async_end_keep_open(self, entity_id: str) -> bool:
+        """Stop keeping it open: one that is open is closed after its usual wait."""
+        if entity_id not in self.keep_open:
+            return False
+        self.keep_open.pop(entity_id, None)
+        await self._async_save_changes()
+        cancel = self._cover_timers.pop(f"{entity_id}|keep", None)
+        if cancel is not None:
+            cancel()
+        state = self.hass.states.get(entity_id)
+        if state is not None and state.state == "open" and self.auto_close_on:
+            self._close_later(entity_id)
+        self._lists_changed()
+        return True
+
+    @callback
+    def _watch_kept_open(self, entity_id: str) -> None:
+        """A timer for the moment a cover stops being kept open, where that is a time."""
+        until = self.keep_open.get(entity_id)
+        moment = dt_util.parse_datetime(until) if until else None
+        if moment is None:
+            return
+
+        async def over(now: datetime) -> None:
+            self._cover_timers.pop(f"{entity_id}|keep", None)
+            await self.async_end_keep_open(entity_id)
+
+        self._cover_timers[f"{entity_id}|keep"] = async_track_point_in_time(self.hass, over, moment)
+
     @callback
     def _cover_changed(self, event: Any) -> None:
         entity_id = event.data["entity_id"]
@@ -1364,6 +1511,11 @@ class Scheduler:
                 cancel = self._cover_timers.pop(entity_id, None)
                 if cancel is not None:
                     cancel()
+                # Kept open "until I close it": closed now, so it closes by itself again.
+                if new is not None and new.state == "closed" and self.keep_open.get(entity_id, "") is None:
+                    self.keep_open.pop(entity_id, None)
+                    self.hass.async_create_task(self._async_save_changes())
+                    self._lists_changed()
             return
         if old is not None and old.state == "open":
             return
@@ -1373,6 +1525,9 @@ class Scheduler:
     def _close_later(self, entity_id: str) -> None:
         seconds = self._auto_close.get(entity_id)
         if seconds is None:
+            return
+        # The client is keeping it open: it is left, until the time or until it is closed.
+        if self._kept_open(entity_id):
             return
         cancel = self._cover_timers.pop(entity_id, None)
         if cancel is not None:
