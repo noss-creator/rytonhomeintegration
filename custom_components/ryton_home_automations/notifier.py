@@ -273,6 +273,21 @@ class Notifier:
         self._watch_held()
         await self._async_push([(phone_id, title, body) for phone_id in send])
 
+    async def async_test(self, phone_id: str, kind: Any) -> str:
+        """Send this phone a test of one notification, now (Nosson, 16 December 2026).
+
+        It goes whether or not that notification is switched on, and is not
+        held over Shabbos. Answers "sent", "no_address" where the phone has
+        not turned notifications on, or "unknown".
+        """
+        words = notify.sample(kind)
+        if words is None:
+            return "unknown"
+        if not (self._kept["phones"].get(phone_id) or {}).get("token"):
+            return "no_address"
+        await self._async_push([(phone_id, words[0], words[1])])
+        return "sent"
+
     def _watch_held(self) -> None:
         """One timer for the earliest moment something kept back is due."""
         if self._held_timer is not None:
@@ -387,6 +402,21 @@ async def ws_set_notifications(
     connection.send_result(msg["id"], notifier.described(phone_id))
 
 
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/app/test_notification", vol.Required("kind"): str}
+)
+@websocket_api.async_response
+async def ws_test_notification(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """A test of one notification, sent to this phone at once."""
+    found = _mine(hass, connection, msg)
+    if not found:
+        return
+    notifier, phone_id = found
+    connection.send_result(msg["id"], {"result": await notifier.async_test(phone_id, msg["kind"])})
+
+
 async def async_setup_notifier(hass: HomeAssistant, scheduler: Any, version: str) -> Notifier:
     notifier = Notifier(hass, scheduler, version)
     await notifier.async_load()
@@ -394,6 +424,7 @@ async def async_setup_notifier(hass: HomeAssistant, scheduler: Any, version: str
     scheduler.notifier = notifier
     websocket_api.async_register_command(hass, ws_notifications)
     websocket_api.async_register_command(hass, ws_set_notifications)
+    websocket_api.async_register_command(hass, ws_test_notification)
     return notifier
 
 

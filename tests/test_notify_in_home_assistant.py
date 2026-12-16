@@ -91,3 +91,26 @@ async def test_only_a_phone_of_the_app_has_notifications(paired, hass_ws_client)
     await socket.send_json({"id": 1, "type": f"{DOMAIN}/app/notifications"})
     answer = await socket.receive_json()
     assert answer["success"] is False and answer["error"]["code"] == "not_the_app"
+
+
+async def test_a_phone_asks_for_a_test_of_a_notification(
+    paired, hass_client_no_auth, hass_ws_client, aioclient_mock  # noqa: F811
+):
+    """Sent at once to that phone, whether or not the notification is on; nothing where it has no address."""
+    hass = paired.hass
+    aioclient_mock.post(PUSH_URL, json={"data": [{"status": "ok"}]})
+    tokens = await first_phone(hass, await hass_client_no_auth())
+    socket = await hass_ws_client(hass, tokens["access_token"])
+
+    await socket.send_json({"id": 1, "type": f"{DOMAIN}/app/test_notification", "kind": "candle_lighting"})
+    assert (await socket.receive_json())["result"] == {"result": "no_address"}
+
+    await socket.send_json({"id": 2, "type": f"{DOMAIN}/app/set_notifications", "address": ADDRESS})
+    assert (await socket.receive_json())["success"]
+    await socket.send_json({"id": 3, "type": f"{DOMAIN}/app/test_notification", "kind": "candle_lighting"})
+    assert (await socket.receive_json())["result"] == {"result": "sent"}
+    sent = [call for call in aioclient_mock.mock_calls if str(call[1]) == PUSH_URL]
+    assert len(sent) == 1 and sent[0][2][0]["to"] == ADDRESS and sent[0][2][0]["title"].startswith("Test: ")
+
+    await socket.send_json({"id": 4, "type": f"{DOMAIN}/app/test_notification", "kind": "no_such_thing"})
+    assert (await socket.receive_json())["result"] == {"result": "unknown"}

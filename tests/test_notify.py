@@ -427,3 +427,12 @@ def test_a_legal_holiday_by_its_name():
     assert legal_holiday_name(date(2027, 5, 31)) == "Memorial Day"
     assert legal_holiday_name(date(2026, 12, 15)) is None
     assert is_legal_holiday(date(2027, 1, 1)) and not is_legal_holiday(date(2027, 1, 5))
+
+
+def test_every_notification_has_a_test_to_send():
+    from engine.notify import _SAMPLES, sample
+
+    assert set(_SAMPLES) == {kind.id for kind in CATALOGUE}
+    title, body = sample("candle_lighting")
+    assert title.startswith("Test: ") and "Candle lighting is at" in body
+    assert sample("no_such_thing") is None

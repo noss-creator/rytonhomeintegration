@@ -272,6 +272,59 @@ CATALOGUE: tuple[Kind, ...] = (
 KINDS = {kind.id: kind for kind in CATALOGUE}
 
 
+# What each notification looks like, for the app's Test button: made-up times and names in
+# the words the real one uses (Nosson, 16 December 2026).
+_SAMPLES: dict[str, tuple[str, str]] = {
+    "shabbos_summary": (
+        "This Shabbos",
+        "Candle lighting is at 4:23 PM. Away for: Friday night. Oven: Friday 3:30 PM on; Shabbos 1:00 PM off.",
+    ),
+    "candle_lighting": ("Shabbos comes in at 4:23 PM", "Candle lighting is at 4:23 PM."),
+    "tonight": ("Tonight", "A night party is set for tonight until 1:00 AM."),
+    "hagadol_choice": (
+        "Shabbos before Shabbos Hagadol",
+        "Choose by Friday whether this Shabbos runs like Shabbos Hagadol. It is in the app, under Shabbos before Shabbos Hagadol.",
+    ),
+    "selichos_tomorrow": ("Selichos start tomorrow", "From tomorrow, Morning will be earlier in the rooms set for Selichos."),
+    "holiday_tomorrow": ("A legal holiday tomorrow", "Tomorrow will run the Sunday schedule."),
+    "away_tomorrow": (
+        "Vacation mode starts tomorrow",
+        "The planned vacation will start tomorrow. It can be changed or cancelled in the app.",
+    ),
+    "change_ending": (
+        "A change ends tomorrow",
+        "Tomorrow is the last day of 1 changed time. After it the schedule goes back to usual.",
+    ),
+    "away_ended": ("Vacation mode has ended", "The home is back on its regular schedule."),
+    "away_shabbos": (
+        "Vacation mode is on, and Shabbos is coming",
+        "Vacation mode will still be on at candle lighting, 4:23 PM. If you are home, end it in the app before then.",
+    ),
+    "change_ended": ("A change has ended", "1 temporary change ended yesterday. The schedule is back to usual."),
+    "climate_suspended": (
+        "Climate is still suspended",
+        "Den thermostat: suspended for 3 days. Resume it in the app when you want climate to run it again.",
+    ),
+    "automation_failed": ("Automation problem", "Night: 1 entity did not reach its state: Den lamp."),
+    "list_not_fixed": ("Day not scheduled", "Today's list could not be fixed: Night has no time. Nothing runs today."),
+    "zmanim_unread": ("Zmanim not read", "The house could not read the Jewish calendar, so nothing is scheduled."),
+    "thermostat_refused": ("Thermostat problem", "Den thermostat did not take what was sent."),
+    "cover_not_closed": ("Gate left open", "Front gate did not close after it was opened."),
+    "away_cold": ("Room too cold", "Den is at 34 °F, under the 38 °F it is kept above while away."),
+    "other_problem": ("A problem at home", "The house reported a problem. It is listed in History."),
+    "schedule_published": ("New schedule", "Your installer published a new schedule for this home."),
+    "integration_updated": ("Home updated", "Ryton Home in this home was updated to a new version."),
+}
+
+
+def sample(kind: Any) -> tuple[str, str] | None:
+    """A test of one notification: its title, marked as a test, and words like the real one's."""
+    if kind not in KINDS:
+        return None
+    title, body = _SAMPLES.get(kind, (KINDS[kind].title, KINDS[kind].about))
+    return f"Test: {title}", body
+
+
 def _clock(text: Any) -> time | None:
     """A clock time written "20:00", or None where it is not one."""
     if not isinstance(text, str) or len(text) != 5 or text[2] != ":":
