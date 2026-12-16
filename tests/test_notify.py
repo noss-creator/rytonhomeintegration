@@ -119,13 +119,13 @@ def test_thursday_night_says_the_coming_shabbos():
     got = [r for r in found(THURSDAY) if r.id == "shabbos_summary"]
     assert len(got) == 1
     assert got[0].at == at(THURSDAY, "20:00")
-    assert "Candle lighting is at" in got[0].body
-    assert "All meals are at home." in got[0].body
+    assert "Candle lighting " in got[0].body
+    assert "All meals home." in got[0].body
     away = found(
         THURSDAY,
         changes=[{"kind": "meal_out", "meal": "night", "from": FRIDAY.isoformat(), "until": FRIDAY.isoformat()}],
     )
-    assert "Away for: Friday night." in next(r for r in away if r.id == "shabbos_summary").body
+    assert "Away: Friday night." in next(r for r in away if r.id == "shabbos_summary").body
     assert not [r for r in found(TUESDAY) if r.id == "shabbos_summary"]
 
 
@@ -320,7 +320,7 @@ def test_thursday_before_an_early_shabbos():
         tomorrow_list=friday,
     )
     # It is in the summary: there is no notification of its own for it.
-    assert "Early Shabbos: it starts at" in next(r for r in got if r.id == "shabbos_summary").body
+    assert "Early Shabbos " in next(r for r in got if r.id == "shabbos_summary").body
 
 
 def test_no_news_on_a_plain_week():
@@ -371,7 +371,7 @@ def test_two_nights_before_yom_tov():
     )
     summary = next(r for r in got if r.id == "shabbos_summary")
     assert summary.at == at(tuesday, "20:00")
-    assert "Pesach" in summary.title and "Candle lighting tomorrow is at 7:20 PM" in summary.body
+    assert "Pesach" in summary.title and "Candle lighting tomorrow 7:20 PM" in summary.body
     # The night before Erev Yom Tov is not two nights before, and a plain week has none.
     later = reminders(all_on(), schedule=schedule, today=date(2027, 4, 21), source=source, tz=TZ, today_list=None, tomorrow_list=None)
     assert "shabbos_summary" not in [r.id for r in later]
@@ -399,7 +399,7 @@ def test_the_ovens_times_are_read_off_the_days_lists():
         )
     schedule["settings"]["oven"] = ["switch.oven"]
     lists = [build(schedule, FRIDAY), build(schedule, SHABBOS)]
-    assert oven_lines(["switch.oven"], lists, TZ) == ["Friday 4:00 PM on", "Shabbos 1:00 PM off"]
+    assert oven_lines(["switch.oven"], lists, TZ) == ["Fri 4:00 PM on", "Shabbos 1:00 PM off"]
     assert oven_lines([], lists, TZ) == []
     got = reminders(
         all_on(),
@@ -412,7 +412,7 @@ def test_the_ovens_times_are_read_off_the_days_lists():
         coming=lists,
     )
     summary = next(r for r in got if r.id == "shabbos_summary")
-    assert summary.body.endswith("Oven: Friday 4:00 PM on; Shabbos 1:00 PM off.")
+    assert summary.body.endswith("Oven: Fri 4:00 PM on; Shabbos 1:00 PM off.")
 
 
 def test_the_shabbos_summary_a_second_time():
@@ -459,7 +459,7 @@ def test_the_summarys_test_says_what_will_really_be_sent():
     real = next_summary(None, schedule=schedule, lists=lists, source=SOURCE, tz=TZ, changes=away)
     # Switched off on the phone, it is still found: Thursday, at the phone's own time.
     assert real is not None and real.at == at(THURSDAY, "20:00")
-    assert "Candle lighting is at" in real.body and "Away for: Friday night." in real.body
+    assert "Candle lighting " in real.body and "Away: Friday night." in real.body
     # On the day and at the time the phone chose.
     chosen = {"items": {"shabbos_summary": {"day": "wed", "at": "19:15"}}}
     wednesday = next_summary(chosen, schedule=schedule, lists=lists, source=SOURCE, tz=TZ)
@@ -474,3 +474,21 @@ def test_each_notification_says_where_the_app_opens():
     assert opens("no_such_thing") is None and opens(None) is None
     # Not one of the family's notifications: it is not on the list to switch on.
     assert "zmanim_unread" not in {kind.id for kind in CATALOGUE}
+
+
+def test_a_meal_marked_away_twice_is_said_once_and_the_summary_fits_an_iphone():
+    from engine.notify import MOST_SHOWN, fitted
+
+    twice = [
+        {"kind": "meal_out", "meal": "shalosh_seudos", "from": SHABBOS.isoformat(), "until": SHABBOS.isoformat()},
+        {"kind": "meal_out", "meal": "shalosh_seudos", "from": SHABBOS.isoformat(), "until": SHABBOS.isoformat()},
+        {"kind": "meal_out", "meal": "night", "from": FRIDAY.isoformat(), "until": FRIDAY.isoformat()},
+    ]
+    body = next(r for r in found(THURSDAY, changes=twice) if r.id == "shabbos_summary").body
+    # Once each, in the order of the meals.
+    assert "Away: Friday night, shalosh seudos." in body and body.count("shalosh seudos") == 1
+    # The oven's times go in as far as they fit, and it says how many were left out.
+    oven = [f"Fri {hour}:00 PM on" for hour in range(1, 12)]
+    long = fitted(["Candle lighting 4:23 PM.", "Away: Friday night, Shabbos day, shalosh seudos."], oven)
+    assert len(long) <= MOST_SHOWN and "more." in long and long.startswith("Candle lighting 4:23 PM. Away:")
+    assert fitted(["Candle lighting 4:23 PM.", "All meals home."], []) == "Candle lighting 4:23 PM. All meals home."

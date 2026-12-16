@@ -331,9 +331,8 @@ class Notifier:
         )
         if due is None:
             return None
-        when = due.at.astimezone(tz)
-        on = "today" if when.date() == today else when.strftime("%A, %B ") + str(when.day)
-        return f"Test: {due.title}", f"{due.body}\nAs it will be sent {on} at {notify.says(when)}."
+        # Only what the real one will say: no line about when it is sent (Nosson, 16 December 2026).
+        return f"Test: {due.title}", due.body
 
     def _watch_held(self) -> None:
         """One timer for the earliest moment something kept back is due."""

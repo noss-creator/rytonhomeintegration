@@ -270,7 +270,7 @@ KINDS = {kind.id: kind for kind in CATALOGUE}
 _SAMPLES: dict[str, tuple[str, str]] = {
     "shabbos_summary": (
         "This Shabbos",
-        "Candle lighting is at 4:23 PM. Away for: Friday night. Oven: Friday 3:30 PM on; Shabbos 1:00 PM off.",
+        "Candle lighting 4:23 PM. Away: Friday night. Oven: Fri 3:30 PM on; Shabbos 1:00 PM off.",
     ),
     "candle_lighting": ("Shabbos comes in at 4:23 PM", "Candle lighting is at 4:23 PM."),
     "tonight": ("Tonight", "A night party is set for tonight until 1:00 AM."),
@@ -507,6 +507,29 @@ def says(moment: datetime) -> str:
 
 _MEALS = {"night": "Friday night", "day": "Shabbos day", "shalosh_seudos": "shalosh seudos"}
 
+# About what an iPhone shows of a notification before it is cut off: four lines.
+MOST_SHOWN = 178
+
+
+def fitted(parts: list[str], oven: list[str], most: int = MOST_SHOWN) -> str:
+    """A summary's words, short enough to be read whole on an iPhone (Nosson, 16 December 2026).
+
+    The candle lighting and the meals always go in. The oven's times follow,
+    as many as fit; where some are left out it says how many more there are.
+    """
+    said = " ".join(part for part in parts if part)
+    kept: list[str] = []
+    for index, line in enumerate(oven):
+        left = len(oven) - index - 1
+        more = f"; +{left} more" if left else ""
+        if len(f"{said} Oven: {'; '.join([*kept, line])}{more}.") > most:
+            break
+        kept.append(line)
+    if not kept:
+        return said
+    left = len(oven) - len(kept)
+    return f"{said} Oven: {'; '.join(kept)}{f'; +{left} more' if left else ''}."
+
 
 def reminders(
     settings: Any,
@@ -536,13 +559,12 @@ def reminders(
     found: list[Reminder] = []
     coming = list(coming)
 
-    def oven(first: date) -> str:
+    def oven(first: date) -> list[str]:
         """The oven's times from ``first`` to the end of that run of Shabbos and Yom Tov."""
         last = first
         while is_holy(schedule, last + timedelta(days=1), source):
             last += timedelta(days=1)
-        lines = oven_lines(house.get("oven"), [one for one in coming if first <= one.date <= last], tz)
-        return f" Oven: {'; '.join(lines)}." if lines else ""
+        return oven_lines(house.get("oven"), [one for one in coming if first <= one.date <= last], tz)
 
     def at(kind: str) -> datetime | None:
         clock = _clock(kept[kind].get("at")) or _clock(KINDS[kind].fixed)
@@ -586,12 +608,15 @@ def reminders(
         return None
 
     def meals_away(*days: date) -> str:
-        away = [
-            _MEALS.get(str(change.get("meal")), str(change.get("meal")))
+        # Each meal once, in the order of the meals: a meal marked away twice was said twice.
+        marked = {
+            str(change.get("meal"))
             for change in changes
             if change.get("kind") == "meal_out" and change.get("from") in [day.isoformat() for day in days]
-        ]
-        return f"Away for: {', '.join(away)}." if away else "All meals are at home."
+        }
+        away = [name for meal, name in _MEALS.items() if meal in marked]
+        away += sorted(meal for meal in marked if meal not in _MEALS)
+        return f"Away: {', '.join(away)}." if away else "All meals home."
 
     def summary(reminder: str, day_key: str, clock_key: str) -> None:
         """The summary on the day and at the time of these two settings of the phone.
@@ -617,16 +642,16 @@ def reminders(
             start = erev_list.shabbos_start if erev_list is not None else None
             if moment < min(candle, start or candle):
                 first = (
-                    f"Early Shabbos: it starts at {says(start)}. Candle lighting is at {says(candle)}."
+                    f"Early Shabbos {says(start)}. Candle lighting {says(candle)}."
                     if start is not None and start < candle
-                    else f"Candle lighting is at {says(candle)}."
+                    else f"Candle lighting {says(candle)}."
                 )
                 found.append(
                     Reminder(
                         reminder,
                         moment,
                         "This Shabbos",
-                        f"{first} {meals_away(erev, erev + timedelta(days=1))}{oven(erev)}",
+                        fitted([first, meals_away(erev, erev + timedelta(days=1))], oven(erev)),
                     )
                 )
             return
@@ -644,7 +669,7 @@ def reminders(
                 reminder,
                 moment,
                 f"{name} is coming",
-                f"Candle lighting {when} is at {says(candle)}. {meals_away(erev, yom_tov)}{oven(erev)}",
+                fitted([f"Candle lighting {when} {says(candle)}.", meals_away(erev, yom_tov)], oven(erev)),
             )
         )
 
@@ -856,7 +881,7 @@ def reminders(
     return sorted(found, key=lambda reminder: reminder.at)
 
 
-_DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Shabbos", "Sunday")
+_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Shabbos", "Sun")
 
 
 def oven_lines(ovens: Any, lists: Iterable[DayList], tz: ZoneInfo, most: int = 8) -> list[str]:
