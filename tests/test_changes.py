@@ -392,6 +392,24 @@ def test_simcha_is_laid_on_top_of_a_changed_night():
     assert time_of(got, "night#simcha") == at(TUESDAY, "01:00", day_offset=1)
 
 
+def test_a_night_party_can_run_past_the_day_rollover_until_the_next_morning():
+    """Nosson, 16 December 2026: past 4:00 AM, and before the next date's own Morning."""
+    late = change("simcha", at="05:30")
+    got = build(make_schedule(), TUESDAY, changes=[late])
+    # The house's Night keeps its time; the party rooms' Night is the next morning, in this day's list.
+    assert time_of(got, "night") == at(TUESDAY, "23:00")
+    assert time_of(got, "night#simcha") == at(TUESDAY, "05:30", day_offset=1)
+    assert not got.skipped_changes
+    # Not before the next Morning (07:00): the party is left out and Night runs as usual.
+    too_late = change("simcha", at="07:30")
+    got = build(make_schedule(), TUESDAY, changes=[too_late])
+    assert "night#simcha" not in dict(times(got))
+    assert [skipped[0] for skipped in got.skipped_changes] == [too_late["id"]]
+    # A time before the rollover is as it always was.
+    early = change("simcha", at="02:15")
+    assert time_of(build(make_schedule(), TUESDAY, changes=[early]), "night#simcha") == at(TUESDAY, "02:15", day_offset=1)
+
+
 def test_simcha_with_no_simcha_time_is_skipped_and_the_day_still_runs():
     schedule = make_schedule()
     del schedule["settings"]["simcha"]

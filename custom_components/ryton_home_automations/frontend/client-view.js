@@ -1361,7 +1361,7 @@ class RytonClientView extends HTMLElement {
           <label class="field">Night at<input type="time" data-quick="simchaAt" value="${esc(this._simchaAt())}" aria-label="The time Night runs in the night party rooms"></label>
           <button class="btn" data-do="simcha" ${q.simchaFrom && this._simchaAt() && !this._busy ? '' : 'disabled'}>Turn on</button>
         </div>
-        <p class="muted">The time must be later than the scheduled Night and before the next day's scheduling is calculated at ${esc(this._t(String(this._data.rollover || '04:00').slice(0, 5)))}. On a night when it is not, Night will run as usual.</p>`
+        <p class="muted">The time must be later than the scheduled Night and before the next day's Morning. On a night when it is not, Night will run as usual.</p>`
             : ''
         }
       </section>`

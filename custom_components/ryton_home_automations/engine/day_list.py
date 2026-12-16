@@ -1155,6 +1155,20 @@ def _base_list(
             def simcha_when() -> datetime:
                 if asked is not None:
                     late = _clock_on(day, asked, day_start, tz)
+                    # A night party can run past the day rollover (Nosson, 16
+                    # December 2026). A morning clock time that would not be
+                    # later than Night is the morning after it, and it has to
+                    # come before that date's own Morning, so that a party
+                    # room's Night never runs once Morning has set the room.
+                    # The moment is still fixed in this day's list (rule 8).
+                    if late <= when and _clock(asked).hour < 12:
+                        late += timedelta(days=1)
+                        morning = _morning_after(schedule, day, source, tz, rollover)
+                        if morning is not None and late >= morning:
+                            raise ScheduleError(
+                                f"{day}: the night party's time is not before the next Morning"
+                            )
+                        return late
                     check_rollover(late, day, tz, rollover, allow)
                     return late
                 if night_time is None:
@@ -1543,6 +1557,31 @@ def check_room_time(how: Any) -> None:
             raise ScheduleError("A room's Night clock time is not understood") from None
     else:
         raise ScheduleError(words)
+
+
+def _morning_after(
+    schedule: Mapping[str, Any], day: date, source: CalendarSource, tz: tzinfo, rollover: str
+) -> datetime | None:
+    """When Morning runs on the date after ``day``, as the schedule has it; None where it has none.
+
+    For the limit of a night party that runs past the day rollover. Only the
+    schedule's own Morning is read: a change of the client's to that Morning,
+    or a room's own Morning time, is not counted.
+    """
+    following = day + timedelta(days=1)
+    try:
+        entry = _day_entry(schedule, resolve_schedule_day(schedule, following, source).day_id, True)
+        for automation in (entry or {}).get("automations", ()):
+            if (
+                isinstance(automation, Mapping)
+                and automation.get("id") == MORNING
+                and automation.get("enabled") is not False
+                and isinstance(automation.get("time"), Mapping)
+            ):
+                return resolve_time(automation["time"], following, source, tz, None, rollover)
+    except Exception:  # noqa: BLE001 - where it cannot be told there is no limit from it
+        return None
+    return None
 
 
 def _clock_on(day: date, at: str, day_start: datetime, tz: tzinfo) -> datetime:
