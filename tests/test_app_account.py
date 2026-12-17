@@ -306,3 +306,14 @@ def test_a_challenge_that_takes_any_code_is_not_emailed_and_is_good_once():
     assert refused.value.code == "expired"
     # None of them counted as an email.
     door.new_challenge("sign_in", "A phone", 0)
+
+
+def test_an_installs_id_is_taken_only_as_the_app_makes_it():
+    from engine.app_account import clean_install
+
+    assert clean_install("a1b2c3d4-e5f6-4a7b-8c9d-0123456789ab") == "a1b2c3d4-e5f6-4a7b-8c9d-0123456789ab"
+    assert clean_install("short") is None
+    assert clean_install("x" * 65) is None
+    assert clean_install("has spaces in it, and more") is None
+    assert clean_install(None) is None
+    assert clean_install(12345678901234567890) is None

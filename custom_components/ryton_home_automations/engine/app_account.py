@@ -88,6 +88,19 @@ def clean_phone_name(name: Any) -> str:
     return cleaned or "A phone"
 
 
+def clean_install(install: Any) -> str | None:
+    """The random id an install of the app gives itself, or None where it gave none or one not usable.
+
+    The house knows a phone that signs in again by it, and drops its earlier
+    entry. It is letters, digits and dashes, 16 to 64 of them.
+    """
+    if not isinstance(install, str):
+        return None
+    if not 16 <= len(install) <= 64 or not all(c.isalnum() or c == "-" for c in install):
+        return None
+    return install
+
+
 def clean_setup_code(code: Any) -> str:
     """A set-up code as typed: any dashes and spaces are dropped."""
     if not isinstance(code, str):

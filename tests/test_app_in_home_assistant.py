@@ -1167,3 +1167,40 @@ async def test_removing_the_integration_removes_the_account_and_its_user(
     await hass.async_block_till_done()
     assert (await app_users(hass)) == []
     assert f"{DOMAIN}.app" not in hass_storage
+
+
+async def test_a_phone_that_signs_in_again_leaves_no_old_entry(paired, hass_client_no_auth):
+    """Nosson, 17 December 2026: the list of phones only grew, an entry for each sign-in."""
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await first_phone(hass, client)
+    await admin(hass, "app_skip_code", {"days": 60})
+    body = {"email": EMAIL, "password": PASSWORD, "skip_code": True}
+    one = "a1b2c3d4-e5f6-4a7b-8c9d-0123456789ab"
+    other = "ffffffff-e5f6-4a7b-8c9d-0123456789ab"
+
+    def names(status):
+        return sorted(phone["name"] for phone in status["phones"])
+
+    before = names(await admin(hass, "app_status"))
+    for _ in range(3):
+        answer = await client.post(f"{API}/sign_in", json={**body, "phone": "Pixel", "install": one})
+        assert answer.status == 200
+    # The same install three times is one entry; another install with the same name is its own.
+    assert (await client.post(f"{API}/sign_in", json={**body, "phone": "Pixel", "install": other})).status == 200
+    assert names(await admin(hass, "app_status")) == sorted([*before, "Pixel", "Pixel"])
+    # A copy of the app that sends no id is left as it was: each sign-in is an entry.
+    for _ in range(2):
+        assert (await client.post(f"{API}/sign_in", json={**body, "phone": "Old"})).status == 200
+    assert names(await admin(hass, "app_status")).count("Old") == 2
+
+
+async def test_a_phone_not_used_for_nine_months_is_dropped(paired, hass_client_no_auth, freezer):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await first_phone(hass, client)
+    assert len((await admin(hass, "app_status"))["phones"]) == 1
+    freezer.tick(timedelta(days=200))
+    assert len((await admin(hass, "app_status"))["phones"]) == 1
+    freezer.tick(timedelta(days=71))
+    assert (await admin(hass, "app_status"))["phones"] == []

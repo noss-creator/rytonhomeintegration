@@ -33,7 +33,7 @@ import asyncio
 import logging
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from typing import Any
 
@@ -60,6 +60,7 @@ from .engine.app_account import (
     check_new_password,
     clean_address,
     clean_email,
+    clean_install,
     clean_phone_name,
     matches,
     scramble,
@@ -81,6 +82,8 @@ USER_PREFIX = "Ryton Home: "
 # Home Assistant ties a token to the client it was made for, named by an
 # address. The app names itself by this one each time it renews its token.
 APP_CLIENT_ID = "https://rytonhome.com/app"
+# A phone's entry not used for this long is dropped: nine months.
+UNUSED_PHONE_DAYS = 270
 # How a phone's token is named, so the administrator can tell the phones apart.
 PHONE_PREFIX = "Ryton Home app: "
 
@@ -272,20 +275,59 @@ class AppAccount:
             key=lambda token: token.created_at,
         )
 
+    async def _async_drop_old_phones(self, user: User | None = None, install: str | None = None) -> None:
+        """Take away the phones' entries that are left over (Nosson, 17 December 2026).
+
+        A phone that signs in again had its earlier entry left behind, and
+        nothing ever cleared one: the list of phones only grew. Two kinds go:
+        an earlier entry of the same install of the app, where ``user`` and
+        ``install`` are given (the app sends a random id it keeps); and any
+        phone's entry not used for nine months, whoever's it is. A phone is
+        never matched by its name: two phones can both be called "iPhone".
+        """
+        installs: dict[str, str] = dict(self._kept.get("installs") or {})
+        cutoff = datetime.now(UTC) - timedelta(days=UNUSED_PHONE_DAYS)
+        users = [await self._async_user(person) for person in people.people(self._kept)]
+        alive: set[str] = set()
+        for one in users:
+            for token in self._phones(one):
+                same = (
+                    install is not None
+                    and user is not None
+                    and one is not None
+                    and one.id == user.id
+                    and installs.get(token.id) == install
+                )
+                last = token.last_used_at or token.created_at
+                if same or last < cutoff:
+                    self.hass.auth.async_remove_refresh_token(token)
+                else:
+                    alive.add(token.id)
+        kept = {token_id: which for token_id, which in installs.items() if token_id in alive}
+        if kept != (self._kept.get("installs") or {}):
+            self._kept["installs"] = kept
+            await self._store.async_save(self._kept)
+
     async def _async_tokens(
-        self, person: dict[str, Any], phone: str, remote_ip: str | None
+        self, person: dict[str, Any], phone: str, remote_ip: str | None, install: Any = None
     ) -> dict[str, Any]:
         """Sign one phone in for a person: its own token, and what it needs to connect."""
         user = await self._async_user(person, create=True)
         assert user is not None
+        install = clean_install(install)
+        # This install's earlier entry goes, and any phone's left unused for nine months.
+        await self._async_drop_old_phones(user, install)
         token = await self.hass.auth.async_create_refresh_token(
             user,
             client_id=APP_CLIENT_ID,
             client_name=f"{PHONE_PREFIX}{phone}",
             token_type=TOKEN_TYPE_NORMAL,
         )
-        # A phone left unused for some months stays signed in. Where this
-        # Home Assistant cannot say so, its own 90 days stand.
+        if install is not None:
+            self._kept.setdefault("installs", {})[token.id] = install
+            await self._store.async_save(self._kept)
+        # Home Assistant's own 90 days are turned off: the house itself drops a
+        # phone left unused for nine months (Nosson, 17 December 2026).
         set_expiry = getattr(self.hass.auth, "async_set_expiry", None)
         if set_expiry is not None:
             try:
@@ -410,7 +452,7 @@ class AppAccount:
         self._kept.pop("no_code_until", None)
         await self._store.async_save(self._kept)
         self._door = Door()
-        tokens = await self._async_tokens(owner, phone, remote_ip)
+        tokens = await self._async_tokens(owner, phone, remote_ip, data.get("install"))
         self.hass.async_create_task(self.async_tell_website())
         return tokens
 
@@ -472,7 +514,7 @@ class AppAccount:
         # The email was just proved at another home with this login: no code is emailed.
         if data.get("skip_code") is True and data.get("proof") is not None:
             if await self._async_proof_holds(person, data.get("proof")):
-                return await self._async_tokens(person, phone, remote_ip)
+                return await self._async_tokens(person, phone, remote_ip, data.get("install"))
             if data.get("proof_only") is True:
                 # The app is signing in to the login's other homes by itself,
                 # after the code was typed at one: with no proof this home
@@ -481,7 +523,7 @@ class AppAccount:
         if self.no_code_until(now) is not None:
             _LOGGER.info("A phone is signing in to the app with no emailed code: %s", phone)
             if data.get("skip_code") is True:
-                return await self._async_tokens(person, phone, remote_ip)
+                return await self._async_tokens(person, phone, remote_ip, data.get("install"))
             challenge, _ = self._door.new_challenge("sign_in", phone, now, any_code=True)
             self._whose[challenge] = person["id"]
             return {"challenge": challenge, "minutes": CODE_SECONDS // 60}
@@ -504,7 +546,7 @@ class AppAccount:
         person = self._person_for(challenge)
         if not person.get("password"):
             raise _wrong()
-        tokens = await self._async_tokens(person, phone, remote_ip)
+        tokens = await self._async_tokens(person, phone, remote_ip, data.get("install"))
         proof = await self._async_leave_proof(person)
         return {**tokens, "proof": proof} if proof else tokens
 
@@ -568,7 +610,7 @@ class AppAccount:
         await self._store.async_save(self._kept)
         # Whoever holds the email is in: the count of wrong passwords starts again.
         self._door.right_password()
-        return await self._async_tokens(person, phone, remote_ip)
+        return await self._async_tokens(person, phone, remote_ip, data.get("install"))
 
     # --- a person an owner added joins from their phone ------------------------
 
@@ -610,7 +652,7 @@ class AppAccount:
         person["made"] = datetime.now(UTC).isoformat()
         person.pop("invited", None)
         await self._store.async_save(self._kept)
-        tokens = await self._async_tokens(person, phone, remote_ip)
+        tokens = await self._async_tokens(person, phone, remote_ip, data.get("install"))
         # The emailed code was just typed back: the email is proved, as when
         # signing in, so the person's other homes take the phone with the
         # password alone where it is the same one (integration 0.52.1).
@@ -718,6 +760,7 @@ class AppAccount:
     # --- the administrator's side ----------------------------------------------
 
     async def async_status(self) -> dict[str, Any]:
+        await self._async_drop_old_phones()
         now = time.time()
         out = self._door.setup_code(now)
         no_code = self.no_code_until(now)
