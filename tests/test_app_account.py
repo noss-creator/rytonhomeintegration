@@ -317,3 +317,31 @@ def test_an_installs_id_is_taken_only_as_the_app_makes_it():
     assert clean_install("has spaces in it, and more") is None
     assert clean_install(None) is None
     assert clean_install(12345678901234567890) is None
+
+
+def test_the_second_wrong_password_for_an_email_warns_its_person_once_an_hour():
+    door = Door()
+    assert door.warn_due("a@example.com", 0) is False
+    # Another person's wrong password is counted apart.
+    assert door.warn_due("b@example.com", 1) is False
+    assert door.warn_due("a@example.com", 2) is True
+    # Not again within the hour, however many more.
+    assert door.warn_due("a@example.com", 3) is False
+    assert door.warn_due("a@example.com", 4) is False
+    # After the hour, at the second once more.
+    assert door.warn_due("a@example.com", 4000) is False
+    assert door.warn_due("a@example.com", 4001) is True
+
+
+def test_the_right_password_forgets_the_wrong_ones_for_that_email():
+    door = Door()
+    assert door.warn_due("a@example.com", 0) is False
+    door.right_for("a@example.com")
+    assert door.warn_due("a@example.com", 1) is False
+
+
+def test_two_wrong_passwords_do_not_lock_signing_in():
+    door = Door()
+    for n in range(5):
+        door.wrong_password(n)
+    door.check_not_locked(6)

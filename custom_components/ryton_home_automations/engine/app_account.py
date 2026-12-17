@@ -25,9 +25,16 @@ SETUP_TRIES = 5
 # How long an emailed code is good for, and how many wrong tries end it.
 CODE_SECONDS = 10 * 60
 CODE_TRIES = 5
-# This many wrong passwords within the span lock signing in for the span.
-WRONG_PASSWORDS = 5
+# A person is not locked out for mistyping (Nosson, 17 December 2026: "dont lock after five,
+# but send an email after 2"). Signing in is locked for the span only after this many wrong
+# passwords within it, which nobody types by hand: it is there so that a program cannot go
+# on guessing a password without end.
+WRONG_PASSWORDS = 30
 LOCK_SECONDS = 15 * 60
+# The person is emailed once this many wrong passwords were entered for their email within
+# the span, and not again for an hour.
+WARN_AFTER = 2
+WARN_AGAIN_SECONDS = 60 * 60
 # The most emails sent in an hour.
 EMAILS_AN_HOUR = 5
 
@@ -152,6 +159,9 @@ class Door:
         self._setup: dict[str, Any] | None = None
         self._wrong: list[float] = []
         self._locked_until = 0.0
+        # For each email: when wrong passwords were entered for it, and when it was last warned.
+        self._wrong_for: dict[str, list[float]] = {}
+        self._warned: dict[str, float] = {}
         self._emails: list[float] = []
         self._waiting: dict[str, dict[str, Any]] = {}
 
@@ -210,6 +220,21 @@ class Door:
 
     def right_password(self) -> None:
         self._wrong = []
+
+    def warn_due(self, email: str, now: float) -> bool:
+        """Note a wrong password entered for this email. True when its person is to be emailed:
+        at the second within the span, and then not again for an hour."""
+        tries = [at for at in self._wrong_for.get(email, []) if now - at < LOCK_SECONDS] + [now]
+        self._wrong_for[email] = tries
+        if len(tries) < WARN_AFTER or now - self._warned.get(email, -WARN_AGAIN_SECONDS) < WARN_AGAIN_SECONDS:
+            return False
+        self._warned[email] = now
+        self._wrong_for[email] = []
+        return True
+
+    def right_for(self, email: str) -> None:
+        """The right password was entered for this email: its wrong ones are forgotten."""
+        self._wrong_for.pop(email, None)
 
     # Emailed codes.
 

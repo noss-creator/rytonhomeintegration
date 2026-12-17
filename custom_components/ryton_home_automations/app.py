@@ -508,8 +508,15 @@ class AppAccount:
             ):
                 raise AccountError("not_joined", "This email was added to this home and has not joined it yet.")
             self._door.wrong_password(now)
+            # The person whose email it is, where they have a password here, is emailed at the
+            # second wrong one (Nosson, 17 December 2026). Sent behind the answer, which takes
+            # as long either way; a website from before migration 0018 refuses it, and nothing
+            # else changes.
+            if added is not None and added.get("password") and self._door.warn_due(added["email"], now):
+                self.hass.async_create_task(self._async_warn(added["email"]))
             raise _wrong()
         self._door.right_password()
+        self._door.right_for(person["email"])
         phone = clean_phone_name(data.get("phone"))
         # The email was just proved at another home with this login: no code is emailed.
         if data.get("skip_code") is True and data.get("proof") is not None:
@@ -528,6 +535,12 @@ class AppAccount:
             self._whose[challenge] = person["id"]
             return {"challenge": challenge, "minutes": CODE_SECONDS // 60}
         return await self._async_send_code("sign_in", person, phone, now)
+
+    async def _async_warn(self, email: str) -> None:
+        try:
+            await self._async_email(None, "warning", send_to=email)
+        except AccountError as err:
+            _LOGGER.debug("The wrong-password email was not sent: %s", err)
 
     def _person_for(self, challenge: Any) -> dict[str, Any]:
         """Whose code was just answered: the person must still be here."""
@@ -550,7 +563,7 @@ class AppAccount:
         proof = await self._async_leave_proof(person)
         return {**tokens, "proof": proof} if proof else tokens
 
-    async def _async_leave_proof(self, person: dict[str, Any]) -> str | None:
+    async def _async_leave_proof(self, person: dict[str, Any], reset: bool = False) -> str | None:
         """Note on the website that this person's email was just proved here.
 
         The phone shows the proof to its other homes with the same login, and
@@ -559,7 +572,9 @@ class AppAccount:
         """
         if not self._syncer.paired:
             return None
-        proof = uuid.uuid4().hex + uuid.uuid4().hex
+        # A proof left by a new password chosen with an emailed code says so in its name: only
+        # such a one lets the person's other homes take the new password (``async_reset_proof``).
+        proof = ("reset-" if reset else "") + uuid.uuid4().hex + uuid.uuid4().hex
         try:
             await self._syncer.async_call_website(
                 "automations_put_email_proof", email=person["email"], proof=proof
@@ -610,7 +625,44 @@ class AppAccount:
         await self._store.async_save(self._kept)
         # Whoever holds the email is in: the count of wrong passwords starts again.
         self._door.right_password()
-        return await self._async_tokens(person, phone, remote_ip, data.get("install"))
+        self._door.right_for(person["email"])
+        tokens = await self._async_tokens(person, phone, remote_ip, data.get("install"))
+        proof = await self._async_leave_proof(person, reset=True)
+        return {**tokens, "proof": proof} if proof else tokens
+
+    async def async_reset_proof(
+        self, data: dict[str, Any], remote_ip: str | None
+    ) -> dict[str, Any]:
+        """The new password a person just chose at another of their homes, with an emailed code.
+
+        The phone passes it along (Nosson, 17 December 2026: "shouldnt the phone pass it
+        along?"): this home takes it, and signs the phone in, where the proof that home left
+        for the email is one a new password leaves, and is real and fresh. The emailed code
+        proved the email, as this home's own code for a new password would have.
+        """
+        password = check_new_password(data.get("password"))
+        self._door.check_not_locked(time.time())
+        try:
+            email = clean_email(data.get("email"))
+        except AccountError:
+            email = None
+        person = people.by_email(self._kept, email)
+        proof = data.get("proof")
+        if (
+            person is None
+            or not person.get("password")
+            or not isinstance(proof, str)
+            or not proof.startswith("reset-")
+            or not await self._async_proof_holds(person, proof)
+        ):
+            raise AccountError("no_proof", "This home asks for its own emailed code.")
+        person["password"] = await self.hass.async_add_executor_job(scramble, password)
+        person["password_at"] = int(time.time())
+        await self._store.async_save(self._kept)
+        self._door.right_for(person["email"])
+        return await self._async_tokens(
+            person, clean_phone_name(data.get("phone")), remote_ip, data.get("install")
+        )
 
     # --- a person an owner added joins from their phone ------------------------
 
@@ -1114,6 +1166,12 @@ class _ResetCodeView(_StepView):
     step = "async_reset_code"
 
 
+class _ResetProofView(_StepView):
+    url = f"{API}/reset/proof"
+    name = "api:ryton_home_app:reset_proof"
+    step = "async_reset_proof"
+
+
 class _JoinView(_StepView):
     url = f"{API}/join"
     name = "api:ryton_home_app:join"
@@ -1357,6 +1415,7 @@ def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
         _SignInCodeView,
         _ResetView,
         _ResetCodeView,
+        _ResetProofView,
         _JoinView,
         _JoinCodeView,
     ):

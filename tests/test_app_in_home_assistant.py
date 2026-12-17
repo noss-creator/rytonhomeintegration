@@ -31,6 +31,7 @@ from custom_components.ryton_home_automations.app import (  # noqa: E402
     USER_PREFIX,
 )
 from custom_components.ryton_home_automations.const import DOMAIN, WEBSITE_URL  # noqa: E402
+from custom_components.ryton_home_automations.engine.app_account import WRONG_PASSWORDS  # noqa: E402
 
 from .test_day_list import make_schedule  # noqa: E402
 from .test_time_travel import (  # noqa: E402, F401
@@ -531,7 +532,7 @@ async def test_wrong_passwords_lock_signing_in_but_not_the_phones_signed_in(
     hass = paired.hass
     client = await hass_client_no_auth()
     first = await first_phone(hass, client)
-    for _ in range(5):
+    for _ in range(WRONG_PASSWORDS):
         answer = await client.post(
             f"{API}/sign_in", json={"email": EMAIL, "password": "a wrong guess", "phone": "x"}
         )
@@ -606,6 +607,43 @@ async def test_a_forgotten_password_is_reset_with_an_emailed_code(
     await later_phone(hass, client, aioclient_mock, password="a brand new password")
     names = [phone["name"] for phone in (await admin(hass, "app_status"))["phones"]]
     assert names == ["Tatty's phone", "Zeidy's phone", "Mommy's phone"]
+
+
+async def test_a_new_password_chosen_at_another_home_is_passed_along(
+    paired, hass_client_no_auth, aioclient_mock
+):
+    """With the proof a new password leaves, this home takes it and signs the phone in."""
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await first_phone(hass, client)
+    passed = {"email": EMAIL, "password": "a brand new password", "phone": "Zeidy's phone"}
+    # A proof the website does not hold: refused, and the password stays.
+    refused = await client.post(f"{API}/reset/proof", json={**passed, "proof": "reset-" + "a" * 64})
+    assert refused.status == 403 and (await refused.json())["code"] == "no_proof"
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(f"{RPC}/automations_check_email_proof", json=True)
+    # A proof that signing in left, not a new password: refused though the website holds it.
+    other = await client.post(f"{API}/reset/proof", json={**passed, "proof": "a" * 64})
+    assert other.status == 403 and (await other.json())["code"] == "no_proof"
+    answer = await client.post(f"{API}/reset/proof", json={**passed, "proof": "reset-" + "a" * 64})
+    assert answer.status == 200
+    assert await gets_in(client, await answer.json())
+
+
+async def test_the_second_wrong_password_emails_the_person(paired, hass_client_no_auth, aioclient_mock):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await first_phone(hass, client)
+    wrong = {"email": EMAIL, "password": "a wrong guess", "phone": "x"}
+    assert (await client.post(f"{API}/sign_in", json=wrong)).status == 403
+    assert [c for c in calls_to(aioclient_mock, "automations_send_app_code") if c["purpose"] == "warning"] == []
+    assert (await client.post(f"{API}/sign_in", json=wrong)).status == 403
+    await hass.async_block_till_done()
+    warned = [c for c in calls_to(aioclient_mock, "automations_send_app_code") if c["purpose"] == "warning"]
+    assert len(warned) == 1 and warned[0]["send_to"] == EMAIL and warned[0]["code"] is None
+    # Not locked: the right password is still taken.
+    right = await client.post(f"{API}/sign_in", json={"email": EMAIL, "password": PASSWORD, "phone": "x"})
+    assert right.status == 200
 
 
 async def test_a_reset_for_an_email_with_no_account_sends_nothing_and_says_the_same(
