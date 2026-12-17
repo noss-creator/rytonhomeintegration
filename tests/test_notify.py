@@ -503,3 +503,23 @@ def test_every_notification_is_short_enough_to_read_without_opening_it():
     many = listed("Last day tomorrow: ", [f"Automation {n} 30 minutes later" for n in range(12)], " Then back to usual.")
     assert len(many) <= MOST_SHOWN and "more." in many
     assert len(clipped("x" * 500)) == MOST_SHOWN and clipped("short") == "short"
+
+
+def test_a_shabbos_screen_knows_when_it_is_shabbos_and_todays_zmanim():
+    from engine.rest import rest_now
+
+    schedule = make_schedule()
+    candle = SOURCE.zman(FRIDAY, "candle_lighting")
+    havdalah = SOURCE.zman(SHABBOS, "havdalah")
+    assert candle is not None and havdalah is not None
+    before = rest_now(candle - timedelta(minutes=1), schedule, SOURCE)
+    assert before["resting"] is False and before["starts"] == candle and before["until"] is None
+    during = rest_now(candle + timedelta(minutes=1), schedule, SOURCE)
+    assert during["resting"] is True and during["until"] == havdalah and during["starts"] is None
+    after = rest_now(havdalah + timedelta(minutes=1), schedule, SOURCE)
+    assert after["resting"] is False and after["starts"] is None
+    weekday = rest_now(datetime(TUESDAY.year, TUESDAY.month, TUESDAY.day, 12, 0, tzinfo=TZ), schedule, SOURCE)
+    assert weekday["resting"] is False and weekday["starts"] is None
+    # Today's zmanim, those the calendar has, in the order of the day.
+    times = [zman["at"] for zman in during["zmanim"]]
+    assert times == sorted(times) and "candle_lighting" in [zman["key"] for zman in during["zmanim"]]

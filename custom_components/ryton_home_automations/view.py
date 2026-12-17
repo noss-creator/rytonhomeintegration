@@ -50,6 +50,7 @@ from .engine.changes import AWAY, HOLD, MEAL_OUT
 from .engine.controls import TAKES_CODE, app_control
 from .engine.day_list import build_day_list, meal_carriers, resolve_schedule_day
 from .engine.preview import LOOK_AHEAD_DAYS, LOOK_BACK_DAYS
+from .engine.rest import rest_now
 from .engine.describe import (
     automation_title,
     room_title,
@@ -849,6 +850,45 @@ async def ws_view(
     )
 
 
+async def async_rest_now(hass: HomeAssistant) -> dict[str, Any]:
+    """Whether it is Shabbos or Yom Tov now, and today's zmanim, for a tablet's Shabbos screen.
+
+    Worked out in the engine (rule 3) from the Jewish Calendar's own zmanim
+    (rule 5). Where it cannot be read, it is not Shabbos as far as a screen
+    is told, and there are no zmanim.
+    """
+    scheduler = (hass.data.get(DATA_VIEW) or {}).get("scheduler")
+    nothing = {"resting": False, "until": None, "starts": None, "zmanim": []}
+    if scheduler is None or scheduler.schedule is None:
+        return nothing
+    now = dt_util.now()
+    tz = ZoneInfo(hass.config.time_zone)
+    try:
+        # A run of Shabbos and Yom Tov is at most three days.
+        calendar = await async_read_calendar(hass, now.date(), now.date() + timedelta(days=5))
+        found = rest_now(now, scheduler.schedule, calendar)
+    except Exception:  # noqa: BLE001 - a calendar that cannot be read shows nothing
+        return nothing
+    stamp = lambda moment: moment.astimezone(tz).isoformat(timespec="minutes") if moment else None  # noqa: E731
+    return {
+        "resting": found["resting"],
+        "until": stamp(found["until"]),
+        "starts": stamp(found["starts"]),
+        "zmanim": [
+            {"key": zman["key"], "name": zman["name"], "at": zman["at"].astimezone(tz).strftime("%H:%M")}
+            for zman in found["zmanim"]
+        ],
+    }
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/rest_now"})
+@websocket_api.async_response
+async def ws_rest_now(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    connection.send_result(msg["id"], await async_rest_now(hass))
+
+
 async def async_setup_view(hass: HomeAssistant, scheduler: Any, syncer: Any, version: str) -> None:
     """Offer the view's data, and add the two sidebar entries where the sidebar exists."""
     hass.data[DATA_VIEW] = {"scheduler": scheduler, "syncer": syncer}
@@ -856,6 +896,7 @@ async def async_setup_view(hass: HomeAssistant, scheduler: Any, syncer: Any, ver
     websocket_api.async_register_command(hass, ws_year)
     websocket_api.async_register_command(hass, ws_day)
     websocket_api.async_register_command(hass, ws_zmanim)
+    websocket_api.async_register_command(hass, ws_rest_now)
 
     # A Home Assistant with no screens, as in the tests, has no sidebar.
     if "frontend" not in hass.config.components or hass.http is None:
