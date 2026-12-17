@@ -986,7 +986,7 @@ class RytonClientView extends HTMLElement {
     return `
       <h2>Change the time: ${esc(title)}</h2>
       <p class="muted">From ${esc(this._date(e.date, true))}, on ${esc(kindOfDay)} only.</p>
-      <p><strong>Choose the end date.</strong> The change will run from ${esc(this._date(e.date, true))} up to, not including, the end date: the end date itself will not be changed. For this one day only, choose the next day, ${esc(this._date(addDays(e.date, 1), true))}.</p>
+      <p><strong>Choose the end date.</strong> The change will run from ${esc(this._date(e.date, true))} up to, not including, the end date: the end date itself will not be changed. For one day only, choose the next day, ${esc(this._date(addDays(e.date, 1), true))}.</p>
       ${this._calendar('time-until', {
         value: e.end,
         value_field: ['edit', 'end'],
@@ -2742,7 +2742,7 @@ class RytonClientView extends HTMLElement {
         const e = this._edit
         const sum = this._timeSummary()
         if (!e.end) {
-          e.error = `Choose an end date first. A change has to have an end: it will run from ${this._date(e.date, true)} up to, not including, the end date. To change this one day only, choose the next day, ${this._date(addDays(e.date, 1), true)}.`
+          e.error = `Choose an end date first. A change has to have an end: it will run from ${this._date(e.date, true)} up to, not including, the end date. To change one day only, choose the next day, ${this._date(addDays(e.date, 1), true)}.`
         } else if (e.mode === 'clock' ? !e.clock : !(this._shiftMinutes() >= 1 && this._shiftMinutes() <= 720)) {
           e.error = e.mode === 'clock' ? 'Enter the new time.' : 'Enter how many hours and minutes earlier or later, up to 12 hours.'
         } else if (sum.count === 0) {
