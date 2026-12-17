@@ -121,6 +121,14 @@ def _as_it_was(state: Any) -> dict[str, Any]:
 HISTORY_KEPT = 300
 
 
+def _ends_holds(item: ScheduledAutomation, ids: Collection[str]) -> bool:
+    """Whether a list's entry is the going back of any of these settings for a while.
+
+    Settings that end at one moment go back in one entry, "hold#a+b+c".
+    """
+    return item.part_of == "hold" and bool(set(item.id.removeprefix("hold#").split("+")) & set(ids))
+
+
 class Scheduler:
     """The house's running schedule."""
 
@@ -856,7 +864,7 @@ class Scheduler:
             return 0
         # One still running stops where it is: the rest of its lights and shades are not set.
         await self._async_stop_all_off()
-        ids = {f"hold#{c['id']}" for c in held}
+        ids = {str(c["id"]) for c in held}
         back: dict[str, dict[str, Any]] = {}
         try:
             tz = ZoneInfo(self.hass.config.time_zone)
@@ -869,7 +877,7 @@ class Scheduler:
             )
             for day_list in lists:
                 for item in day_list.switches:
-                    if item.id not in ids:
+                    if not _ends_holds(item, ids):
                         continue
                     for room, body in item.rooms.items():
                         back.setdefault(room, {"entities": {}})["entities"].update(body.get("entities") or {})
@@ -887,7 +895,7 @@ class Scheduler:
         held = [c for c in self.changes if c.get("kind") == HOLD and c.get("entity") == entity_id]
         if not held:
             return False
-        ids = {f"hold#{c['id']}" for c in held}
+        ids = {str(c["id"]) for c in held}
         back = None
         try:
             tz = ZoneInfo(self.hass.config.time_zone)
@@ -901,7 +909,7 @@ class Scheduler:
                 )
                 for day_list in lists:
                     for item in day_list.switches:
-                        if item.id in ids:
+                        if _ends_holds(item, ids):
                             back = item
         except ENGINE_ERRORS:
             back = None

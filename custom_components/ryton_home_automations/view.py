@@ -46,7 +46,7 @@ from .engine.away import (
     schedule_presets,
 )
 from .engine.app_hidden import is_hidden
-from .engine.changes import AWAY, MEAL_OUT
+from .engine.changes import AWAY, HOLD, MEAL_OUT
 from .engine.controls import TAKES_CODE, app_control
 from .engine.day_list import build_day_list, meal_carriers, resolve_schedule_day
 from .engine.preview import LOOK_AHEAD_DAYS, LOOK_BACK_DAYS
@@ -74,8 +74,12 @@ MEAL_DAYS = 8
 
 
 def _ended(change: Any, now: Any) -> bool:
-    """Whether an away choice is over. It is kept a while, but no longer shown."""
-    if not isinstance(change, dict) or change.get("kind") != AWAY:
+    """Whether an away choice, or a setting for a while, is over. It is kept a while, but no longer shown.
+
+    A setting for a while stayed listed until its date was past, so the app
+    showed "Cancel All off" long after its time was up (Nosson, 17 December 2026).
+    """
+    if not isinstance(change, dict) or change.get("kind") not in (AWAY, HOLD):
         return False
     try:
         return dt_util.parse_datetime(change["ends_at"]) <= now

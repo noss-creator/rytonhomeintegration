@@ -140,3 +140,16 @@ def test_one_over_already_changes_nothing():
     change = hold(at(TUESDAY, "10:00", -3), at(TUESDAY, "12:00", -3))
     plain = listed(TUESDAY, [])
     assert listed(TUESDAY, [change]) == plain
+
+
+def test_settings_that_end_together_go_back_in_one_entry():
+    """Seen in the test house, 17 December 2026: an All off's 70 lights came back one by one over 12 minutes."""
+    lamp = hold(at(TUESDAY, "10:00"), at(TUESDAY, "12:00"), change_id="h1")
+    shade = hold(at(TUESDAY, "10:00"), at(TUESDAY, "12:00"), entity=SHADE, before={"position": 30}, change_id="h2")
+    later = hold(at(TUESDAY, "10:00"), at(TUESDAY, "13:00"), entity="cover.den_other", before={"position": 5}, change_id="h3")
+    together, alone = back(listed(TUESDAY, [lamp, shade, later]))
+    assert together.id == "hold#h1+h2"
+    assert together.rooms == {
+        "den": {"entities": {LAMP: {"state": "on", "brightness_pct": 60}, SHADE: {"position": 30}}}
+    }
+    assert alone.id == "hold#h3"

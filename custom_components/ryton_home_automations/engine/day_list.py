@@ -723,6 +723,10 @@ def _with_holds(
     cycle_steps = list(listed.cycle_steps)
     switches = list(listed.switches)
     earlier = [*(before.moments if before is not None else ()), *listed.moments]
+    # Those that end at one moment go back together, as one entry of the list:
+    # the 70 lights and shades of an "All off" took 12 minutes to come back one
+    # by one, each with its own check (seen in the test house, 17 December 2026).
+    backs: dict[datetime, tuple[list[str], dict[str, Any]]] = {}
     for hold, began, ends in holds:
         entity_id = hold["entity"]
         held = lambda item: began <= item.time < ends and _sets_entity(item, entity_id)  # noqa: E731
@@ -747,13 +751,16 @@ def _with_holds(
             if action is None:
                 action = hold.get("before")
         if isinstance(action, Mapping) and action:
-            switches.append(
-                ScheduledAutomation(
-                    f"hold#{hold['id']}", "Back to the schedule", ends, 0,
-                    {room: {"entities": {entity_id: dict(action)}}},
-                    part_of="hold", merged=True,
-                )
+            ids, rooms = backs.setdefault(ends, ([], {}))
+            ids.append(str(hold["id"]))
+            rooms.setdefault(room, {"entities": {}})["entities"][entity_id] = dict(action)
+    for ends, (ids, rooms) in backs.items():
+        # Its identifier names every setting it ends: "hold#a+b+c".
+        switches.append(
+            ScheduledAutomation(
+                "hold#" + "+".join(ids), "Back to the schedule", ends, 0, rooms, part_of="hold", merged=True
             )
+        )
     return replace(
         listed,
         automations=tuple(automations),
