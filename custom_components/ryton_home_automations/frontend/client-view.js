@@ -2245,7 +2245,7 @@ class RytonClientView extends HTMLElement {
     return `
       <section class="card">
         <h2>Day party</h2>
-        <p class="muted">For a day meal that runs long. In the day party rooms, <strong>${names}</strong>, what the schedule does after the day seuda will wait until the time you enter. The rest of the house will run as usual.</p>
+        <p class="muted">For a day meal that will run late. In the day party rooms, <strong>${names}</strong>, what the schedule does after the day seuda will wait until the time you enter. The rest of the house will run as usual.</p>
         ${rows || '<p class="muted">No Shabbos or Yom Tov day meals in the coming week.</p>'}
         <p class="muted">The time must be later than the scheduled time for "After day seuda". A room that something else in the schedule sets before that time will be left as that left it.</p>
       </section>`
@@ -2290,7 +2290,7 @@ class RytonClientView extends HTMLElement {
       return '<p class="muted">No night party rooms have been set, so it cannot be used yet.</p>'
     }
     const names = rooms.map((id) => esc(this._roomName(id))).join(', ')
-    return `<p class="muted">For a night that runs long. On the dates you choose, Night will run at the time you enter in the night party rooms: <strong>${names}</strong>. The rest of the house will have its Night as usual.</p>`
+    return `<p class="muted">For a night that will run late. On the dates you choose, Night will run at the time you enter in the night party rooms: <strong>${names}</strong>. The rest of the house will have its Night as usual.</p>`
   }
 
   /** A room's own Night as it is being filled in, starting from what the house has. */
