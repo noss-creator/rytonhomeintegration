@@ -1645,7 +1645,7 @@ class RytonClientView extends HTMLElement {
         now.by === 'client'
           ? `<p><strong>Away mode is on.</strong> ${esc(which)}</p>
              <p class="muted">${now.no_end ? 'It has no end date: it will stay on until you end it here.' : `Until ${esc(this._moment(now.ends_at))}.`} Then each room will go to where the regular schedule has it.</p>
-             <div><button class="btn danger" data-do="end-away" ${this._busy ? 'disabled' : ''}>End away mode now</button></div>`
+             <div><button class="btn danger" data-do="end-away" ${this._busy ? 'disabled' : ''}>End vacation mode now</button></div>`
           : `<p><strong>Away mode is on.</strong> ${esc(which)}</p>
              <p class="muted">These dates are set up for this house every year. Choosing below will take over from them.</p>`
     }
