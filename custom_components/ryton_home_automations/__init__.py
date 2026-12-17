@@ -143,11 +143,15 @@ ALL_OFF_SCHEMA = vol.Schema(
     {
         # The rooms it is for; left out, every room of the house.
         vol.Optional("rooms"): [cv.string],
+        # Only the lights, or only the shades; left out, both.
+        vol.Optional("only"): vol.In(["lights", "shades"]),
         vol.Exclusive("minutes", "while"): vol.All(vol.Coerce(int), vol.Range(min=1, max=1440)),
         vol.Exclusive("until", "while"): cv.time,
     }
 )
-CANCEL_ALL_OFF_SCHEMA = vol.Schema({vol.Optional("rooms"): [cv.string]})
+CANCEL_ALL_OFF_SCHEMA = vol.Schema(
+    {vol.Optional("rooms"): [cv.string], vol.Optional("only"): vol.In(["lights", "shades"])}
+)
 KEEP_OPEN_SCHEMA = vol.Schema(
     {
         vol.Required("entity_id"): cv.entity_id,
@@ -547,7 +551,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         """Every light off and every shade closed for a while, in some rooms or the whole house."""
         ends_at = ends_from(call) or dt_util.now() + timedelta(hours=6)
         try:
-            return await scheduler.async_all_off(call.data.get("rooms"), ends_at)
+            return await scheduler.async_all_off(call.data.get("rooms"), ends_at, call.data.get("only"))
         except ChangeError as err:
             raise ServiceValidationError(f"They were not set: {err}") from err
         except ENGINE_ERRORS as err:
@@ -555,7 +559,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_cancel_all_off(call: ServiceCall) -> ServiceResponse:
         """End "All off" now: each light and shade goes back to the schedule."""
-        return {"ended": await scheduler.async_cancel_all_off(call.data.get("rooms"))}
+        return {"ended": await scheduler.async_cancel_all_off(call.data.get("rooms"), call.data.get("only"))}
 
     async def handle_keep_open(call: ServiceCall) -> ServiceResponse:
         """Keep a gate or door open: for a while, or until it is closed by someone."""

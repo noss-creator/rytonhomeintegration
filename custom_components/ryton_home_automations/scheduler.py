@@ -745,7 +745,7 @@ class Scheduler:
         return {"ok": not failing, "set": len(took), "failing": failing}
 
     async def async_all_off(
-        self, rooms: Collection[str] | None, ends_at: datetime
+        self, rooms: Collection[str] | None, ends_at: datetime, only: str | None = None
     ) -> dict[str, Any]:
         """Every light off and every shade closed, for a while: the app's "All off".
 
@@ -760,6 +760,10 @@ class Scheduler:
         the lights and shades are then set in order with the house's pause. The
         app closing changes nothing. Cancelled before it is done, it stops
         there, and what it reached goes back with the rest.
+
+        ``only`` is ``lights`` or ``shades``, for the app's Lights and Shades
+        pages, whose button sets only what is on its page (Nosson, 17 December
+        2026); left out, both.
         """
         now = dt_util.now()
         if ends_at <= now:
@@ -779,9 +783,9 @@ class Scheduler:
                 continue
             for entity_id in entities:
                 domain = entity_id.split(".", 1)[0]
-                if domain == "light":
+                if domain == "light" and only != "shades":
                     found.append({"room": room, "entity_id": entity_id, "action": {"state": "off"}})
-                elif domain == "cover":
+                elif domain == "cover" and only != "lights":
                     state = self.hass.states.get(entity_id)
                     kind = state.attributes.get("device_class") if state else None
                     if kind not in ("garage", "gate", "door"):
@@ -838,12 +842,15 @@ class Scheduler:
         except Exception:  # noqa: BLE001 - whatever it met, it is stopped
             _LOGGER.exception("All off stopped with an error")
 
-    async def async_cancel_all_off(self, rooms: Collection[str] | None = None) -> int:
+    async def async_cancel_all_off(self, rooms: Collection[str] | None = None, only: str | None = None) -> int:
         """End "All off" now, in the rooms given or everywhere: each goes back as at its end. How many."""
         held = [
             c
             for c in self.changes
-            if c.get("kind") == HOLD and c.get("by") == ALL_OFF and (rooms is None or c.get("room") in rooms)
+            if c.get("kind") == HOLD
+            and c.get("by") == ALL_OFF
+            and (rooms is None or c.get("room") in rooms)
+            and (only is None or str(c.get("entity")).startswith("light." if only == "lights" else "cover."))
         ]
         if not held:
             return 0

@@ -219,3 +219,24 @@ async def test_all_off_answers_at_once_and_a_cancel_stops_it(house):
         DOMAIN, "list_changes", {}, blocking=True, return_response=True
     )
     assert not [c for c in listed["changes"] if c.get("kind") == "hold"]
+
+
+async def test_all_off_for_the_lights_only(house):
+    """Nosson, 17 December 2026: the Lights page's button sets only lights, and its cancel ends only those."""
+    await _start(house, make_schedule())
+    answer = await house.hass.services.async_call(
+        DOMAIN, "all_off", {"rooms": ["den", "hall"], "only": "lights", "minutes": 60},
+        blocking=True, return_response=True,
+    )
+    await house.hass.async_block_till_done()
+    assert answer["set"] == 2
+    # Cancelling the shades ends nothing: none was set.
+    ended = await house.hass.services.async_call(
+        DOMAIN, "cancel_all_off", {"only": "shades"}, blocking=True, return_response=True
+    )
+    assert ended == {"ended": 0}
+    ended = await house.hass.services.async_call(
+        DOMAIN, "cancel_all_off", {"only": "lights"}, blocking=True, return_response=True
+    )
+    await house.hass.async_block_till_done()
+    assert ended == {"ended": 2}
