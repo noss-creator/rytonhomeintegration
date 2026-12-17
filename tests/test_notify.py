@@ -522,4 +522,11 @@ def test_a_shabbos_screen_knows_when_it_is_shabbos_and_todays_zmanim():
     assert weekday["resting"] is False and weekday["starts"] is None
     # Today's zmanim, those the calendar has, in the order of the day.
     times = [zman["at"] for zman in during["zmanim"]]
-    assert times == sorted(times) and "candle_lighting" in [zman["key"] for zman in during["zmanim"]]
+    assert times == sorted(times) and during["zmanim"][0]["key"] == "candle_lighting"
+    # On Friday they run from candle lighting through all of Shabbos, each with its date.
+    assert {zman["date"] for zman in during["zmanim"]} == {FRIDAY, SHABBOS}
+    assert [zman["key"] for zman in during["zmanim"] if zman["date"] == FRIDAY][0] == "candle_lighting"
+    assert during["zmanim"][-1]["key"] == "havdalah"
+    # On Shabbos itself, and on a weekday, only that day's.
+    assert {zman["date"] for zman in after["zmanim"]} == {SHABBOS}
+    assert {zman["date"] for zman in weekday["zmanim"]} == {TUESDAY}

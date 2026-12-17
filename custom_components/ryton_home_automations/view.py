@@ -865,7 +865,7 @@ async def async_rest_now(hass: HomeAssistant) -> dict[str, Any]:
     tz = ZoneInfo(hass.config.time_zone)
     try:
         # A run of Shabbos and Yom Tov is at most three days.
-        calendar = await async_read_calendar(hass, now.date(), now.date() + timedelta(days=5))
+        calendar = await async_read_calendar(hass, now.date(), now.date() + timedelta(days=6))
         found = rest_now(now, scheduler.schedule, calendar)
     except Exception:  # noqa: BLE001 - a calendar that cannot be read shows nothing
         return nothing
@@ -875,7 +875,12 @@ async def async_rest_now(hass: HomeAssistant) -> dict[str, Any]:
         "until": stamp(found["until"]),
         "starts": stamp(found["starts"]),
         "zmanim": [
-            {"key": zman["key"], "name": zman["name"], "at": zman["at"].astimezone(tz).strftime("%H:%M")}
+            {
+                "key": zman["key"],
+                "name": zman["name"],
+                "at": zman["at"].astimezone(tz).strftime("%H:%M"),
+                "date": zman["date"].isoformat(),
+            }
             for zman in found["zmanim"]
         ],
     }

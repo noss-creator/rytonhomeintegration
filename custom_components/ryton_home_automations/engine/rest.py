@@ -21,9 +21,11 @@ ZMANIM = (
     ("netz", "Netz"),
     ("sof_zman_shema_mga", "Sof zman Shema (Magen Avraham)"),
     ("sof_zman_shema_gra", "Sof zman Shema (Gra)"),
+    ("sof_zman_tefilla_mga", "Sof zman Tefilla (Magen Avraham)"),
     ("sof_zman_tefilla_gra", "Sof zman Tefilla (Gra)"),
     ("chatzos", "Chatzos"),
     ("mincha_gedola", "Mincha gedola"),
+    ("mincha_ketana", "Mincha ketana"),
     ("plag", "Plag"),
     ("candle_lighting", "Candle lighting"),
     ("shkia", "Shkia"),
@@ -38,7 +40,11 @@ def rest_now(now: datetime, schedule: Mapping[str, Any], source: CalendarSource)
     ``resting``: it is Shabbos or Yom Tov, from candle lighting until havdalah
     on the last day of the run. ``until``: that havdalah. ``starts``: today's
     candle lighting, where it is still to come and tomorrow is Shabbos or Yom
-    Tov. ``zmanim``: today's, those the calendar has, in the order of the day.
+    Tov. ``zmanim``: those the calendar has, in order, each with its date.
+    They are today's; on the day before Shabbos or Yom Tov, and on a day of
+    Yom Tov that another follows, they are today's from candle lighting on and
+    then all of tomorrow's, so that the night shows the day to come (Nosson,
+    17 December 2026).
     """
     today = now.date()
     until = held_until(now, schedule, source)
@@ -47,10 +53,16 @@ def rest_now(now: datetime, schedule: Mapping[str, Any], source: CalendarSource)
         candle = source.zman(today, "candle_lighting")
         if candle is not None and now < candle:
             starts = candle
+    tomorrow = today + timedelta(days=1)
+    candle = source.zman(today, "candle_lighting")
     zmanim = []
-    for key, name in ZMANIM:
-        moment = source.zman(today, key)
-        if moment is not None:
-            zmanim.append({"key": key, "name": name, "at": moment})
+    spans = [(today, None)]
+    if candle is not None and is_holy(schedule, tomorrow, source):
+        spans = [(today, candle), (tomorrow, None)]
+    for day, first in spans:
+        for key, name in ZMANIM:
+            moment = source.zman(day, key)
+            if moment is not None and (first is None or moment >= first):
+                zmanim.append({"key": key, "name": name, "at": moment, "date": day})
     zmanim.sort(key=lambda zman: zman["at"])
     return {"resting": until is not None, "until": until, "starts": starts, "zmanim": zmanim}
