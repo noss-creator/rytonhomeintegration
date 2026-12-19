@@ -410,6 +410,92 @@ class AppAccount:
         name = clean_phone_name(name)
         return self._kiosk_shown(name, *self._door.new_kiosk_code(name, time.time()))
 
+    async def async_rename_kiosk(self, by: str | None, person_id: Any, name: Any) -> dict[str, Any]:
+        """Give a kiosk another name. ``by`` is an owner's user, or None for the administrator."""
+        if by is not None:
+            self._owner_of(by)
+        kiosk = people.by_id(self._kept, person_id)
+        if kiosk is None or not kiosk.get("kiosk"):
+            raise AccountError("bad_request", "That kiosk is not at this home.")
+        kiosk["name"] = clean_phone_name(name)
+        user = await self._async_user(kiosk)
+        if user is not None:
+            await self.hass.auth.async_update_user(user, name=f"{USER_PREFIX}kiosk, {kiosk['name']}")
+        await self._store.async_save(self._kept)
+        return people.shown(kiosk)
+
+    # --- a person changes their own email (Nosson, 19 December 2026) -------------------
+    #
+    # A signed-in phone asks; a code is emailed to the new address, and typed
+    # back, before anything changes. The home then leaves the new email's
+    # proof on the website, and the phone shows it to the person's other homes
+    # on it, which change the email with no code of their own.
+
+    def _new_email_for(self, user_id: str | None, email: Any) -> tuple[dict[str, Any], str]:
+        person = self._yours(user_id)
+        if person.get("kiosk") or person.get("role") == people.KIOSK:
+            raise AccountError("not_owner", "A kiosk has no email.")
+        email = clean_email(email)
+        if email == person.get("email"):
+            raise AccountError("bad_request", "That is already your email.")
+        if people.by_email(self._kept, email) is not None:
+            raise AccountError("already", "That email already has a login at this home.")
+        return person, email
+
+    async def _async_take_email(self, person: dict[str, Any], email: str) -> None:
+        person["email"] = email
+        user = await self._async_user(person)
+        if user is not None:
+            await self.hass.auth.async_update_user(user, name=f"{USER_PREFIX}{email}")
+        await self._store.async_save(self._kept)
+        await self.async_tell_website()
+
+    async def async_change_email(self, user_id: str | None, email: Any, password: Any) -> dict[str, Any]:
+        """First step: the password is checked, and a code is emailed to the new address.
+
+        A house with no website changes it at once. The password is asked for
+        because whoever holds the email can choose a new password.
+        """
+        await self.async_check_own_password(user_id, password)
+        person, email = self._new_email_for(user_id, email)
+        if not self._syncer.paired:
+            await self._async_take_email(person, email)
+            return {"changed": True, "email": email}
+        challenge, code = self._door.new_challenge("email", "", time.time())
+        changing: dict[str, tuple[str, str]] = self.__dict__.setdefault("_changing", {})
+        changing[challenge] = (person["id"], email)
+        try:
+            await self._async_email(code, "sign_in", send_to=email)
+        except AccountError:
+            self._door.forget_challenge(challenge)
+            changing.pop(challenge, None)
+            raise
+        return {"changed": False, "challenge": challenge, "minutes": CODE_SECONDS // 60}
+
+    async def async_change_email_code(self, user_id: str | None, challenge: Any, code: Any) -> dict[str, Any]:
+        """Second step: the code typed back. The email is changed, and its proof left for the other homes."""
+        person = self._yours(user_id)
+        changing: dict[str, tuple[str, str]] = self.__dict__.setdefault("_changing", {})
+        held = changing.get(challenge) if isinstance(challenge, str) else None
+        if held is None or held[0] != person["id"]:
+            raise AccountError("bad_code", "That code is not right.")
+        self._door.answer(challenge, code, "email", time.time())
+        changing.pop(challenge, None)
+        _, email = self._new_email_for(user_id, held[1])
+        await self._async_take_email(person, email)
+        return {"email": email, "proof": await self._async_leave_proof(person)}
+
+    async def async_change_email_proof(
+        self, user_id: str | None, email: Any, proof: Any, password: Any
+    ) -> dict[str, Any]:
+        """Another home of the person's proved the new email: this one takes it with that proof and the password."""
+        await self.async_check_own_password(user_id, password)
+        person, email = self._new_email_for(user_id, email)
+        if not await self._async_proof_holds({"email": email}, proof):
+            raise AccountError("no_proof", "The new email was not proved.")
+        await self._async_take_email(person, email)
+        return {"email": email}
+
     async def async_create_start(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
         """The owner's email: a code is emailed to it, to prove it is the client's."""
         now = time.time()
@@ -806,7 +892,8 @@ class AppAccount:
         A website from before migration 0013 holds one email for a house: it
         is then sent the owner's alone.
         """
-        found = people.emails(self._kept)
+        # An email a person is changing to is told too, so that its code can be emailed to it.
+        found = sorted({*people.emails(self._kept), *(email for name, (_, email) in getattr(self, "_changing", {}).items() if name in self._door._waiting)})
         home, outside = self.home, self.outside
         try:
             await self._syncer.async_send_once(
@@ -1416,6 +1503,48 @@ async def ws_app_kiosk_code(
 
 
 @websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/app/rename_kiosk", vol.Required("person"): str, vol.Required("name"): str}
+)
+@websocket_api.async_response
+async def ws_app_rename_kiosk(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """An owner gives a kiosk another name."""
+
+    async def errand(account: AppAccount, user_id: str | None) -> Any:
+        return await account.async_rename_kiosk(user_id, msg["person"], msg["name"])
+
+    await _owner_errand(hass, connection, msg, errand)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/app/change_email",
+        vol.Required("email"): str,
+        # With the code typed back, the second step; with another home's proof, no code.
+        vol.Optional("challenge"): str,
+        vol.Optional("code"): str,
+        vol.Optional("proof"): str,
+        vol.Optional("password"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_app_change_email(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """A signed-in phone changes its person's email."""
+
+    async def errand(account: AppAccount, user_id: str | None) -> Any:
+        if "proof" in msg:
+            return await account.async_change_email_proof(user_id, msg["email"], msg["proof"], msg.get("password"))
+        if "challenge" in msg:
+            return await account.async_change_email_code(user_id, msg["challenge"], msg.get("code"))
+        return await account.async_change_email(user_id, msg["email"], msg.get("password"))
+
+    await _owner_errand(hass, connection, msg, errand)
+
+
+@websocket_api.websocket_command(
     {vol.Required("type"): f"{DOMAIN}/app/remove_person", vol.Required("person"): str}
 )
 @websocket_api.async_response
@@ -1464,6 +1593,8 @@ def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
     websocket_api.async_register_command(hass, ws_app_add_person)
     websocket_api.async_register_command(hass, ws_app_remove_person)
     websocket_api.async_register_command(hass, ws_app_kiosk_code)
+    websocket_api.async_register_command(hass, ws_app_rename_kiosk)
+    websocket_api.async_register_command(hass, ws_app_change_email)
     websocket_api.async_register_command(hass, ws_app_set_role)
     # A Home Assistant with no web server, as in some tests, has nothing to add them to.
     if hass.http is None or hass.data.get(f"{DATA_APP}_views"):

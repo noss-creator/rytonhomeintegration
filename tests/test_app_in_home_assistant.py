@@ -1242,3 +1242,73 @@ async def test_a_phone_not_used_for_nine_months_is_dropped(paired, hass_client_n
     assert len((await admin(hass, "app_status"))["phones"]) == 1
     freezer.tick(timedelta(days=71))
     assert (await admin(hass, "app_status"))["phones"] == []
+
+
+async def test_a_wall_tablet_is_set_up_with_a_kiosk_code_and_renamed(
+    paired, hass_client_no_auth, hass_ws_client
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    first = await first_phone(hass, client)
+    owner = await hass_ws_client(hass, first["access_token"])
+    await owner.send_json({"id": 1, "type": f"{DOMAIN}/app/kiosk_code", "name": "Kitchen tablet"})
+    made = (await owner.receive_json())["result"]
+    assert made["name"] == "Kitchen tablet" and "k=1" in made["link"]
+    # The same check as the set-up code says it is a kiosk's, and does not use it up.
+    checked = await client.post(f"{API}/account/check", json={"setup_code": made["code"]})
+    assert (await checked.json())["kiosk"] is True
+    answer = await client.post(f"{API}/kiosk", json={"setup_code": made["code"], "phone": "Kitchen tablet"})
+    assert answer.status == 200
+    tokens = await answer.json()
+    assert tokens["role"] == "kiosk" and await gets_in(client, tokens)
+    # One tablet for a code.
+    assert (await client.post(f"{API}/kiosk", json={"setup_code": made["code"], "phone": "x"})).status == 403
+    await owner.send_json({"id": 2, "type": f"{DOMAIN}/app/people"})
+    listed = (await owner.receive_json())["result"]["people"]
+    kiosk = next(one for one in listed if one["kiosk"])
+    assert kiosk["name"] == "Kitchen tablet" and kiosk["role"] == "kiosk" and kiosk["invited"] is False
+    await owner.send_json({"id": 3, "type": f"{DOMAIN}/app/rename_kiosk", "person": kiosk["id"], "name": "Hall tablet"})
+    assert (await owner.receive_json())["result"]["name"] == "Hall tablet"
+    # The tablet itself cannot make a code, and has no email to change.
+    tablet = await hass_ws_client(hass, tokens["access_token"])
+    await tablet.send_json({"id": 1, "type": f"{DOMAIN}/app/kiosk_code", "name": "Another"})
+    assert (await tablet.receive_json())["error"]["code"] == "not_owner"
+    # Removed, the tablet is signed out.
+    await owner.send_json({"id": 4, "type": f"{DOMAIN}/app/remove_person", "person": kiosk["id"]})
+    assert (await owner.receive_json())["success"] is True
+    await hass.async_block_till_done()
+    assert not await gets_in(client, tokens)
+
+
+async def test_a_person_changes_their_own_email_with_a_code_sent_to_the_new_one(
+    paired, hass_client_no_auth, hass_ws_client, aioclient_mock
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    first = await first_phone(hass, client)
+    socket = await hass_ws_client(hass, first["access_token"])
+    new = "tatty.new@example.com"
+    # The password is asked for first.
+    await socket.send_json({"id": 1, "type": f"{DOMAIN}/app/change_email", "email": new, "password": "not it"})
+    assert (await socket.receive_json())["error"]["code"] == "wrong"
+    await socket.send_json({"id": 2, "type": f"{DOMAIN}/app/change_email", "email": new, "password": PASSWORD})
+    started = (await socket.receive_json())["result"]
+    assert started["changed"] is False
+    sent = calls_to(aioclient_mock, "automations_send_app_code")[-1]
+    assert sent["send_to"] == new
+    # A wrong code changes nothing.
+    await socket.send_json(
+        {"id": 3, "type": f"{DOMAIN}/app/change_email", "email": new, "challenge": started["challenge"], "code": "000000" if sent["code"] != "000000" else "111111"}
+    )
+    assert (await socket.receive_json())["success"] is False
+    await socket.send_json(
+        {"id": 4, "type": f"{DOMAIN}/app/change_email", "email": new, "challenge": started["challenge"], "code": sent["code"]}
+    )
+    done = (await socket.receive_json())["result"]
+    assert done["email"] == new
+    assert calls_to(aioclient_mock, "automations_put_app_people")[-1]["emails"] == [new]
+    # The new email signs in with the same password; the old one no longer does.
+    old = await client.post(f"{API}/sign_in", json={"email": EMAIL, "password": PASSWORD, "phone": "x"})
+    assert old.status == 403
+    again = await client.post(f"{API}/sign_in", json={"email": new, "password": PASSWORD, "phone": "x"})
+    assert again.status == 200

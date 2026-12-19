@@ -3364,6 +3364,11 @@ class RytonSetupForm extends HTMLElement {
           this._kiosk.svg = await this._qrSvg(this._kiosk.link)
         })
       }
+      case 'rename-kiosk': {
+        const name = ((this.shadowRoot.querySelector(`[data-kiosk-name="${id}"]`) || {}).value || '').trim()
+        if (!name) return undefined
+        return this._appDo(() => this._appService('app_rename_kiosk', { person: id, name }, false))
+      }
       case 'remove-person':
         return this._appDo(() => this._appService('app_remove_person', { person: id }, false))
       default:
@@ -3514,7 +3519,7 @@ class RytonSetupForm extends HTMLElement {
       .map(
         (person) => `
             <div class="line" style="cursor: default;">
-              <span><strong>${esc(person.name || 'Kiosk')}</strong><br><span class="muted">Set up ${esc(this._when(person.made))}</span></span>
+              <span><input data-kiosk-name="${esc(person.id)}" type="text" value="${esc(person.name || 'Kiosk')}" aria-label="The kiosk's name" style="padding: 6px; font-weight: 600;"> <button class="btn ghost" data-app="rename-kiosk" data-id="${esc(person.id)}" ${this._busy ? 'disabled' : ''}>Rename</button><br><span class="muted">Set up ${esc(this._when(person.made))}</span></span>
               ${this._asking('remove-person', person.id, 'Remove', `Remove ${person.name || 'this kiosk'}? The tablet is signed out.`, 'Yes, remove', 'remove-person')}
             </div>`,
       )

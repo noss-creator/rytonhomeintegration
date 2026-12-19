@@ -349,6 +349,17 @@ app_status:
 
 app_setup_code:
 
+app_rename_kiosk:
+  fields:
+    person:
+      required: true
+      selector:
+        text:
+    name:
+      required: true
+      selector:
+        text:
+
 app_kiosk_code:
   fields:
     name:
