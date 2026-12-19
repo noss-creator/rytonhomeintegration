@@ -403,6 +403,20 @@
         }
       }
     },
+    "set_entity_room": {
+      "name": "Give an entity a room",
+      "description": "Moves an entity to another room in Home Assistant, or takes it out of its room. Only an owner of the home, or an administrator. The schedule is not changed: what it sets in the old room has to be set again in the setup form.",
+      "fields": {
+        "entity_id": {
+          "name": "Entity",
+          "description": "The entity."
+        },
+        "room": {
+          "name": "Room",
+          "description": "The room to move it to. With none, it is taken out of its room."
+        }
+      }
+    },
     "set_entity_hidden": {
       "name": "Hide an entity in the app",
       "description": "Hides an entity from the Ryton Home app's lists, or brings it back. It is only how the app looks: an automation that sets the entity still sets it. It stays until it is set again.",

@@ -97,6 +97,16 @@ set_entity_hidden:
       required: true
       selector:
         boolean:
+set_entity_room:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+    room:
+      required: false
+      selector:
+        area:
 set_auto_close:
   fields:
     auto_close:

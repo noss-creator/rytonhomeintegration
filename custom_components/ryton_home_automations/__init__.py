@@ -60,6 +60,7 @@ SERVICE_LIST_CHANGES = "list_changes"
 SERVICE_SET_ROOM_SCHEDULING = "set_room_scheduling"
 SERVICE_SET_AUTO_CLOSE = "set_auto_close"
 SERVICE_SET_ENTITY_HIDDEN = "set_entity_hidden"
+SERVICE_SET_ENTITY_ROOM = "set_entity_room"
 SERVICE_DAYS_IN_DATES = "days_in_dates"
 SERVICE_START_AWAY = "start_away"
 SERVICE_SET_ROOM_NIGHT = "set_room_night"
@@ -103,6 +104,10 @@ ROOM_SCHEDULING_SCHEMA = vol.Schema(
 AUTO_CLOSE_SCHEMA = vol.Schema({vol.Required("auto_close"): vol.In(["on", "off"])})
 ENTITY_HIDDEN_SCHEMA = vol.Schema(
     {vol.Required("entity_id"): cv.entity_id, vol.Required("hidden"): cv.boolean}
+)
+ENTITY_ROOM_SCHEMA = vol.Schema(
+    # The room's id in Home Assistant; none takes the entity out of its room.
+    {vol.Required("entity_id"): cv.entity_id, vol.Optional("room"): vol.Any(None, cv.string)}
 )
 ROOM_NIGHT_SCHEMA = vol.Schema(
     {
@@ -455,6 +460,35 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await scheduler.async_set_hidden_in_app(call.data["entity_id"], call.data["hidden"], own)
         return {"for": "me" if own else "everyone"}
 
+    async def handle_set_entity_room(call: ServiceCall) -> ServiceResponse:
+        """Give an entity a room in Home Assistant, another room, or none (Nosson, 19
+        December 2026: "assigning a room should be everywhere ... only by owner").
+
+        It is Home Assistant's own room that changes, so the entity moves in Home
+        Assistant, in the app and in the setup form. The schedule is not changed:
+        what it sets in the old room has to be set again in the form.
+        """
+        from homeassistant.helpers import area_registry, entity_registry
+
+        # An owner of the home in the app, or an administrator of Home Assistant.
+        person = app_account.person_of(call.context.user_id)
+        if person is not None:
+            allowed = person.get("role") == "owner"
+        else:
+            user = await hass.auth.async_get_user(call.context.user_id) if call.context.user_id else None
+            allowed = user is None or user.is_admin
+        if not allowed:
+            raise ServiceValidationError("Only an owner of the home can move a device to another room")
+        room = call.data.get("room") or None
+        if room is not None and area_registry.async_get(hass).async_get_area(room) is None:
+            raise ServiceValidationError("This home has no such room")
+        entities = entity_registry.async_get(hass)
+        entity_id = call.data["entity_id"]
+        if entities.async_get(entity_id) is None:
+            raise ServiceValidationError("This device cannot be given a room: Home Assistant keeps no record of it")
+        entities.async_update_entity(entity_id, area_id=room)
+        return {"entity_id": entity_id, "room": room}
+
     async def handle_set_room_night(call: ServiceCall) -> ServiceResponse:
         """Give a room its own Night, or take it away. It stays until it is set again."""
         how = {key: call.data[key] for key in ("minutes", "at") if key in call.data}
@@ -742,6 +776,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         ),
         (SERVICE_SET_AUTO_CLOSE, handle_set_auto_close, AUTO_CLOSE_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_SET_ENTITY_HIDDEN, handle_set_entity_hidden, ENTITY_HIDDEN_SCHEMA, SupportsResponse.OPTIONAL),
+        (SERVICE_SET_ENTITY_ROOM, handle_set_entity_room, ENTITY_ROOM_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_DAYS_IN_DATES, handle_days_in_dates, DAYS_IN_DATES_SCHEMA, SupportsResponse.ONLY),
         (SERVICE_START_AWAY, handle_start_away, START_AWAY_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_SET_ROOM_NIGHT, handle_set_room_night, ROOM_NIGHT_SCHEMA, SupportsResponse.OPTIONAL),
@@ -846,6 +881,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         SERVICE_SET_ROOM_SCHEDULING,
         SERVICE_SET_AUTO_CLOSE,
         SERVICE_SET_ENTITY_HIDDEN,
+        SERVICE_SET_ENTITY_ROOM,
         SERVICE_DAYS_IN_DATES,
         SERVICE_START_AWAY,
         SERVICE_END_AWAY,

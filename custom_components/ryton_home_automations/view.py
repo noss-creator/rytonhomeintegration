@@ -70,8 +70,10 @@ FORM_PATH = "ryton-setup-form"
 DATA_VIEW = f"{DOMAIN}_view"
 
 
-# How many days of meals the client can be away for.
-MEAL_DAYS = 8
+# How many days of meals the client can be away for: today and the six days after. It was
+# eight, so on a Friday the Friday night of the week after was already listed beside
+# tonight's (Nosson, 19 December 2026).
+MEAL_DAYS = 7
 
 
 def _ended(change: Any, now: Any) -> bool:
@@ -394,7 +396,7 @@ _NOT_SHOWN = frozenset(
 )
 
 
-def _reported_by_room(hass: HomeAssistant, listed: set[str]) -> dict[str, list[dict[str, Any]]]:
+def _reported_by_room(hass: HomeAssistant, listed: set[str]) -> dict[str | None, list[dict[str, Any]]]:
     """The entities Home Assistant shows in each room that the schedule's room list
     does not have, as sensors (Nosson, 14 December 2026: "all entities that
     show in the hass should show in the app"; integration 0.53.0).
@@ -404,10 +406,14 @@ def _reported_by_room(hass: HomeAssistant, listed: set[str]) -> dict[str, list[d
     view only, never to the form. As in Home Assistant's own pages, one that
     is disabled, hidden, or a device's diagnostic or configuration entity is
     left out.
+
+    Those with no room are under ``None`` (Nosson, 19 December 2026: the app
+    has every device, also one with no room; integration 0.68.0).
     """
     entities = er.async_get(hass)
     devices = dr.async_get(hass)
-    found: dict[str, list[dict[str, Any]]] = {}
+    found: dict[str | None, list[dict[str, Any]]] = {}
+    rooms = ar.async_get(hass)
     for entry in entities.entities.values():
         if entry.entity_id in listed or entry.domain in _NOT_SHOWN:
             continue
@@ -417,9 +423,12 @@ def _reported_by_room(hass: HomeAssistant, listed: set[str]) -> dict[str, list[d
         if area_id is None and entry.device_id:
             device = devices.async_get(entry.device_id)
             area_id = device.area_id if device else None
-        if area_id is None:
-            continue
+        if area_id is not None and rooms.async_get_area(area_id) is None:
+            area_id = None
         state = hass.states.get(entry.entity_id)
+        if area_id is None and state is None:
+            # With no room and no state it is nothing anyone can see.
+            continue
         found.setdefault(area_id, []).append(
             {
                 "entity_id": entry.entity_id,
@@ -602,8 +611,19 @@ async def async_view_data(
             for room in floor.get("rooms", [])
             for entity in room["entities"]
             if isinstance(entity.get("entity_id"), str)
+        }
+        | {
+            entity["entity_id"]
+            for entity in inventory.get("entities_with_no_room", [])
+            if isinstance(entity.get("entity_id"), str)
         },
     )
+    # The devices with no room in Home Assistant: those a schedule could set, with
+    # their settings, and then what only reports. The app lists them under "Room not
+    # assigned", and an owner can give one a room (integration 0.68.0).
+    no_room = [
+        _for_the_app(hass, marked(entity)) for entity in inventory.get("entities_with_no_room", [])
+    ] + [marked(entity) for entity in reported.get(None, [])]
     rooms = [
         {
             "id": room["id"],
@@ -645,6 +665,7 @@ async def async_view_data(
         "now": now.astimezone(tz).isoformat(timespec="minutes"),
         "days": shown,
         "rooms": rooms,
+        "no_room": no_room,
         "rooms_off": list(scheduler.rooms_off),
         "room_night": dict(scheduler.room_night),
         # The gates and doors that close by themselves after they are
