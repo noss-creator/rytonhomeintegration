@@ -3278,6 +3278,12 @@ class RytonSetupForm extends HTMLElement {
     }
     if (this._code && this._code.link === link) return
     this._code = null
+    const svg = await this._qrSvg(link)
+    this._code = svg ? { link, svg } : null
+  }
+
+  /** A link drawn as a QR code, or '' where it cannot be drawn. */
+  async _qrSvg(link) {
     try {
       if (!this._qrcode) {
         const file = new URL('./qrcode-generator.js', import.meta.url)
@@ -3298,12 +3304,9 @@ class RytonSetupForm extends HTMLElement {
       }
       const size = count + edge * 2
       // Black on white whatever the theme: a phone cannot read light on dark.
-      this._code = {
-        link,
-        svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="240" height="240" role="img" aria-label="The set-up code as a QR code" shape-rendering="crispEdges" style="border-radius: 8px; flex: none;"><rect width="${size}" height="${size}" fill="#ffffff"/><path d="${path}" fill="#000000"/></svg>`,
-      }
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="240" height="240" role="img" aria-label="The code as a QR code" shape-rendering="crispEdges" style="border-radius: 8px; flex: none;"><rect width="${size}" height="${size}" fill="#ffffff"/><path d="${path}" fill="#000000"/></svg>`
     } catch (error) {
-      this._code = null
+      return ''
     }
   }
 
@@ -3348,6 +3351,18 @@ class RytonSetupForm extends HTMLElement {
           return this._render()
         }
         return this._appDo(() => this._appService('app_add_person', { email: email.trim(), role }, false))
+      }
+      case 'kiosk-code': {
+        // A wall tablet is set up with a code, and has no account (Nosson, 19 December 2026).
+        const name = ((this.shadowRoot.querySelector('#app-kiosk-name') || {}).value || '').trim()
+        if (!name) {
+          this._appError = 'Give the tablet a name, as Kitchen tablet.'
+          return this._render()
+        }
+        return this._appDo(async () => {
+          this._kiosk = await this._appService('app_kiosk_code', { name })
+          this._kiosk.svg = await this._qrSvg(this._kiosk.link)
+        })
       }
       case 'remove-person':
         return this._appDo(() => this._appService('app_remove_person', { person: id }, false))
@@ -3423,7 +3438,6 @@ class RytonSetupForm extends HTMLElement {
       const roles = [
         ['owner', 'Owner'],
         ['member', 'Member'],
-        ['kiosk', 'Kiosk'],
       ]
       const roleList = (person) =>
         `<select data-app-role="${esc(person.id)}" ${this._busy ? 'disabled' : ''} aria-label="Kind of login">${roles
@@ -3431,6 +3445,7 @@ class RytonSetupForm extends HTMLElement {
           .join('')}</select>`
       const phones = app.people
         ? app.people
+            .filter((person) => !person.kiosk)
             .map(
               (person) => `
             <div class="line" style="cursor: default;">
@@ -3446,7 +3461,7 @@ class RytonSetupForm extends HTMLElement {
           : '<p class="muted">No phone is signed in.</p>'
       const adding = app.people
         ? `<h3>Add a person</h3>
-          <p class="muted">They are emailed that they were added, and join from their phone with <strong>I was added to a home</strong>. An owner adds and removes people; a member has the whole app but not people; a kiosk is for a wall tablet, with no account pages.</p>
+          <p class="muted">They are emailed that they were added, and join from their phone with <strong>I was added to a home</strong>. An owner adds and removes people; a member has the whole app but not people. A wall tablet is set up under Kiosks, below.</p>
           <div class="row">
             <input id="app-person-email" type="email" placeholder="Their email" autocomplete="off" style="flex: 1 1 220px; padding: 8px;">
             <select id="app-person-role" aria-label="Kind of login">${roles
@@ -3478,11 +3493,48 @@ class RytonSetupForm extends HTMLElement {
         <div class="row"><button class="btn" data-app="setup" ${this._busy ? 'disabled' : ''}>${app.setup ? 'Make a new set-up code' : 'Set up the app'}</button></div>`
     }
 
+    // Kiosks: wall tablets set up with a code, with no account of their own.
+    const kiosk = this._kiosk
+    const kioskCode =
+      kiosk && new Date(kiosk.until) > new Date()
+        ? `<div class="card">
+            <h3>Kiosk code for ${esc(kiosk.name)}</h3>
+            <div class="row" style="align-items: flex-start; gap: 16px;">
+              ${kiosk.svg || ''}
+              <div style="flex: 1 1 240px; display: grid; gap: 10px;">
+                <p style="margin: 0;">On the tablet, in the Ryton Home app, choose <strong>Scan the set-up code</strong> and point it at this, or choose <strong>Enter manually</strong> and type this code and the house&#39;s address.</p>
+                <p style="font-size: 1.8rem; font-weight: 700; letter-spacing: 0.08em; margin: 0;">${esc(kiosk.code)}</p>
+                <p class="muted" style="margin: 0;">Good until ${esc(this._when(kiosk.until, false))}, for one tablet.</p>
+              </div>
+            </div>
+          </div>`
+        : ''
+    const kioskList = (app.people || [])
+      .filter((person) => person.kiosk)
+      .map(
+        (person) => `
+            <div class="line" style="cursor: default;">
+              <span><strong>${esc(person.name || 'Kiosk')}</strong><br><span class="muted">Set up ${esc(this._when(person.made))}</span></span>
+              ${this._asking('remove-person', person.id, 'Remove', `Remove ${person.name || 'this kiosk'}? The tablet is signed out.`, 'Yes, remove', 'remove-person')}
+            </div>`,
+      )
+      .join('')
+    const kiosks = `
+        <h3>Kiosks</h3>
+        <p class="muted">A wall tablet needs no account. Name it, make a code, and scan the code with the Ryton Home app on the tablet.</p>
+        ${kioskList}
+        <div class="row">
+          <input id="app-kiosk-name" type="text" placeholder="Kitchen tablet" autocomplete="off" style="flex: 1 1 220px; padding: 8px;">
+          <button class="btn" data-app="kiosk-code" ${this._busy ? 'disabled' : ''}>Make a kiosk code</button>
+        </div>
+        ${kioskCode}`
+
     return `<section class="card">
         <h2>The Ryton Home app</h2>
         ${error}
         ${setup}
         ${account}
+        ${kiosks}
         <h3>This house's addresses</h3>
         ${addresses}
         ${paired}

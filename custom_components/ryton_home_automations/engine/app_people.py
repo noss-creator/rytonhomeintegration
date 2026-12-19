@@ -80,8 +80,31 @@ def by_user(kept: dict[str, Any], user_id: str | None) -> dict[str, Any] | None:
     if not user_id:
         return None
     return next(
-        (one for one in joined(kept) if one.get("user_id") == user_id), None
+        (one for one in [*joined(kept), *kiosks(kept)] if one.get("user_id") == user_id), None
     )
+
+
+def kiosks(kept: dict[str, Any]) -> list[dict[str, Any]]:
+    """The wall tablets set up with a kiosk code: no email and no password (Nosson, 19 December 2026)."""
+    return [one for one in people(kept) if one.get("kiosk")]
+
+
+def add_kiosk(kept: dict[str, Any], name: str, now_iso: str) -> dict[str, Any]:
+    """A wall tablet, registered at the home by a code an owner or the administrator made."""
+    if len(people(kept)) >= MOST_PEOPLE:
+        raise AccountError("bad_request", "This home has as many people as it can have.")
+    kiosk = {
+        "id": uuid.uuid4().hex,
+        "name": name,
+        "email": None,
+        "password": None,
+        "user_id": None,
+        "role": KIOSK,
+        "kiosk": True,
+        "made": now_iso,
+    }
+    kept.setdefault("people", []).append(kiosk)
+    return kiosk
 
 
 def by_id(kept: dict[str, Any], person_id: Any) -> dict[str, Any] | None:
@@ -161,6 +184,9 @@ def shown(person: dict[str, Any]) -> dict[str, Any]:
         "id": person["id"],
         "email": person.get("email"),
         "role": person.get("role"),
-        "invited": not person.get("password"),
+        # A kiosk set up by a code has a name, and no email or password.
+        "name": person.get("name"),
+        "kiosk": bool(person.get("kiosk")),
+        "invited": not person.get("password") and not person.get("kiosk"),
         "made": person.get("made") or person.get("invited"),
     }

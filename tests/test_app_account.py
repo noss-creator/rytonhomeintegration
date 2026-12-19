@@ -345,3 +345,32 @@ def test_two_wrong_passwords_do_not_lock_signing_in():
     for n in range(5):
         door.wrong_password(n)
     door.check_not_locked(6)
+
+
+def test_a_kiosk_code_is_for_one_tablet_and_one_use():
+    from engine.app_account import Door
+
+    door = Door()
+    code, until = door.new_kiosk_code("Kitchen tablet", 1000.0)
+    assert door.kiosk_code("not it", 1001.0) is None
+    # Checked, it is still there; used, it is gone.
+    assert door.kiosk_code(code.lower(), 1001.0) == "Kitchen tablet"
+    assert door.kiosk_code(code, 1002.0, use=True) == "Kitchen tablet"
+    assert door.kiosk_code(code, 1003.0) is None
+    # One that ran out is refused.
+    late, until = door.new_kiosk_code("Den tablet", 2000.0)
+    assert door.kiosk_code(late, until + 1) is None
+
+
+def test_a_kiosk_has_no_email_or_password_and_is_found_by_its_user():
+    from engine import app_people as people
+
+    kept = {"people": []}
+    kiosk = people.add_kiosk(kept, "Kitchen tablet", "2026-12-19T10:00:00+00:00")
+    kiosk["user_id"] = "user-1"
+    assert people.by_user(kept, "user-1") is kiosk
+    # It is no person with a login: the home still has no account, and nobody to email.
+    assert people.joined(kept) == [] and people.emails(kept) == []
+    shown = people.shown(kiosk)
+    assert shown["kiosk"] is True and shown["name"] == "Kitchen tablet" and shown["invited"] is False
+    assert people.kiosks(kept) == [kiosk]

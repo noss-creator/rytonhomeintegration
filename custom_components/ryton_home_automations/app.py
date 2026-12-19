@@ -228,6 +228,8 @@ class AppAccount:
             # says what the app shows.
             "email": person.get("email") if person else None,
             "role": person.get("role") if person else None,
+            # A kiosk set up by a code has a name and no email.
+            "kiosk_name": person.get("name") if person and person.get("kiosk") else None,
             # When this login's password was last set here: a phone that kept a
             # new password for later sets it only if nothing changed since.
             "password_at": person.get("password_at") if person else None,
@@ -251,7 +253,8 @@ class AppAccount:
             # is an administrator. The app's users must never be that.
             await self._async_owner_known()
             user = await self.hass.auth.async_create_user(
-                f"{USER_PREFIX}{person['email']}", group_ids=[GROUP_ID_USER]
+                f"{USER_PREFIX}{person.get('email') or 'kiosk, ' + str(person.get('name'))}",
+                group_ids=[GROUP_ID_USER],
             )
             person["user_id"] = user.id
             await self._store.async_save(self._kept)
@@ -358,6 +361,12 @@ class AppAccount:
 
     async def async_setup_check(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
         """The set-up code scanned: whether it can make the login here. It is not used up."""
+        # A kiosk's code goes through the same scan (Nosson, 19 December 2026): the
+        # app is told so, and sets the tablet up with it at once.
+        kiosk = self._door.kiosk_code(data.get("setup_code"), time.time())
+        if kiosk is not None:
+            await self._async_owner_known()
+            return {"ok": True, "kiosk": True, "kiosk_name": kiosk, "name": self.name}
         self._door.check_setup_code(data.get("setup_code"), time.time())
         await self._async_owner_known()
         return {
@@ -368,6 +377,38 @@ class AppAccount:
             # Whether the email will be proved with an emailed code.
             "email_code": self._syncer.paired,
         }
+
+    async def async_kiosk(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
+        """A wall tablet gives its kiosk code: it is registered at the home and signed in.
+
+        It has no email and no password (Nosson, 19 December 2026: "they dont
+        need an account they just need to be registered on the owners
+        account"). Its own Home Assistant user is no administrator, and its
+        kind of login is a kiosk's. An owner, or the administrator, removes it.
+        """
+        name = self._door.kiosk_code(data.get("setup_code"), time.time(), use=True)
+        if name is None:
+            raise AccountError("bad_code", "That code is not right, or it has run out. Ask for a new one.")
+        await self._async_owner_known()
+        kiosk = people.add_kiosk(self._kept, name, datetime.now(UTC).isoformat())
+        await self._store.async_save(self._kept)
+        return await self._async_tokens(kiosk, clean_phone_name(data.get("phone") or name), remote_ip, data.get("install"))
+
+    def _kiosk_shown(self, name: str, code: str, until: float) -> dict[str, Any]:
+        return {
+            "name": name,
+            "code": show_setup_code(code),
+            "link": setup_link(code, self.house_id, self.name, self.home, self.outside, kiosk=True),
+            "until": datetime.fromtimestamp(until, UTC).isoformat(),
+            "minutes": SETUP_SECONDS // 60,
+        }
+
+    async def async_new_kiosk_code(self, by: str | None, name: Any) -> dict[str, Any]:
+        """Make the code a wall tablet scans. ``by`` is an owner's user, or None for the administrator."""
+        if by is not None:
+            self._owner_of(by)
+        name = clean_phone_name(name)
+        return self._kiosk_shown(name, *self._door.new_kiosk_code(name, time.time()))
 
     async def async_create_start(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
         """The owner's email: a code is emailed to it, to prove it is the client's."""
@@ -1124,6 +1165,12 @@ class _SetupCheckView(_StepView):
     step = "async_setup_check"
 
 
+class _KioskView(_StepView):
+    url = f"{API}/kiosk"
+    name = "api:ryton_home_app:kiosk"
+    step = "async_kiosk"
+
+
 class _CreateStartView(_StepView):
     url = f"{API}/account/start"
     name = "api:ryton_home_app:account_start"
@@ -1354,6 +1401,21 @@ async def ws_app_add_person(
 
 
 @websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/app/kiosk_code", vol.Required("name"): str}
+)
+@websocket_api.async_response
+async def ws_app_kiosk_code(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """An owner makes the code a wall tablet scans."""
+
+    async def errand(account: AppAccount, user_id: str | None) -> Any:
+        return await account.async_new_kiosk_code(user_id, msg["name"])
+
+    await _owner_errand(hass, connection, msg, errand)
+
+
+@websocket_api.websocket_command(
     {vol.Required("type"): f"{DOMAIN}/app/remove_person", vol.Required("person"): str}
 )
 @websocket_api.async_response
@@ -1401,6 +1463,7 @@ def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
     websocket_api.async_register_command(hass, ws_app_people)
     websocket_api.async_register_command(hass, ws_app_add_person)
     websocket_api.async_register_command(hass, ws_app_remove_person)
+    websocket_api.async_register_command(hass, ws_app_kiosk_code)
     websocket_api.async_register_command(hass, ws_app_set_role)
     # A Home Assistant with no web server, as in some tests, has nothing to add them to.
     if hass.http is None or hass.data.get(f"{DATA_APP}_views"):
@@ -1408,6 +1471,7 @@ def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
     for view in (
         _HelloView,
         _SetupCheckView,
+        _KioskView,
         _CreateStartView,
         _CreateVerifyView,
         _CreateView,

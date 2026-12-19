@@ -341,6 +341,16 @@
       "name": "Ryton Home app: set-up code",
       "description": "For administrators. Makes the set-up code the first phone scans. It is good for 15 minutes and for one use. Used while the house has an account, it starts over: every phone is signed out."
     },
+    "app_kiosk_code": {
+      "name": "Ryton Home app: kiosk code",
+      "description": "For administrators. Makes the code a wall tablet scans to be set up as a kiosk, with no account. It is good for 15 minutes and for one use.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "What to call the tablet, as Kitchen tablet."
+        }
+      }
+    },
     "app_sign_out_phone": {
       "name": "Ryton Home app: sign a phone out",
       "description": "For administrators. Signs one phone out of the app.",

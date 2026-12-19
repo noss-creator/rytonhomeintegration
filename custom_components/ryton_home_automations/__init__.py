@@ -85,6 +85,7 @@ SERVICE_APP_SKIP_CODE = "app_skip_code"
 SERVICE_APP_ADD_PERSON = "app_add_person"
 SERVICE_APP_REMOVE_PERSON = "app_remove_person"
 SERVICE_APP_SET_ROLE = "app_set_role"
+SERVICE_APP_KIOSK_CODE = "app_kiosk_code"
 APP_SERVICES = (
     SERVICE_APP_STATUS,
     SERVICE_APP_SETUP_CODE,
@@ -94,6 +95,7 @@ APP_SERVICES = (
     SERVICE_APP_ADD_PERSON,
     SERVICE_APP_REMOVE_PERSON,
     SERVICE_APP_SET_ROLE,
+    SERVICE_APP_KIOSK_CODE,
 )
 
 ADD_CHANGE_SCHEMA = vol.Schema({vol.Required("change"): dict})
@@ -700,6 +702,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await require_admin(call)
         return app_account.async_new_setup_code()
 
+    async def handle_app_kiosk_code(call: ServiceCall) -> ServiceResponse:
+        """Make the code a wall tablet scans to be set up as a kiosk, with no account."""
+        await require_admin(call)
+        try:
+            return await app_account.async_new_kiosk_code(None, call.data["name"])
+        except AccountError as err:
+            raise ServiceValidationError(err.message) from err
+
     async def handle_app_sign_out_phone(call: ServiceCall) -> ServiceResponse:
         await require_admin(call)
         return {"signed_out": await app_account.async_sign_out_phone(call.data["phone"])}
@@ -750,6 +760,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         (SERVICE_APP_STATUS, handle_app_status, None, SupportsResponse.ONLY),
         (SERVICE_APP_SKIP_CODE, handle_app_skip_code, APP_SKIP_CODE_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_APP_SETUP_CODE, handle_app_setup_code, None, SupportsResponse.ONLY),
+        (SERVICE_APP_KIOSK_CODE, handle_app_kiosk_code, vol.Schema({vol.Required("name"): cv.string}), SupportsResponse.ONLY),
         (
             SERVICE_APP_SIGN_OUT_PHONE,
             handle_app_sign_out_phone,

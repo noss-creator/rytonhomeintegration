@@ -173,6 +173,34 @@ class Door:
         self._setup = {"code": code, "until": now + SETUP_SECONDS, "tries": 0}
         return code, self._setup["until"]
 
+    # A kiosk's codes: several can be out, each for one tablet.
+
+    def new_kiosk_code(self, name: str, now: float) -> tuple[str, float]:
+        """Make a code that sets one wall tablet up. Returns it and when it ends."""
+        self._kiosk_codes = {
+            code: kept for code, kept in getattr(self, "_kiosk_codes", {}).items() if now < kept["until"]
+        }
+        if len(self._kiosk_codes) >= 10:
+            raise AccountError("too_many", "Too many kiosk codes are out. Wait for them to run out.")
+        code = "".join(secrets.choice(_SETUP_LETTERS) for _ in range(_SETUP_LENGTH))
+        self._kiosk_codes[code] = {"name": name, "until": now + SETUP_SECONDS}
+        return code, now + SETUP_SECONDS
+
+    def kiosk_code(self, code: Any, now: float, use: bool = False) -> str | None:
+        """The name of the kiosk a code is for, where it is good now; with ``use`` it is used up."""
+        codes: dict[str, dict[str, Any]] = getattr(self, "_kiosk_codes", {})
+        typed = clean_setup_code(code)
+        found = None
+        for one, kept in codes.items():
+            if now < kept["until"] and hmac.compare_digest(typed, one):
+                found = one
+        if found is None:
+            return None
+        name = codes[found]["name"]
+        if use:
+            del codes[found]
+        return name
+
     def setup_code(self, now: float) -> tuple[str, float] | None:
         """The set-up code that is good now, if there is one."""
         if self._setup is None or now >= self._setup["until"]:
@@ -311,7 +339,7 @@ class Door:
 
 
 def setup_link(
-    code: str, house_id: str, name: str, home: str | None, outside: str | None
+    code: str, house_id: str, name: str, home: str | None, outside: str | None, kiosk: bool = False
 ) -> str:
     """What the QR code holds: the set-up code, and where the house is.
 
@@ -320,6 +348,9 @@ def setup_link(
     from urllib.parse import urlencode
 
     parts = {"v": "1", "c": code, "h": house_id, "n": name}
+    if kiosk:
+        # A kiosk's code: the tablet that scans it is set up at once, with no account.
+        parts["k"] = "1"
     if home:
         parts["i"] = home
     if outside:
