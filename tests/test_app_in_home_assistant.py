@@ -1273,6 +1273,8 @@ async def test_a_wall_tablet_is_set_up_with_a_kiosk_code_and_renamed(
     tablet = await hass_ws_client(hass, tokens["access_token"])
     await tablet.send_json({"id": 1, "type": f"{DOMAIN}/app/kiosk_code", "name": "Another"})
     assert (await tablet.receive_json())["error"]["code"] == "not_owner"
+    await tablet.close()
+    await hass.async_block_till_done()
     # Removed, the tablet is signed out.
     await owner.send_json({"id": 4, "type": f"{DOMAIN}/app/remove_person", "person": kiosk["id"]})
     assert (await owner.receive_json())["success"] is True
