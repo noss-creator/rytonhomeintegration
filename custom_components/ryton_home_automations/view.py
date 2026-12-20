@@ -31,6 +31,7 @@ from .const import DOMAIN, FORM_URL
 from .engine.calendar_source import TISHREI
 from .engine.legal_holidays import legal_holiday_name
 from .hebrew_dates import HdateHebrewDates
+from .engine.parshas import parshas
 from .engine.away import (
     HOME,
     OFF,
@@ -318,6 +319,8 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
                 hagadol = None
         return {
             "shabbos": shabbos,
+            # The parsha of each coming Shabbos, by its date, for the app to name a week by.
+            "parshas": parshas(today, 60, (schedule.get("settings") or {}).get("yom_tov_days") != 1),
             "before_hagadol": hagadol,
             "away": away,
             "away_planned": planned,
