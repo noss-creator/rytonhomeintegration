@@ -594,14 +594,37 @@ class ClimateRunner:
     def _note(
         self, setup: Setup, notes: Collection[tuple[str, str]], failing: Mapping[str, str]
     ) -> None:
-        """Write what matters into the house's history."""
-        for entity_id, words in notes:
+        """Write what matters into the house's history: one line for one look (Nosson, 20 December 2026)."""
+        areas = ar.async_get(self.hass)
+
+        def line(entity_id: str, text: str, why: str | None) -> dict[str, Any]:
+            unit = setup.units.get(entity_id)
+            room = getattr(unit, "room", None) or ""
+            area = areas.async_get_area(room) if room else None
+            return {
+                "room": room,
+                "room_name": area.name if area else (room or "Whole home"),
+                "entity": entity_id,
+                "name": self._name(entity_id),
+                "text": text,
+                "ok": why is None,
+                **({"why": why} if why is not None else {}),
+            }
+
+        lines = [f"{entity_id}: {reason}" for entity_id, reason in failing.items()]
+        noted = [pair for pair in notes if pair[0] not in failing]
+        if noted or failing:
+            only = noted[0] if len(noted) == 1 and not failing else None
             self.scheduler._note_history(  # noqa: SLF001
-                f"Climate: {self._name(entity_id)} {words}", 1, []
+                f"Climate: {self._name(only[0])} {only[1]}" if only else "Climate",
+                len(noted) + len(failing),
+                lines,
+                sets=[
+                    *(line(entity_id, words, None) for entity_id, words in noted),
+                    *(line(entity_id, "", reason) for entity_id, reason in failing.items()),
+                ],
             )
         if failing:
-            lines = [f"{entity_id}: {reason}" for entity_id, reason in failing.items()]
-            self.scheduler._note_history("Climate", len(failing), lines)  # noqa: SLF001
             listed = "\n".join(f"- {line}" for line in lines)
             self.scheduler.report(f"Climate: {len(lines)} did not take what was sent.\n{listed}")
 

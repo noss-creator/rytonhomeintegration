@@ -693,7 +693,11 @@ async def async_view_data(
         # Climate: the outdoor temperature and each device. None where no climate runs.
         "climate": _climate_shown(hass, scheduler, rooms, tz),
         # What each automation that ran came to, newest first.
-        "history": list(reversed(scheduler.history[-150:])),
+        # A line that has its details says so; they are asked for when it is opened.
+        "history": [
+            {**{key: value for key, value in one.items() if key != "sets"}, **({"details": True} if one.get("sets") else {})}
+            for one in reversed(scheduler.history)
+        ],
         "changes": [change for change in scheduler.changes if not _ended(change, now)],
         "has_simcha_time": bool((settings.get("simcha") or {}).get("night_time")),
         # The time the schedule suggests for a simcha night, and the rooms
@@ -910,6 +914,21 @@ async def async_rest_now(hass: HomeAssistant) -> dict[str, Any]:
     }
 
 
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/history_entry", vol.Required("entry"): cv.string}
+)
+@websocket_api.async_response
+async def ws_history_entry(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """One line of History with every device it set (Nosson, 20 December 2026)."""
+    scheduler = (hass.data.get(DATA_VIEW) or {}).get("scheduler")
+    found = next(
+        (one for one in (scheduler.history if scheduler else []) if one.get("id") == msg["entry"]), None
+    )
+    connection.send_result(msg["id"], {"entry": found})
+
+
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/rest_now"})
 @websocket_api.async_response
 async def ws_rest_now(
@@ -926,6 +945,7 @@ async def async_setup_view(hass: HomeAssistant, scheduler: Any, syncer: Any, ver
     websocket_api.async_register_command(hass, ws_day)
     websocket_api.async_register_command(hass, ws_zmanim)
     websocket_api.async_register_command(hass, ws_rest_now)
+    websocket_api.async_register_command(hass, ws_history_entry)
 
     # A Home Assistant with no screens, as in the tests, has no sidebar.
     if "frontend" not in hass.config.components or hass.http is None:

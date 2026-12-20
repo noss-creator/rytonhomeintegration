@@ -60,7 +60,7 @@ from .engine.day_list import (
     check_schedule,
 )
 from .engine.day_resolver import UnresolvedDayError
-from .engine.describe import room_title
+from .engine.describe import describe_by_entity, room_title
 from .engine.due import split_due
 from .engine.preview import LOOK_AHEAD_DAYS, LOOK_BACK_DAYS
 from .engine.run_through import RunThroughItem
@@ -119,6 +119,8 @@ def _as_it_was(state: Any) -> dict[str, Any]:
 
 # How many results of automations the house keeps for the History tab.
 HISTORY_KEPT = 300
+# How many of the latest of them keep every device they set, for the line opened in History.
+HISTORY_DETAILS_KEPT = 80
 
 
 def _ends_holds(item: ScheduledAutomation, ids: Collection[str]) -> bool:
@@ -1290,6 +1292,7 @@ class Scheduler:
         pacing = (self.schedule or {}).get("settings", {}).get("pacing", {})
         group_size = pacing.get("group_size", 5)
         pause_seconds = pacing.get("pause_seconds", 1)
+        asked = rooms
         try:
             # A room that uses one of the schedule's own scenes gets that
             # scene's entities, so each is paced, checked and retried.
@@ -1332,8 +1335,60 @@ class Scheduler:
             listed = "\n".join(f"- {line}" for line in lines)
             self.report(f"{name}: {len(lines)} still failing after three tries.\n{listed}")
         if report:
-            self._note_history(name, sum(len(step.calls) for step in steps), lines)
+            self._note_history(
+                name,
+                sum(len(step.calls) for step in steps),
+                lines,
+                sets=self._history_sets(asked, rooms_off, failures),
+            )
         return lines
+
+    def _history_sets(
+        self, rooms: Mapping[str, Any], rooms_off: Collection[str], failures: Collection[Any]
+    ) -> list[dict[str, Any]]:
+        """Every device one run set, by room, with what it was set to and whether it took.
+
+        For the line opened in History (Nosson, 20 December 2026). The names
+        are kept as they are now, so a device taken away later is still named.
+        """
+        try:
+            failed = {failure.call.entity_id: failure for failure in failures}
+            areas = ar.async_get(self.hass)
+
+            def named(entity_id: str) -> str:
+                state = self.hass.states.get(entity_id)
+                return state.name if state is not None else entity_id
+
+            def line(room: str, entity_id: str, text: str) -> dict[str, Any]:
+                area = areas.async_get_area(room)
+                failure = failed.pop(entity_id, None)
+                return {
+                    "room": room,
+                    "room_name": area.name if area else room,
+                    "entity": entity_id,
+                    "name": named(entity_id),
+                    "text": text,
+                    "ok": failure is None,
+                    **({"why": failure.reason} if failure is not None else {}),
+                }
+
+            found: list[dict[str, Any]] = []
+            for room, body in rooms.items():
+                if room in rooms_off or not isinstance(body, Mapping):
+                    continue
+                scene = body.get("scene")
+                if isinstance(scene, str) and scene not in schedule_scenes(self.schedule):
+                    found.append(line(room, scene, "turned on"))
+            found += [
+                line(one["room"], one["entity"], one["text"])
+                for one in describe_by_entity(rooms, schedule_scenes(self.schedule), {}, rooms_off)
+            ]
+            # One that failed and is on no line, as an entity only a scene of Home Assistant's sets.
+            found += [line(failure.call.room, entity_id, "") for entity_id, failure in list(failed.items())]
+            return found
+        except Exception:  # noqa: BLE001 - the details are only for showing; a run never fails on them
+            _LOGGER.debug("The details of a run could not be listed", exc_info=True)
+            return []
 
     async def _async_carried(self, steps, get_state, group_size, pause_seconds, check_wait):
         """Send the steps, with the house's pause, and check them."""
@@ -1348,7 +1403,12 @@ class Scheduler:
         )
 
     def _note_history(
-        self, name: str, total: int, failing: list[str], error: str | None = None
+        self,
+        name: str,
+        total: int,
+        failing: list[str],
+        error: str | None = None,
+        sets: list[dict[str, Any]] | None = None,
     ) -> None:
         """Note what one automation came to after its final check. It is saved with the house."""
         entry: dict[str, Any] = {
@@ -1359,7 +1419,17 @@ class Scheduler:
         }
         if error:
             entry["error"] = error
-        self.history = [*self.history, entry][-HISTORY_KEPT:]
+        if sets:
+            entry["id"] = uuid.uuid4().hex[:12]
+            entry["sets"] = sets
+        kept = [*self.history, entry][-HISTORY_KEPT:]
+        # Only the latest keep their details: the rest keep their one line.
+        self.history = [
+            {key: value for key, value in one.items() if key != "sets"}
+            if index < len(kept) - HISTORY_DETAILS_KEPT and "sets" in one
+            else one
+            for index, one in enumerate(kept)
+        ]
 
     async def _async_blink(
         self, rooms: Mapping[str, Any], name: str, rooms_off: Collection[str]
