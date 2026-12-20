@@ -117,6 +117,14 @@ class CalendarSnapshot:
         self._check(day)
         return self._zmanim.get((day, key))
 
+    def zmanim_read(self) -> dict[tuple[date, str], datetime]:
+        """Every zman read, by date and key."""
+        return dict(self._zmanim)
+
+    def with_zmanim(self, zmanim: Mapping[tuple[date, str], datetime]) -> "CalendarSnapshot":
+        """The same dates, with these times: for a house that works its zmanim out itself."""
+        return CalendarSnapshot(self.first, self.last, self._hebrew_dates, zmanim)
+
 
 def parse_events(
     daily_events: Iterable[Mapping[str, Any]],

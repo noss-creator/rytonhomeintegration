@@ -7,12 +7,36 @@ No network is involved.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from datetime import date, datetime, time, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from homeassistant.core import HomeAssistant
 
 from .engine.calendar_snapshot import CalendarDataError, CalendarSnapshot, parse_events
+from .engine.zmanim_calc import exact, place_from
+
+# The schedule's settings as they stand, set once the house has its scheduler: a house whose
+# settings ask for it has its zmanim worked out exactly (Nosson, 20 December 2026).
+settings_of: Callable[[], Mapping[str, Any] | None] = lambda: None  # noqa: E731
+
+
+def _where(hass: HomeAssistant) -> dict[str, Any]:
+    """Where the house is: as the Jewish Calendar has it, else as Home Assistant does."""
+    where: dict[str, Any] = {
+        "latitude": hass.config.latitude,
+        "longitude": hass.config.longitude,
+        "elevation": hass.config.elevation,
+        "time_zone": hass.config.time_zone,
+    }
+    for entry in hass.config_entries.async_entries("jewish_calendar"):
+        for key in where:
+            found = {**entry.data, **entry.options}.get(key)
+            if found not in (None, ""):
+                where[key] = found
+        break
+    return where
 
 DAILY_EVENTS = "calendar.jewish_calendar_daily_events"
 YEARLY_EVENTS = "calendar.jewish_calendar_yearly_events"
@@ -51,4 +75,9 @@ async def async_read_calendar(
             raise CalendarDataError(f"Home Assistant has no calendar {entity_id}")
         events[entity_id] = found.get("events", [])
 
-    return parse_events(events[daily_entity], events[yearly_entity], tz, first, last)
+    read = parse_events(events[daily_entity], events[yearly_entity], tz, first, last)
+    place = place_from(settings_of(), _where(hass))
+    if place is None:
+        return read
+    # Which dates have which zmanim is still the calendar's word; only the times are the house's own.
+    return read.with_zmanim(await hass.async_add_executor_job(exact, read.zmanim_read(), place))
