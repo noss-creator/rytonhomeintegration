@@ -153,6 +153,8 @@ class Scheduler:
         self.house_rooms: Callable[[], Mapping[str, Collection[str]]] | None = None
         self.all_off_rooms: Callable[[], Mapping[str, Collection[str]]] | None = None
         self._all_off_task: asyncio.Task | None = None
+        # The catch-up still setting the house: its task, its moments and when it was made.
+        self._catch_up: tuple[asyncio.Task, list[str], datetime] | None = None
         self._run_through: asyncio.Task[None] | None = None
         self.problems: deque[dict[str, str]] = deque(maxlen=50)
         self._listeners: list[Callable[[], Awaitable[None]]] = []
@@ -836,10 +838,35 @@ class Scheduler:
             self.changes.append(change)
         await self._async_save_changes()
         await self._async_changes_made()
+        # An All off stops a catch-up that is still running (Nosson, 20 December 2026).
+        # What the catch-up had not reached counts as run: it is not caught up again.
+        await self._async_stop_catch_up(ran=True)
         self._all_off_task = self.hass.async_create_task(
             self._async_carry_out(todo, f"All off: {len(found)} lights and shades", check_wait=APP_CHECK_SECONDS)
         )
         return {"ok": True, "set": len(found), "started": True, "failing": []}
+
+    async def _async_stop_catch_up(self, *, ran: bool = False) -> None:
+        """Stop a catch-up that is still setting the house, where one is.
+
+        With ``ran`` its moments count as run. Without, they are still missed,
+        for the catch-up that takes its place.
+        """
+        task, keys, at = self._catch_up or (None, [], None)
+        self._catch_up = None
+        if task is None or task.done():
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:  # noqa: BLE001 - it was stopped; what it met does not matter
+            _LOGGER.exception("The catch-up that was stopped had failed")
+        if ran:
+            self._ran.update(keys)
+            self.last_run = at
+            await self._async_save()
 
     async def _async_stop_all_off(self) -> None:
         """Stop an "All off" that is still setting its lights and shades, where one is."""
@@ -1134,13 +1161,22 @@ class Scheduler:
                 second=0,
             )
 
+        if recover:
+            # Only the latest catch-up runs (Nosson, 20 December 2026): one still setting
+            # the house is stopped where it is. What it had not finished is still missed,
+            # so the new one, made from the lists as they are now, takes it in. Before
+            # this each change made meanwhile queued another whole catch-up behind it
+            # (five whole-house catch-ups in eight minutes).
+            await self._async_stop_catch_up()
         if recover and missed:
-            # They count as run from now, not from when the catch-up is done: a change made
-            # while it is still setting the house (it can take minutes) fixes the lists
-            # again, and must not find them missed and queue the whole catch-up once more
-            # (seen on 20 December 2026: five whole-house catch-ups in eight minutes).
-            self._ran.update(self._of[id(a)][0] for a in missed if id(a) in self._of)
-            self.hass.async_create_task(self._async_catch_up(missed, now))
+            # A catch-up stops an All off that is still running, as an All off stops a
+            # catch-up. Its settings for a while stay, so its Cancel still works.
+            await self._async_stop_all_off()
+            self._catch_up = (
+                self.hass.async_create_task(self._async_catch_up(missed, now)),
+                [self._of[id(a)][0] for a in missed if id(a) in self._of],
+                now,
+            )
         return calendar
 
     @callback
