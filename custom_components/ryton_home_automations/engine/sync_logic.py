@@ -47,7 +47,9 @@ def accept_schedule(
 
 
 # Kinds of entity that are simply switched on and off.
-ON_OFF_DOMAINS = ("light", "switch", "input_boolean", "fan")
+# Not plain switches (Nosson, 20 December 2026): to the house a refrigerator's power and
+# a boiler are switches like any other, and vacation mode must never switch those off.
+ON_OFF_DOMAINS = ("light", "input_boolean", "fan")
 
 
 def rooms_with(inventory: Mapping[str, Any], domains: Collection[str]) -> dict[str, list[str]]:

@@ -263,4 +263,5 @@ def test_all_off_finds_the_shades_as_well_as_the_lights():
         "den": ["light.den", "cover.den_shade"],
         "porch": ["cover.porch_shade"],
     }
-    assert on_off_rooms(inventory) == {"den": ["light.den", "switch.den_fan"], "porch": []}
+    # A plain switch is left alone: it may be a refrigerator or a boiler.
+    assert on_off_rooms(inventory) == {"den": ["light.den"], "porch": []}

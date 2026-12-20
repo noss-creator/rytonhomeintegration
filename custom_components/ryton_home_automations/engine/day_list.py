@@ -679,7 +679,8 @@ def build_day_list(
 
 
 # The kinds of entity "everything off" switches off.
-_SWITCHED_OFF = ("light", "switch", "input_boolean", "fan")
+# As "everything off": not plain switches (Nosson, 20 December 2026).
+_SWITCHED_OFF = ("light", "input_boolean", "fan")
 
 
 def _sets_entity(automation: ScheduledAutomation, entity_id: str) -> bool:

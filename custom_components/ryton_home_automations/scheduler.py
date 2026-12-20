@@ -144,6 +144,10 @@ class Scheduler:
         self._timers: list[CALLBACK_TYPE] = []
         self._rollover: CALLBACK_TYPE | None = None
         self._running = asyncio.Lock()
+        # One device set from the app does not wait behind a whole automation or a catch-up,
+        # which can take minutes (Nosson's taps at Diskin, 20 December 2026): such commands
+        # wait only for each other.
+        self._running_app = asyncio.Lock()
         # Says which entities each room has that are switched on and off.
         # It is what "everything off" switches off when away mode starts.
         self.house_rooms: Callable[[], Mapping[str, Collection[str]]] | None = None
@@ -641,6 +645,7 @@ class Scheduler:
             f"Set from the app: {state.name if state else entity_id}",
             check_wait=APP_CHECK_SECONDS_COVER if entity_id.startswith("cover.") else APP_CHECK_SECONDS,
             get_state=self._moving_counts(entity_id, action),
+            ahead=True,
         )
         if failing:
             return {"ok": False, "failing": failing}
@@ -1130,6 +1135,11 @@ class Scheduler:
             )
 
         if recover and missed:
+            # They count as run from now, not from when the catch-up is done: a change made
+            # while it is still setting the house (it can take minutes) fixes the lists
+            # again, and must not find them missed and queue the whole catch-up once more
+            # (seen on 20 December 2026: five whole-house catch-ups in eight minutes).
+            self._ran.update(self._of[id(a)][0] for a in missed if id(a) in self._of)
             self.hass.async_create_task(self._async_catch_up(missed, now))
         return calendar
 
@@ -1207,6 +1217,7 @@ class Scheduler:
         check_wait: float = CHECK_WAIT_SECONDS,
         report: bool = True,
         get_state: Callable[[str], Any] | None = None,
+        ahead: bool = False,
     ) -> list[str]:
         """Carry out one automation. Return a line for each entity still failing.
 
@@ -1242,7 +1253,7 @@ class Scheduler:
                 self._note_history(name, 0, [], f"could not run: {err}")
             return [f"could not run: {err}"]
 
-        async with self._running:
+        async with self._running_app if ahead else self._running:
             _LOGGER.info("Running %s", name)
             failures = await carry_out(
                 steps,
