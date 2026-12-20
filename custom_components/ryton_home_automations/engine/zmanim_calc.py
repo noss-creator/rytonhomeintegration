@@ -17,7 +17,9 @@ are worked out here, each by the same opinion the Jewish Calendar gave it:
 - sof zman shema and tefilla (Magen Avraham): in hours of a day from alos to
   the sun 16.1 degrees under the horizon at night
 - chatzos: half way from sunrise to sunset
-- tzeis: 18 such minutes after sunset
+- tzeis: 18 such minutes after sunset, unless the house's settings choose
+  another opinion (``tzeis``): the sun so many degrees under the horizon, so
+  many minutes after sunset, or so many such minutes after sunset
 - candle lighting and havdalah: as many minutes from sunset as the Jewish
   Calendar had them
 
@@ -28,7 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .vendor.zmanim.astronomical_calendar import AstronomicalCalendar
@@ -54,6 +56,8 @@ class Place:
     longitude: float
     time_zone: str
     elevation: float | None = None
+    # The opinion for tzeis: ("zmaniyos", 18), ("minutes", 72) or ("degrees", 8.5).
+    tzeis: tuple[str, float] = ("zmaniyos", 18.0)
 
 
 def zmanim_of(day: date, place: Place) -> dict[str, datetime]:
@@ -82,8 +86,15 @@ def zmanim_of(day: date, place: Place) -> dict[str, datetime]:
             mincha_gedola=sunrise + 6.5 * hour,
             mincha_ketana=sunrise + 9.5 * hour,
             plag=sunset - 1.25 * hour,
-            tzeis=sunset + hour * 18 / 60,
         )
+        kind, amount = place.tzeis
+        if kind == "minutes":
+            found["tzeis"] = sunset + timedelta(minutes=amount)
+        elif kind == "zmaniyos":
+            found["tzeis"] = sunset + hour * amount / 60
+    if place.tzeis[0] == "degrees":
+        # By degrees it is the same wherever the horizon is taken to be.
+        found["tzeis"] = calendar.sunset_offset_by_degrees(90 + place.tzeis[1])
     if dawn is not None and dusk is not None:
         hour = (dusk - dawn) / 12
         found.update(sof_zman_shema_mga=dawn + 3 * hour, sof_zman_tefilla_mga=dawn + 4 * hour)
@@ -124,6 +135,23 @@ def exact(
     return out
 
 
+def _tzeis(asked: object) -> tuple[str, float]:
+    """The opinion chosen for tzeis; one that makes no sense is the usual one."""
+    usual = ("zmaniyos", 18.0)
+    if not isinstance(asked, Mapping):
+        return usual
+    kind = asked.get("kind")
+    try:
+        amount = float(asked.get("degrees" if kind == "degrees" else "minutes"))
+    except (TypeError, ValueError):
+        return usual
+    if kind == "degrees" and 0 < amount <= 30:
+        return ("degrees", amount)
+    if kind in ("minutes", "zmaniyos") and 0 < amount <= 180:
+        return (str(kind), amount)
+    return usual
+
+
 def place_from(settings: Mapping[str, object] | None, where: Mapping[str, object]) -> Place | None:
     """The house's place where its settings ask for exact zmanim, else None.
 
@@ -135,7 +163,10 @@ def place_from(settings: Mapping[str, object] | None, where: Mapping[str, object
         return None
     try:
         elevation = float(where.get("elevation") or 0) if asked.get("elevation") is True else None
-        return Place(float(where["latitude"]), float(where["longitude"]), str(where["time_zone"]), elevation)
+        return Place(
+            float(where["latitude"]), float(where["longitude"]), str(where["time_zone"]), elevation,
+            _tzeis(asked.get("tzeis")),
+        )
     except (KeyError, TypeError, ValueError):
         return None
 

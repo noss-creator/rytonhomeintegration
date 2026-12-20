@@ -59,6 +59,23 @@ def test_candle_lighting_and_havdalah_keep_their_minutes_from_sunset():
     assert abs(out[(day, "shkia")] - shkia) < timedelta(minutes=6)
 
 
+def test_tzeis_goes_by_the_opinion_chosen():
+    day = date(2026, 12, 20)
+    usual = zmanim_of(day, JERUSALEM)
+    # MyZmanim's "36 minutes as degrees", 8.5 degrees, was 5:18:41 PM that day.
+    stars = zmanim_of(day, Place(31.79, 35.22, "Asia/Jerusalem", None, ("degrees", 8.5)))
+    theirs = datetime(2026, 12, 20, 17, 18, 41, tzinfo=TZ)
+    assert abs(stars["tzeis"] - theirs) <= timedelta(seconds=30)
+    fixed = zmanim_of(day, Place(31.79, 35.22, "Asia/Jerusalem", None, ("minutes", 72)))
+    assert fixed["tzeis"] - fixed["shkia"] == timedelta(minutes=72)
+    assert usual["shkia"] < usual["tzeis"] < stars["tzeis"] < fixed["tzeis"]
+    # Nothing else moves.
+    assert {k: v for k, v in stars.items() if k != "tzeis"} == {k: v for k, v in usual.items() if k != "tzeis"}
+    where = {"latitude": 31.79, "longitude": 35.22, "time_zone": "Asia/Jerusalem", "elevation": 0}
+    assert place_from({"zmanim": {"exact": True, "tzeis": {"kind": "degrees", "degrees": 8.5}}}, where).tzeis == ("degrees", 8.5)
+    assert place_from({"zmanim": {"exact": True, "tzeis": {"kind": "degrees", "degrees": "x"}}}, where).tzeis == ("zmaniyos", 18.0)
+
+
 def test_only_a_house_that_asks_gets_them():
     where = {"latitude": 31.79, "longitude": 35.22, "time_zone": "Asia/Jerusalem", "elevation": 790}
     assert place_from({}, where) is None
