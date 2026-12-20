@@ -1168,10 +1168,16 @@ class Scheduler:
             # this each change made meanwhile queued another whole catch-up behind it
             # (five whole-house catch-ups in eight minutes).
             await self._async_stop_catch_up()
-        if recover and missed:
-            # A catch-up stops an All off that is still running, as an All off stops a
-            # catch-up. Its settings for a while stay, so its Cancel still works.
-            await self._async_stop_all_off()
+        running_all_off = self._all_off_task is not None and not self._all_off_task.done()
+        if recover and missed and running_all_off:
+            # A catch-up that comes while an All off is still running cancels the All off,
+            # as its Cancel button does, and does nothing of its own: the going back that
+            # the cancelling starts is the catch-up (Nosson, 20 December 2026).
+            self._ran.update(self._of[id(a)][0] for a in missed if id(a) in self._of)
+            self.last_run = now
+            await self._async_save()
+            self.hass.async_create_task(self.async_cancel_all_off())
+        elif recover and missed:
             self._catch_up = (
                 self.hass.async_create_task(self._async_catch_up(missed, now)),
                 [self._of[id(a)][0] for a in missed if id(a) in self._of],
