@@ -153,6 +153,9 @@ class Scheduler:
         self.house_rooms: Callable[[], Mapping[str, Collection[str]]] | None = None
         self.all_off_rooms: Callable[[], Mapping[str, Collection[str]]] | None = None
         self._all_off_task: asyncio.Task | None = None
+        # The scheduled automation that is setting the house now, and one an All off stopped.
+        self._automation_running: asyncio.Task | None = None
+        self._automation_stopped: asyncio.Task | None = None
         # The catch-up still setting the house: its task, its moments and when it was made.
         self._catch_up: tuple[asyncio.Task, list[str], datetime] | None = None
         self._run_through: asyncio.Task[None] | None = None
@@ -841,6 +844,11 @@ class Scheduler:
         # An All off stops a catch-up that is still running (Nosson, 20 December 2026).
         # What the catch-up had not reached counts as run: it is not caught up again.
         await self._async_stop_catch_up(ran=True)
+        # And an automation in the middle of running (Nosson, 20 December 2026).
+        running = self._automation_running
+        if running is not None and not running.done():
+            self._automation_stopped = running
+            running.cancel()
         self._all_off_task = self.hass.async_create_task(
             self._async_carry_out(todo, f"All off: {len(found)} lights and shades", check_wait=APP_CHECK_SECONDS)
         )
@@ -1208,13 +1216,25 @@ class Scheduler:
 
             name = room_title(automation.id, automation.name, room_name)
             await self._async_blink(automation.rooms, name, rooms_off)
-            await self._async_carry_out(
-                automation.rooms,
-                name,
-                fade_seconds=automation.fade_seconds,
-                rooms_off=rooms_off,
-                merged=automation.merged,
+            # In a task of its own, so that an All off can stop it in the middle
+            # (Nosson, 20 December 2026). Stopped, it still counts as run.
+            run = self.hass.async_create_task(
+                self._async_carry_out(
+                    automation.rooms,
+                    name,
+                    fade_seconds=automation.fade_seconds,
+                    rooms_off=rooms_off,
+                    merged=automation.merged,
+                    stoppable=True,
+                )
             )
+            try:
+                await run
+            except asyncio.CancelledError:
+                if run is not self._automation_stopped:
+                    run.cancel()
+                    raise
+                self._automation_stopped = None
             if key:
                 self._ran.add(key)
             if self.last_run is None or automation.time > self.last_run:
@@ -1260,6 +1280,7 @@ class Scheduler:
         report: bool = True,
         get_state: Callable[[str], Any] | None = None,
         ahead: bool = False,
+        stoppable: bool = False,
     ) -> list[str]:
         """Carry out one automation. Return a line for each entity still failing.
 
@@ -1297,15 +1318,14 @@ class Scheduler:
 
         async with self._running_app if ahead else self._running:
             _LOGGER.info("Running %s", name)
-            failures = await carry_out(
-                steps,
-                self._async_send,
-                get_state or self._get_state,
-                _sleep,
-                group_size=group_size,
-                pause_seconds=pause_seconds,
-                check_wait=check_wait,
-            )
+            if stoppable:
+                # Only while it is running: one still waiting its turn is not stopped.
+                self._automation_running = asyncio.current_task()
+            try:
+                failures = await self._async_carried(steps, get_state, group_size, pause_seconds, check_wait)
+            finally:
+                if stoppable:
+                    self._automation_running = None
 
         lines = [f"{failure.call.entity_id}: {failure.reason}" for failure in failures]
         if lines and report:
@@ -1314,6 +1334,18 @@ class Scheduler:
         if report:
             self._note_history(name, sum(len(step.calls) for step in steps), lines)
         return lines
+
+    async def _async_carried(self, steps, get_state, group_size, pause_seconds, check_wait):
+        """Send the steps, with the house's pause, and check them."""
+        return await carry_out(
+            steps,
+            self._async_send,
+            get_state or self._get_state,
+            _sleep,
+            group_size=group_size,
+            pause_seconds=pause_seconds,
+            check_wait=check_wait,
+        )
 
     def _note_history(
         self, name: str, total: int, failing: list[str], error: str | None = None
