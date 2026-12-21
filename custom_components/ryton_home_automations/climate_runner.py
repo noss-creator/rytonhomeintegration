@@ -750,6 +750,8 @@ class ClimateRunner:
         for entity_id in setup.units:
             line = dict(self.lines.get(entity_id) or {"state": IN_USE})
             line["text"] = self._text(line)
+            # How long the device is left alone after a change by hand, for the app's words.
+            line["pause_hours"] = round(setup.units[entity_id].pause.total_seconds() / 3600, 2)
             devices[entity_id] = line
         client = self.kept.client
 

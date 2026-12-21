@@ -1052,6 +1052,21 @@ class AppAccount:
             return {**people.shown(person), "emailed": False}
         return {**people.shown(person), "emailed": True}
 
+    async def async_resend_invite(self, by: str | None, person_id: Any) -> None:
+        """Email a person who was added and has not joined yet, again, that they were added.
+
+        For one who cannot find the first email, or whom it did not reach
+        (Nosson, 21 December 2026).
+        """
+        if by is not None:
+            self._owner_of(by)
+        person = people.by_id(self._kept, person_id)
+        if person is None or not person.get("email"):
+            raise AccountError("bad_request", "That person is not at this home.")
+        if not person.get("invited"):
+            raise AccountError("already", "That person has already joined this home.")
+        await self._async_email(None, "invite", send_to=person["email"])
+
     async def async_remove_person(self, by: str | None, person_id: Any) -> None:
         """Remove a person, and with them every phone of theirs."""
         person = people.by_id(self._kept, person_id)
@@ -1545,6 +1560,22 @@ async def ws_app_change_email(
 
 
 @websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/app/resend_invite", vol.Required("person"): str}
+)
+@websocket_api.async_response
+async def ws_app_resend_invite(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """An owner has the home email a person who has not joined yet, again."""
+
+    async def errand(account: AppAccount, user_id: str | None) -> Any:
+        await account.async_resend_invite(user_id, msg["person"])
+        return {"ok": True}
+
+    await _owner_errand(hass, connection, msg, errand)
+
+
+@websocket_api.websocket_command(
     {vol.Required("type"): f"{DOMAIN}/app/remove_person", vol.Required("person"): str}
 )
 @websocket_api.async_response
@@ -1592,6 +1623,7 @@ def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
     websocket_api.async_register_command(hass, ws_app_people)
     websocket_api.async_register_command(hass, ws_app_add_person)
     websocket_api.async_register_command(hass, ws_app_remove_person)
+    websocket_api.async_register_command(hass, ws_app_resend_invite)
     websocket_api.async_register_command(hass, ws_app_kiosk_code)
     websocket_api.async_register_command(hass, ws_app_rename_kiosk)
     websocket_api.async_register_command(hass, ws_app_change_email)
