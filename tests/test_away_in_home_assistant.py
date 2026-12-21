@@ -131,7 +131,7 @@ async def test_a_preset_runs_in_place_of_the_schedule(house):
     # the preset sets nothing in, is switched off (Nosson, 21 December 2026).
     assert sorted(house.light_calls) == [("light.den", "turn_off"), (HALL, "turn_on")]
     await house.move_to(local(START, "09:00"))
-    assert house.light_calls == [(HALL, "turn_on"), (HALL, "turn_on")]
+    assert sorted(house.light_calls) == [("light.den", "turn_off"), (HALL, "turn_on"), (HALL, "turn_on")]
     await house.move_to(local(START, "18:00"))
     assert house.scenes == []
 
