@@ -33,6 +33,27 @@ ZMANIM = (
     ("havdalah", "Havdalah"),
 )
 
+# A zman is shown to the minute, rounded the stricter way (Nosson, 21 December
+# 2026): one that ends a time for doing something, or brings Shabbos in, to
+# the minute before; every other, as the end of Shabbos, to the minute after.
+# Netz is shown to the second. Only what is shown: an automation timed by a
+# zman still runs at the zman's own second.
+SHOWN_EARLIER = frozenset({
+    "candle_lighting", "shkia", "chatzos",
+    "sof_zman_shema_gra", "sof_zman_shema_mga",
+    "sof_zman_tefilla_gra", "sof_zman_tefilla_mga",
+})
+
+
+def shown(key: str, moment: datetime) -> str:
+    """A zman as it is shown: "16:38", or for netz "06:34:12". ``moment`` in the house's own time."""
+    if key == "netz":
+        return moment.strftime("%H:%M:%S" if moment.second else "%H:%M")
+    whole = moment.replace(second=0, microsecond=0)
+    if key not in SHOWN_EARLIER and whole != moment:
+        whole += timedelta(minutes=1)
+    return whole.strftime("%H:%M")
+
 
 def rest_now(now: datetime, schedule: Mapping[str, Any], source: CalendarSource) -> dict[str, Any]:
     """What a Shabbos screen needs to know at ``now``.

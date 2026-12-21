@@ -52,7 +52,7 @@ from .engine.changes import AWAY, HOLD, MEAL_OUT
 from .engine.controls import TAKES_CODE, app_control
 from .engine.day_list import build_day_list, meal_carriers, resolve_schedule_day
 from .engine.preview import LOOK_AHEAD_DAYS, LOOK_BACK_DAYS
-from .engine.rest import rest_now
+from .engine.rest import rest_now, shown
 from .engine.describe import (
     automation_title,
     room_title,
@@ -277,12 +277,19 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
                 def clock(moment: Any) -> str | None:
                     return moment.astimezone(tz).isoformat(timespec="minutes") if moment else None
 
+                def as_shown(key: str, moment: Any) -> str | None:
+                    if moment is None:
+                        return None
+                    local = moment.astimezone(tz)
+                    return f"{local.date().isoformat()}T{shown(key, local)}{local.strftime('%z')[:3]}:{local.strftime('%z')[3:]}"
+
                 if candle_lighting is not None and usual.shabbos_start is not None:
                     shabbos = {
                         "date": friday.isoformat(),
-                        "shkia": clock(shkia),
-                        "plag": clock(plag),
-                        "candle_lighting": clock(candle_lighting),
+                        # Each rounded the stricter way, as every zman shown is.
+                        "shkia": as_shown("shkia", shkia),
+                        "plag": as_shown("plag", plag),
+                        "candle_lighting": as_shown("candle_lighting", candle_lighting),
                         "start": clock(usual.shabbos_start),
                         "early": usual.shabbos_start < candle_lighting,
                     }
@@ -846,7 +853,7 @@ async def async_zmanim(hass: HomeAssistant, dates: list[Any]) -> dict[str, Any]:
         except Exception:  # noqa: BLE001 - a date that cannot be read is only left out
             continue
         found[day.isoformat()] = {
-            key: moment.astimezone(tz).strftime("%H:%M") if moment is not None else None
+            key: shown(key, moment.astimezone(tz)) if moment is not None else None
             for key, moment in times.items()
         }
     return found
@@ -909,7 +916,7 @@ async def async_rest_now(hass: HomeAssistant) -> dict[str, Any]:
             {
                 "key": zman["key"],
                 "name": zman["name"],
-                "at": zman["at"].astimezone(tz).strftime("%H:%M"),
+                "at": shown(zman["key"], zman["at"].astimezone(tz)),
                 "date": zman["date"].isoformat(),
             }
             for zman in found["zmanim"]
