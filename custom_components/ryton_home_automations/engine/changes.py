@@ -64,6 +64,25 @@ def _text(change: Change, key: str) -> str:
     return value
 
 
+def is_clock(text: Any) -> bool:
+    """Whether ``text`` is a clock time written "17:30"."""
+    if not isinstance(text, str) or len(text) != 5 or text[2] != ":":
+        return False
+    try:
+        return 0 <= int(text[:2]) < 24 and 0 <= int(text[3:]) < 60
+    except ValueError:
+        return False
+
+
+def is_timed_switch(change: Any) -> bool:
+    """A room's scheduling off or on from a time, or until a time, and not by whole dates."""
+    return (
+        isinstance(change, Mapping)
+        and change.get("kind") == ROOM_SWITCH
+        and ("from_time" in change or "until_time" in change)
+    )
+
+
 def made_at(change: Change) -> datetime:
     """When the change was made. The later of two changes wins."""
     try:
@@ -137,6 +156,10 @@ def check_change(change: Any) -> None:
         _text(change, "room")
         if change.get("scheduling") not in ("off", "on"):
             raise ChangeError('A room switch change says "scheduling": "off" or "on"')
+        # A time on the first date and on the last, in place of the day rollover.
+        for key in ("from_time", "until_time"):
+            if key in change and not is_clock(change[key]):
+                raise ChangeError(f'{key!r} is a clock time, as "17:30"')
     elif kind == SHABBOS:
         week = change.get("week")
         if week == "early":

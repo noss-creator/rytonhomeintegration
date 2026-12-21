@@ -41,6 +41,10 @@ from .changes import (
     SHABBOS,
     SIMCHA,
     TIME,
+    ChangeError,
+    check_change,
+    is_timed_switch,
+    made_at,
     runs_as_hagadol,
     runs_as_sunday,
     active_changes,
@@ -648,6 +652,18 @@ def build_day_list(
     The other arguments are those of ``_build_day_list``.
     """
     changes = list(changes)
+    timed = [c for c in changes if is_timed_switch(c)]
+    if timed:
+        # Laid on last, over the list as it is without them.
+        rest = [c for c in changes if not is_timed_switch(c)]
+        listed = build_day_list(schedule, day, source, tz, changes=rest, **others)
+        try:
+            before = build_day_list(
+                schedule, day - timedelta(days=1), source, tz, changes=rest, **others
+            )
+        except _LIST_FAILS:
+            before = None
+        return _with_timed_switches(listed, before, timed, schedule, day, tz)
     holds = [c for c in changes if isinstance(c, Mapping) and c.get("kind") == HOLD]
     if not holds:
         return _build_day_list(schedule, day, source, tz, changes=changes, **others)
@@ -690,6 +706,116 @@ def _sets_entity(automation: ScheduledAutomation, entity_id: str) -> bool:
         and isinstance(body.get("entities"), Mapping)
         and entity_id in body["entities"]
         for body in automation.rooms.values()
+    )
+
+
+def _with_timed_switches(
+    listed: DayList,
+    before: DayList | None,
+    timed: list[Any],
+    schedule: Mapping[str, Any],
+    day: date,
+    tz: tzinfo,
+) -> DayList:
+    """A room's scheduling off or on from a time until a time, laid on a date's list.
+
+    ``from_time`` is on the change's first date and ``until_time`` on its
+    last, each in place of the day rollover (Nosson, 21 December 2026). While
+    a room's scheduling is off, nothing in the list sets the room. At the
+    moment it comes back on by a time, the room goes straight to where the
+    schedule has it then (Nosson: "Go to the schedule"); going off sets
+    nothing. Every such moment is fixed with the list (rule 8). The later
+    change wins.
+    """
+    start = rollover_at(day, schedule, tz)
+    end = rollover_at(day + timedelta(days=1), schedule, tz)
+    automations = list(listed.automations)
+    cycle_steps = list(listed.cycle_steps)
+    switches = list(listed.switches)
+    rooms_off = set(listed.rooms_off)
+    skipped = list(listed.skipped_changes)
+
+    def without(items: list[ScheduledAutomation], room: str, inside: bool, first: datetime, last: datetime):
+        return [
+            replace(item, rooms={r: body for r, body in item.rooms.items() if r != room})
+            if room in item.rooms and (first <= item.time < last) is inside
+            else item
+            for item in items
+        ]
+
+    def back(room: str, moment: datetime, change_id: str) -> None:
+        ran = sorted(
+            (
+                item
+                for of in (before, listed)
+                if of is not None
+                for item in of.moments
+                if item.time <= moment and item.part_of != "room_switch"
+            ),
+            key=lambda a: a.time,
+        )
+        try:
+            body = latest_state([item.rooms for item in ran]).get(room)
+        except ScheduleError:
+            body = None
+        if body:
+            switches.append(
+                ScheduledAutomation(
+                    f"room_switch#{change_id}", "Schedule back on", moment, 0, {room: body},
+                    part_of="room_switch", merged=True,
+                )
+            )
+
+    understood = []
+    for change in timed:
+        try:
+            check_change(change)
+            understood.append((made_at(change), change))
+        except ChangeError as err:
+            skipped.append((str(change.get("id", "")) if isinstance(change, Mapping) else "", str(err)))
+    for _, change in sorted(understood, key=lambda pair: pair[0]):
+        first_day, last_day = date.fromisoformat(change["from"]), date.fromisoformat(change["until"])
+        by_from, by_until = "from_time" in change, "until_time" in change
+        begins = (
+            datetime.combine(first_day, _clock(change["from_time"]), tz)
+            if by_from
+            else rollover_at(first_day, schedule, tz)
+        )
+        ends = (
+            datetime.combine(last_day, _clock(change["until_time"]), tz)
+            if by_until
+            else rollover_at(last_day + timedelta(days=1), schedule, tz)
+        )
+        first, last = max(begins, start), min(ends, end)
+        if first >= last:
+            continue
+        room, whole = change["room"], first == start and last == end
+        if change["scheduling"] == "off":
+            if room in rooms_off:
+                continue
+            if whole:
+                rooms_off.add(room)
+            else:
+                automations = without(automations, room, True, first, last)
+                cycle_steps = without(cycle_steps, room, True, first, last)
+                switches = without(switches, room, True, first, last)
+            if by_until and start <= ends < end:
+                back(room, ends, str(change["id"]))
+        elif room in rooms_off:
+            rooms_off.discard(room)
+            if not whole:
+                automations = without(automations, room, False, first, last)
+                cycle_steps = without(cycle_steps, room, False, first, last)
+                switches = without(switches, room, False, first, last)
+            if by_from and start <= begins < end:
+                back(room, begins, str(change["id"]))
+    return replace(
+        listed,
+        automations=tuple(automations),
+        cycle_steps=tuple(cycle_steps),
+        switches=tuple(sorted(switches, key=lambda a: a.time)),
+        rooms_off=frozenset(rooms_off),
+        skipped_changes=tuple(skipped),
     )
 
 

@@ -532,3 +532,59 @@ def test_a_moved_automation_keeps_the_time_it_had():
 def test_with_no_changes_nothing_has_a_usual_time_or_rooms():
     got = build(make_schedule(), TUESDAY)
     assert all(a.usual is None and a.usual_rooms is None for a in got.automations)
+
+
+# --- a room's schedule off or on from a time, until a time -------------------
+
+
+def _sets_den(got):
+    return [a.id for a in got.automations if "den" in a.rooms]
+
+
+def test_off_from_a_time_until_a_time_skips_only_what_falls_between():
+    plain = build(schedule_with_entities(), TUESDAY)
+    with_den = [a for a in plain.automations if "den" in a.rooms]
+    assert with_den, "the made-up schedule sets the den"
+    first = with_den[0]
+    begins = (first.time - timedelta(minutes=30)).astimezone(first.time.tzinfo)
+    ends = (first.time + timedelta(minutes=30)).astimezone(first.time.tzinfo)
+    off = change(
+        "room_switch", first=begins.date(), last=ends.date(), room="den", scheduling="off",
+        from_time=begins.strftime("%H:%M"), until_time=ends.strftime("%H:%M"),
+    )
+    got = build(schedule_with_entities(), TUESDAY, changes=[off])
+    # The room is not off for the whole date: only that automation leaves it out.
+    assert "den" not in got.rooms_off
+    assert first.id not in _sets_den(got)
+    assert _sets_den(got) == [a.id for a in with_den[1:]]
+    # At the end time the room goes straight to where the schedule has it.
+    back = [s for s in got.switches if s.part_of == "room_switch"]
+    assert len(back) == 1
+    assert back[0].time == ends.replace(second=0, microsecond=0)
+    assert back[0].rooms == {"den": first.rooms["den"]}
+
+
+def test_off_with_only_an_end_time_is_whole_dates_until_the_last():
+    plain = build(schedule_with_entities(), TUESDAY + timedelta(days=1))
+    with_den = [a for a in plain.automations if "den" in a.rooms]
+    first = with_den[0]
+    ends = first.time + timedelta(minutes=30)
+    off = change(
+        "room_switch", first=TUESDAY, last=ends.date(), room="den", scheduling="off",
+        until_time=ends.strftime("%H:%M"),
+    )
+    assert build(schedule_with_entities(), TUESDAY, changes=[off]).rooms_off == frozenset({"den"})
+    last = build(schedule_with_entities(), TUESDAY + timedelta(days=1), changes=[off])
+    assert "den" not in last.rooms_off
+    assert first.id not in _sets_den(last)
+    assert [s.part_of for s in last.switches] == ["room_switch"]
+    # The date after is as usual.
+    after = build(schedule_with_entities(), TUESDAY + timedelta(days=2), changes=[off])
+    assert after == build(schedule_with_entities(), TUESDAY + timedelta(days=2))
+
+
+def test_a_time_that_is_not_a_clock_time_is_left_out():
+    off = change("room_switch", room="den", scheduling="off", from_time="noon")
+    got = build(schedule_with_entities(), TUESDAY, changes=[off])
+    assert got.rooms_off == frozenset()
+    assert _sets_den(got) == _sets_den(build(schedule_with_entities(), TUESDAY))
