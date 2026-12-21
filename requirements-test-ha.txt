@@ -3,3 +3,6 @@
 # running them.
 -r requirements-test.txt
 pytest-homeassistant-custom-component
+# habluetooth 10 (20 December 2026) dropped a function the test tools still patch, so every
+# test failed while being set up. Take this line out once the test tools catch up.
+habluetooth<10
