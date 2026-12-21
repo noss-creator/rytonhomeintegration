@@ -69,22 +69,71 @@ def rooms_with(inventory: Mapping[str, Any], domains: Collection[str]) -> dict[s
     }
 
 
-def on_off_rooms(inventory: Mapping[str, Any]) -> dict[str, list[str]]:
-    """Each room of the house with its entities that are switched on and off.
+# What "everything off" can switch off, by category (Nosson, 21 December 2026). The
+# form draws these as the house sends them and builds none in.
+OFF_CATEGORIES = (
+    ("lights", "Lights"),
+    ("fans", "Fans"),
+    ("helpers", "On/off helpers"),
+    ("switches", "Switches"),
+    ("media", "Media players"),
+    ("shades", "Shades"),
+    ("doors", "Garage doors and gates"),
+)
+# What goes off in a house whose settings do not say: as before the settings had it.
+DEFAULT_OFF = ("lights", "fans", "helpers")
+_OFF_BY_DOMAIN = {
+    "light": "lights",
+    "fan": "fans",
+    "input_boolean": "helpers",
+    "switch": "switches",
+    "media_player": "media",
+}
+_DOOR_CLASSES = ("garage", "gate", "door")
 
-    This is what "everything off" switches off when away mode starts.
+
+def off_category(entity_id: str, device_class: str | None = None) -> str | None:
+    """The category of an entity for "everything off", or None where it is in none."""
+    domain = entity_id.split(".", 1)[0]
+    if domain == "cover":
+        return "doors" if device_class in _DOOR_CLASSES else "shades"
+    return _OFF_BY_DOMAIN.get(domain)
+
+
+def on_off_rooms(
+    inventory: Mapping[str, Any], away_off: Mapping[str, Any] | None = None
+) -> dict[str, list[str]]:
+    """Each room of the house with the entities "everything off" switches off.
+
+    ``away_off`` is the house setting of that name: the ``categories`` that go
+    off, single entities to ``add`` though their category does not, and single
+    entities to ``skip`` though their category does. With none, the lights,
+    fans and on/off helpers, as before the setting existed. A climate device
+    is never among them: climate has its own away setting. A shade, door or
+    gate is closed; anything else is switched off.
     """
+    setting = away_off if isinstance(away_off, Mapping) else {}
+    listed = setting.get("categories")
+    categories = (
+        {c for c in listed if isinstance(c, str)} if isinstance(listed, list) else set(DEFAULT_OFF)
+    )
+    add = {e for e in setting.get("add") or () if isinstance(e, str)}
+    skip = {e for e in setting.get("skip") or () if isinstance(e, str)}
     rooms = [
         room
         for floor in [*inventory.get("floors", []), {"rooms": inventory.get("rooms_with_no_floor", [])}]
         for room in floor.get("rooms", [])
     ]
+
+    def goes_off(entity: Mapping[str, Any]) -> bool:
+        entity_id = entity["entity_id"]
+        category = entity.get("off") or off_category(entity_id)
+        if category is None or entity_id in skip:
+            return False
+        return category in categories or entity_id in add
+
     return {
-        room["id"]: [
-            entity["entity_id"]
-            for entity in room.get("entities", [])
-            if entity["entity_id"].split(".", 1)[0] in ON_OFF_DOMAINS
-        ]
+        room["id"]: [entity["entity_id"] for entity in room.get("entities", []) if goes_off(entity)]
         for room in rooms
     }
 
@@ -146,6 +195,10 @@ def build_inventory(
                 record[key] = entity[key]
         if entity_id.split(".", 1)[0] in STARTS_IN_CLIMATE:
             record["climate"] = True
+        # Its category for "everything off", where it has one.
+        category = off_category(entity_id, entity.get("device_class"))
+        if category:
+            record["off"] = category
         # The kind of climate device it is, where the house can tell: a
         # dehumidifier is not a humidifier.
         kind = entity.get("climate_kind")
@@ -203,6 +256,7 @@ def build_inventory(
         climate["climate_sensors"] = sensors
     return {
         **climate,
+        "off_categories": [{"id": key, "name": name} for key, name in OFF_CATEGORIES],
         "floors": result_floors,
         "rooms_with_no_floor": sorted(
             (room(a) for a in known_areas if a.get("floor_id") not in known_floor_ids),

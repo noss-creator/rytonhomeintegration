@@ -289,7 +289,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await scheduler.async_load()
     syncer = Syncer(hass, entry, scheduler)
     await syncer.async_load()
-    scheduler.house_rooms = lambda: on_off_rooms(syncer.inventory())
+    scheduler.house_rooms = lambda: on_off_rooms(
+        syncer.inventory(), ((scheduler.schedule or {}).get("settings") or {}).get("away_off")
+    )
     calendar_reader.settings_of = lambda: (scheduler.schedule or {}).get("settings")
     # All off: the lights and the shades. Shades are not among what "everything off" switches.
     scheduler.all_off_rooms = lambda: rooms_with(syncer.inventory(), ("light", "cover"))

@@ -28,6 +28,7 @@ from .away import (
     is_holy,
     mode_at,
     preset_schedule,
+    preset_set_rooms,
     rollover_at,
     switch_moments,
 )
@@ -892,7 +893,13 @@ def _build_day_list(
 
     def everything_off(but: Collection[str] = ()) -> dict[str, Any]:
         return {
-            room: {"entities": {entity_id: {"state": "off"} for entity_id in entities}}
+            room: {
+                "entities": {
+                    # A shade, door or gate is closed; anything else is switched off.
+                    entity_id: {"state": "closed" if entity_id.startswith("cover.") else "off"}
+                    for entity_id in entities
+                }
+            }
             for room, entities in (house_rooms or {}).items()
             if room not in but and entities
         }
@@ -911,7 +918,14 @@ def _build_day_list(
             }
             name = "Away mode starts"
         else:
-            name, rooms = "Away mode starts", state_at(after.run, moment)
+            # The rooms the preset sets nothing in have no schedule while it runs: they are
+            # switched off as in "everything off" (Nosson, 21 December 2026). The others go
+            # straight to where the preset has them.
+            name = "Away mode starts"
+            rooms = {
+                **everything_off(but=preset_set_rooms(schedule, after.run)),
+                **state_at(after.run, moment),
+            }
         if rooms:
             made.append(
                 ScheduledAutomation(

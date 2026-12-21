@@ -262,6 +262,10 @@ class Syncer:
                     == "dehumidifier"
                     else None,
                     "entity_id": entry.entity_id,
+                    # A garage door or gate is not a shade, for "everything off".
+                    "device_class": attributes.get("device_class")
+                    or entry.device_class
+                    or entry.original_device_class,
                     "name": (state.name if state else None)
                     or entry.name
                     or entry.original_name

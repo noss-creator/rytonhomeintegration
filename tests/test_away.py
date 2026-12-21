@@ -356,14 +356,25 @@ def test_a_day_the_preset_does_not_have_runs_nothing():
 def test_when_a_preset_starts_each_room_goes_to_where_the_preset_has_it():
     schedule = with_summer(("06-15", "06-20", "summer"))
     got = build(schedule, TUESDAY, house_rooms=HOUSE)
-    # Monday's 09:00 in the preset was the last thing it would have run.
+    # Monday's 09:00 in the preset was the last thing it would have run. The den, which the
+    # preset sets nothing in, has no schedule while it runs and is switched off
+    # (Nosson, 21 December 2026).
     assert switches(got) == [
         (
             "Away mode starts",
             at(TUESDAY, "04:00"),
-            {"hall": {"entities": {"light.hall": {"state": "on"}}}},
+            {"den": DEN_OFF, "hall": {"entities": {"light.hall": {"state": "on"}}}},
         )
     ]
+
+
+def test_everything_off_closes_a_shade_and_switches_the_rest_off():
+    change = away("off", at(TUESDAY, "12:00"), at(TUESDAY, "20:00"))
+    house = {"hall": ["light.hall", "cover.hall_shade"]}
+    got = build(make_schedule(), TUESDAY, changes=[change], house_rooms=house)
+    assert switches(got)[0][2] == {
+        "hall": {"entities": {"light.hall": {"state": "off"}, "cover.hall_shade": {"state": "closed"}}}
+    }
 
 
 def test_the_client_can_be_away_for_part_of_a_day():

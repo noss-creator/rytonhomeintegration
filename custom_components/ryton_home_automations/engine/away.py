@@ -136,6 +136,20 @@ def preset_climate_rooms(schedule: Mapping[str, Any], preset_id: str) -> frozens
             ticked = preset.get("climate_rooms")
             if isinstance(ticked, list):
                 return frozenset(room for room in ticked if isinstance(room, str))
+            return preset_set_rooms(schedule, preset_id)
+    return frozenset()
+
+
+def preset_set_rooms(schedule: Mapping[str, Any], preset_id: str) -> frozenset[str]:
+    """The rooms a preset sets something in.
+
+    In any automation of any of its days that is switched on, and in its
+    running-alongside automations, its repeating ones aside. Every other
+    room has no schedule while the preset runs: it is switched off when the
+    preset starts (Nosson, 21 December 2026).
+    """
+    for preset in schedule.get("presets") or ():
+        if isinstance(preset, Mapping) and preset.get("id") == preset_id:
             found = _rooms_set(preset.get("alongside"))
             days = preset.get("days")
             for day in (days.values() if isinstance(days, Mapping) else ()):

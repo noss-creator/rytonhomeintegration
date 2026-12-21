@@ -90,7 +90,7 @@ def test_floors_are_in_order_from_the_bottom_with_their_rooms():
 def test_only_schedulable_entities_are_listed_with_what_they_support():
     kitchen = build_inventory(FLOORS, AREAS, ENTITIES)["floors"][1]["rooms"][0]
     assert kitchen["entities"] == [
-        {"entity_id": "light.kitchen_spots", "name": "Kitchen Spots", "dimmable": True},
+        {"entity_id": "light.kitchen_spots", "name": "Kitchen Spots", "dimmable": True, "off": "lights"},
         {"entity_id": "scene.kitchen_shabbos", "name": "Kitchen Shabbos"},
         {"entity_id": "select.kitchen_freezer_mode", "name": "Freezer Mode",
          "options": ["Normal", "Sabbath"]},
@@ -102,7 +102,7 @@ def test_a_room_with_no_floor_and_an_entity_with_no_room_are_kept_apart():
     assert [r["id"] for r in inventory["rooms_with_no_floor"]] == ["shed"]
     assert inventory["rooms_with_no_floor"][0]["entities"][0]["entity_id"] == "light.shed"
     assert inventory["entities_with_no_room"] == [
-        {"entity_id": "switch.loose", "name": "Loose Switch"}
+        {"entity_id": "switch.loose", "name": "Loose Switch", "off": "switches"}
     ]
 
 
@@ -122,9 +122,51 @@ def test_a_change_in_the_house_changes_the_fingerprint():
 
 
 def test_an_empty_house():
-    assert build_inventory([], [], []) == {
+    inventory = build_inventory([], [], [])
+    # The categories "everything off" can switch off are always sent, for the form to draw.
+    assert [one["id"] for one in inventory.pop("off_categories")] == [
+        "lights", "fans", "helpers", "switches", "media", "shades", "doors",
+    ]
+    assert inventory == {
         "floors": [], "rooms_with_no_floor": [], "entities_with_no_room": [],
     }
+
+
+def _off_house():
+    areas = [{"id": "den", "name": "Den", "floor_id": None}]
+    entities = [
+        {"entity_id": "light.den", "name": "Lamp", "area_id": "den"},
+        {"entity_id": "light.den_night", "name": "Night light", "area_id": "den"},
+        {"entity_id": "switch.den_fridge", "name": "Fridge", "area_id": "den"},
+        {"entity_id": "switch.den_radio", "name": "Radio", "area_id": "den"},
+        {"entity_id": "cover.den_shade", "name": "Shade", "area_id": "den"},
+        {"entity_id": "cover.den_garage", "name": "Garage", "area_id": "den", "device_class": "garage"},
+        {"entity_id": "fan.den", "name": "Fan", "area_id": "den"},
+        {"entity_id": "select.den_mode", "name": "Mode", "area_id": "den", "options": ["a", "b"]},
+    ]
+    return build_inventory([], areas, entities)
+
+
+def test_with_no_setting_everything_off_is_lights_fans_and_helpers():
+    from engine.sync_logic import on_off_rooms
+
+    assert on_off_rooms(_off_house()) == {"den": ["fan.den", "light.den", "light.den_night"]}
+
+
+def test_everything_off_goes_by_the_categories_chosen_with_single_entities_added_and_left_out():
+    from engine.sync_logic import on_off_rooms
+
+    setting = {
+        "categories": ["lights", "shades"],
+        "add": ["switch.den_radio"],
+        "skip": ["light.den_night"],
+    }
+    # A garage door is not a shade; the fridge's switch is not added; a mode list is in no category.
+    assert on_off_rooms(_off_house(), setting) == {
+        "den": ["cover.den_shade", "light.den", "switch.den_radio"]
+    }
+    assert on_off_rooms(_off_house(), {"categories": ["doors"]}) == {"den": ["cover.den_garage"]}
+    assert on_off_rooms(_off_house(), {"categories": []}) == {"den": []}
 
 
 def test_what_a_scene_sets_is_sent_with_it():
@@ -139,7 +181,7 @@ def test_what_a_scene_sets_is_sent_with_it():
     )
     [room] = inventory["rooms_with_no_floor"]
     assert room["entities"] == [
-        {"entity_id": "light.kitchen_spots", "name": "Spots"},
+        {"entity_id": "light.kitchen_spots", "name": "Spots", "off": "lights"},
         {"entity_id": "scene.kitchen_day", "name": "Kitchen Day", "sets": sets},
     ]
 
