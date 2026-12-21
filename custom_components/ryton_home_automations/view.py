@@ -39,6 +39,7 @@ from .engine.away import (
     away_changes,
     meals_on,
     preset_climate_rooms,
+    preset_set_rooms,
     mode_at,
     motzei_end,
     motzei_name,
@@ -335,6 +336,8 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
                     # The rooms that run climate with it: those chosen in the
                     # form, or every room the preset sets.
                     "climate_rooms": sorted(preset_climate_rooms(scheduler.schedule, preset_id)),
+                    # The rooms the preset sets something in: the others go off while it runs.
+                    "rooms": sorted(preset_set_rooms(scheduler.schedule, preset_id)),
                 }
                 for preset_id, preset in presets.items()
             ],
