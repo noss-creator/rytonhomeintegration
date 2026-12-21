@@ -47,7 +47,7 @@ from .engine.away import (
     schedule_date,
     schedule_presets,
 )
-from .engine.app_hidden import is_hidden
+from .engine.app_hidden import by_owner, is_hidden
 from .engine.changes import AWAY, HOLD, MEAL_OUT
 from .engine.controls import TAKES_CODE, app_control
 from .engine.day_list import build_day_list, meal_carriers, resolve_schedule_day
@@ -614,6 +614,9 @@ async def async_view_data(
             entity = {**entity, "hidden": True}
         if isinstance(entity_id, str) and is_hidden(kept_hidden, entity_id, looking_id):
             entity = {**entity, "hidden_here": True}
+            # Hidden by an owner, and the one looking is not one: they cannot bring it back.
+            if looking and looking.get("role") != "owner" and by_owner(kept_hidden, entity_id):
+                entity["hidden_by_owner"] = True
         return entity
 
     reported = _reported_by_room(

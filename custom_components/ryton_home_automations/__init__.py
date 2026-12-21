@@ -27,6 +27,7 @@ from .app import (
     async_remove_app,
     async_setup_app,
 )
+from .engine import app_hidden
 from .engine.app_account import AccountError
 from . import calendar_reader
 from .calendar_reader import async_read_calendar
@@ -465,6 +466,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # anyone else, for themselves alone.
         person = app_account.person_of(call.context.user_id)
         own = person["id"] if person and person.get("role") != "owner" else None
+        if own and not call.data["hidden"] and app_hidden.by_owner(scheduler.hidden_in_app, call.data["entity_id"]):
+            raise ServiceValidationError("An owner of this home hid this device. Only an owner can bring it back.")
         await scheduler.async_set_hidden_in_app(call.data["entity_id"], call.data["hidden"], own)
         return {"for": "me" if own else "everyone"}
 

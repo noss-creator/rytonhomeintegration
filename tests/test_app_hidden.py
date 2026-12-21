@@ -1,6 +1,6 @@
 """What is hidden from the app's lists, and for whom (Nosson, 14 December 2026). No Home Assistant needed."""
 
-from engine.app_hidden import clean, is_hidden, put, without_person
+from engine.app_hidden import by_owner, clean, is_hidden, put, without_person
 
 
 def test_nothing_is_hidden_in_the_app_until_someone_hides_it_there():
@@ -17,9 +17,11 @@ def test_an_owner_hides_for_everyone_and_anyone_else_for_themselves():
     assert is_hidden(kept, "sensor.noise", "member") is True
     assert is_hidden(kept, "sensor.noise", "other") is False
     assert is_hidden(kept, "sensor.noise") is False
-    # And brings back, for themselves, what the owner hid.
+    # What the owner hid stays hidden for a member, whatever their own choice (21 December 2026).
+    assert by_owner(kept, "light.den") is True
+    assert by_owner(kept, "sensor.noise") is False
     kept = put(kept, "light.den", False, "member")
-    assert is_hidden(kept, "light.den", "member") is False
+    assert is_hidden(kept, "light.den", "member") is True
     assert is_hidden(kept, "light.den", "other") is True
     # The owner brings it back: for everyone who did not hide it themselves.
     kept = put(kept, "light.den", False)

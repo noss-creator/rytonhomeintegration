@@ -4,9 +4,10 @@ An entity is hidden in a room's list of the app for two reasons, the later
 one over the earlier:
 
 1. An owner of the home hid it, or brought it back, in the app: for everyone.
-2. Someone who is not an owner hid it, or brought it back, in the app: for
-   that person only ("owner accounts hiding something should hide from
-   everyone, but not the other way around").
+2. Someone who is not an owner hid it in the app: for that person only
+   ("owner accounts hiding something should hide from everyone, but not the
+   other way around"). They can bring back what they hid themselves, and not
+   what an owner hid (Nosson, 21 December 2026).
 
 What Nosson hides in the setup form (``hidden_entities`` of the schedule) is
 another matter and hides nothing in the app: "the hidden in the form and
@@ -68,10 +69,16 @@ def put(kept: Any, entity_id: str, hidden: bool, person: str | None = None) -> d
 def is_hidden(kept: Any, entity_id: str, person: str | None = None) -> bool:
     """Whether an entity is hidden from the app's lists for a person, or for the home where none is given."""
     held = clean(kept)
+    # What an owner hid is hidden for everyone: a person's own choice does not bring it back.
+    if held["house"].get(entity_id, False):
+        return True
     own = held["people"].get(person, {}) if person is not None else {}
-    if entity_id in own:
-        return own[entity_id]
-    return held["house"].get(entity_id, False)
+    return own.get(entity_id, False)
+
+
+def by_owner(kept: Any, entity_id: str) -> bool:
+    """Whether an owner hid the entity, for everyone. Only an owner brings such a one back."""
+    return clean(kept)["house"].get(entity_id, False)
 
 
 def without_person(kept: Any, person: str) -> dict[str, Any]:
