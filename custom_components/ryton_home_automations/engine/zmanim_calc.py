@@ -58,6 +58,9 @@ class Place:
     elevation: float | None = None
     # The opinion for tzeis: ("zmaniyos", 18), ("minutes", 72) or ("degrees", 8.5).
     tzeis: tuple[str, float] = ("zmaniyos", 18.0)
+    # The elevation is counted for shkia alone: sunrise, the hours and tzeis are
+    # for a level horizon, as MyZmanim has Jerusalem (Nosson, 22 December 2026).
+    shkia_only: bool = False
 
 
 def zmanim_of(day: date, place: Place) -> dict[str, datetime]:
@@ -71,8 +74,9 @@ def zmanim_of(day: date, place: Place) -> dict[str, datetime]:
         elevation=float(place.elevation) if counted else 0.0,
     )
     calendar = AstronomicalCalendar(geo_location=where, date=day)
-    sunrise = calendar.sunrise() if counted else calendar.sea_level_sunrise()
-    sunset = calendar.sunset() if counted else calendar.sea_level_sunset()
+    whole = counted and not place.shkia_only
+    sunrise = calendar.sunrise() if whole else calendar.sea_level_sunrise()
+    sunset = calendar.sunset() if whole else calendar.sea_level_sunset()
     dawn = calendar.sunrise_offset_by_degrees(_ALOS_ZENITH)
     dusk = calendar.sunset_offset_by_degrees(_ALOS_ZENITH)
 
@@ -95,6 +99,12 @@ def zmanim_of(day: date, place: Place) -> dict[str, datetime]:
     if place.tzeis[0] == "degrees":
         # By degrees it is the same wherever the horizon is taken to be.
         found["tzeis"] = calendar.sunset_offset_by_degrees(90 + place.tzeis[1])
+    if counted and place.shkia_only:
+        # Only shkia itself is as seen from the house's height; candle lighting
+        # and havdalah follow it, and nothing else does.
+        seen = calendar.sunset()
+        if seen is not None:
+            found["shkia"] = seen
     if dawn is not None and dusk is not None:
         hour = (dusk - dawn) / 12
         found.update(sof_zman_shema_mga=dawn + 3 * hour, sof_zman_tefilla_mga=dawn + 4 * hour)
@@ -162,10 +172,11 @@ def place_from(settings: Mapping[str, object] | None, where: Mapping[str, object
     if not isinstance(asked, Mapping) or asked.get("exact") is not True:
         return None
     try:
-        elevation = float(where.get("elevation") or 0) if asked.get("elevation") is True else None
+        how = asked.get("elevation")
+        elevation = float(where.get("elevation") or 0) if how is True or how == "shkia" else None
         return Place(
             float(where["latitude"]), float(where["longitude"]), str(where["time_zone"]), elevation,
-            _tzeis(asked.get("tzeis")),
+            _tzeis(asked.get("tzeis")), how == "shkia",
         )
     except (KeyError, TypeError, ValueError):
         return None

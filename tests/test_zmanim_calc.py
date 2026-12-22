@@ -82,3 +82,29 @@ def test_only_a_house_that_asks_gets_them():
     assert place_from({"zmanim": {"exact": False}}, where) is None
     assert place_from({"zmanim": {"exact": True}}, where) == JERUSALEM
     assert place_from({"zmanim": {"exact": True, "elevation": True}}, where).elevation == 790
+
+
+def test_elevation_for_shkia_only_moves_shkia_and_nothing_else():
+    day = date(2026, 12, 23)
+    level = zmanim_of(day, Place(31.803887, 35.230053, "Asia/Jerusalem"))
+    high = zmanim_of(day, Place(31.803887, 35.230053, "Asia/Jerusalem", 765))
+    only = zmanim_of(day, Place(31.803887, 35.230053, "Asia/Jerusalem", 765, shkia_only=True))
+    assert only["shkia"] == high["shkia"]
+    # MyZmanim had shkia at 4:44 PM in Jerusalem that day, and everything else as the level horizon's.
+    assert only["shkia"].strftime("%H:%M") == "16:44"
+    assert {k: v for k, v in only.items() if k != "shkia"} == {k: v for k, v in level.items() if k != "shkia"}
+    where = {"latitude": 31.79, "longitude": 35.22, "time_zone": "Asia/Jerusalem", "elevation": 790}
+    place = place_from({"zmanim": {"exact": True, "elevation": "shkia"}}, where)
+    assert place.elevation == 790 and place.shkia_only
+    assert not place_from({"zmanim": {"exact": True, "elevation": True}}, where).shkia_only
+
+
+def test_candle_lighting_follows_a_shkia_counted_with_elevation():
+    day = date(2026, 12, 25)
+    shkia = datetime(2026, 12, 25, 16, 41, tzinfo=TZ)
+    read = {(day, "shkia"): shkia, (day, "candle_lighting"): shkia - timedelta(minutes=40)}
+    level = exact(read, Place(31.79, 35.22, "Asia/Jerusalem"))
+    only = exact(read, Place(31.79, 35.22, "Asia/Jerusalem", 790, shkia_only=True))
+    moved = only[(day, "shkia")] - level[(day, "shkia")]
+    assert timedelta(minutes=3) < moved < timedelta(minutes=6)
+    assert only[(day, "candle_lighting")] - level[(day, "candle_lighting")] == moved
