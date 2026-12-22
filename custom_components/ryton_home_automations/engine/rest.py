@@ -40,7 +40,7 @@ ZMANIM = (
 # Netz is shown to the second. Only what is shown: an automation timed by a
 # zman still runs at the zman's own second.
 SHOWN_EARLIER = frozenset({
-    "candle_lighting", "shkia", "chatzos",
+    "candle_lighting", "shkia", "chatzos", "chatzos_night",
     "sof_zman_shema_gra", "sof_zman_shema_mga",
     "sof_zman_tefilla_gra", "sof_zman_tefilla_mga",
 })
@@ -89,6 +89,20 @@ def rest_now(now: datetime, schedule: Mapping[str, Any], source: CalendarSource)
             moment = source.zman(day, key)
             if moment is not None and (first is None or moment >= first):
                 zmanim.append({"key": key, "name": name, "at": moment, "date": day})
+    # The night's chatzos: twelve hours after the day's (Nosson, 22 December
+    # 2026). It is worked out from the day's chatzos, not read from anywhere
+    # else. It comes after midnight, so it carries the date it falls on; the
+    # one of the night that started yesterday is listed while it is still to come.
+    for day in (today - timedelta(days=1), *(d for d, _ in spans)):
+        noon = source.zman(day, "chatzos")
+        if noon is None:
+            continue
+        night = noon + timedelta(hours=12)
+        if day < today and night <= now:
+            continue
+        zmanim.append(
+            {"key": "chatzos_night", "name": "Chatzos (night)", "at": night, "date": night.date()}
+        )
     zmanim.sort(key=lambda zman: zman["at"])
     kind = None
     if until is not None:

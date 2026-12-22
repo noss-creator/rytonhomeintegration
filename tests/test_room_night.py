@@ -74,7 +74,8 @@ def test_a_room_night_does_not_set_has_no_night_of_its_own():
     assert rooms_at(got) == rooms_at(build(make_schedule(), TUESDAY))
 
 
-def test_a_time_change_to_night_moves_the_childs_night_with_it():
+def test_a_time_change_to_night_leaves_the_childs_night_where_it_was():
+    # Each line is changed by itself (Nosson, 22 December 2026).
     change = {
         "id": "c1",
         "made_at": "2027-06-01T10:00:00+00:00",
@@ -83,10 +84,10 @@ def test_a_time_change_to_night_moves_the_childs_night_with_it():
         "days": "all",
         "kind": "time",
         "automation": "night",
-        "time": {"kind": "clock", "at": "22:00"},
+        "time": {"kind": "clock", "at": "22:30"},
     }
     got = child({"minutes": 60}, changes=[change])
-    assert ("night#own:hall", at(TUESDAY, "21:00"), ["hall"]) in rooms_at(got)
+    assert ("night#own:hall", at(TUESDAY, "22:00"), ["hall"]) in rooms_at(got)
 
 
 def test_a_childs_night_setting_is_checked():

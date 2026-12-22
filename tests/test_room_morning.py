@@ -215,3 +215,49 @@ def test_every_day_of_a_year_builds_with_a_rooms_morning():
             assert own.time == got.morning_usual + timedelta(minutes=45)
             assert "hall" not in next(a for a in got.automations if a.id == "morning").rooms
         day += timedelta(days=1)
+
+
+def _time_change(automation_id, **how):
+    from .test_changes import change
+
+    return change("time", automation=automation_id, **how)
+
+
+def test_a_change_to_the_houses_time_leaves_a_rooms_own_line():
+    """Each line is changed by itself (Nosson, 22 December 2026)."""
+    schedule = make_schedule()
+    automation(schedule, "morning")["room_times"] = {"hall": {"minutes": -60}}
+    automation(schedule, "night")["room_times"] = {"hall": {"minutes": -30}}
+    automation(schedule, "sunset")["room_times"] = {"hall": {"minutes": 20}}
+    usual = {a.id: a.time for a in build(schedule, TUESDAY).automations}
+    for moved_id in ("morning", "night", "sunset"):
+        got = build(schedule, TUESDAY, changes=[_time_change(moved_id, shift_minutes=15)])
+        now = {a.id: a.time for a in got.automations}
+        assert now[moved_id] == usual[moved_id] + timedelta(minutes=15)
+        assert {k: v for k, v in now.items() if k != moved_id} == {
+            k: v for k, v in usual.items() if k != moved_id
+        }
+
+
+def test_a_change_to_a_rooms_own_line_moves_only_that_line():
+    schedule = make_schedule()
+    automation(schedule, "morning")["room_times"] = {"hall": {"minutes": -60}}
+    automation(schedule, "night")["room_times"] = {"hall": {"minutes": -30}}
+    automation(schedule, "sunset")["room_times"] = {"hall": {"minutes": 20}}
+    usual = {a.id: a.time for a in build(schedule, TUESDAY).automations}
+    for line in ("morning#own:hall", "night#own:hall", "sunset#room:hall"):
+        got = build(schedule, TUESDAY, changes=[_time_change(line, shift_minutes=-10)])
+        now = {a.id: a.time for a in got.automations}
+        assert now[line] == usual[line] - timedelta(minutes=10)
+        assert {k: v for k, v in now.items() if k != line} == {
+            k: v for k, v in usual.items() if k != line
+        }
+        moved = next(a for a in got.automations if a.id == line)
+        assert moved.usual == usual[line]
+        assert got.skipped_changes == ()
+    got = build(schedule, TUESDAY, changes=[_time_change("night#own:hall", time={"kind": "clock", "at": "21:40"})])
+    assert next(a for a in got.automations if a.id == "night#own:hall").time == at(TUESDAY, "21:40")
+    # A line the date does not have is skipped, and nothing moves.
+    got = build(schedule, TUESDAY, changes=[_time_change("night#own:den", shift_minutes=5)])
+    assert {a.id: a.time for a in got.automations} == usual
+    assert [why for _, why in got.skipped_changes] == ["This day has no such automation"]

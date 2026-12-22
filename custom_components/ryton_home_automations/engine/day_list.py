@@ -12,7 +12,7 @@ never stops the schedule itself from running.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
@@ -1191,6 +1191,33 @@ def _base_list(
             return asked
         return when
 
+    def moved_line(
+        line_id: str, when: datetime, fits: Callable[[datetime], bool]
+    ) -> tuple[datetime, datetime | None]:
+        """A room's own line after the client's latest usable time change to that line.
+
+        A room's own Night, Morning or other time is a line of its own in
+        the client's view, and its time is changed by itself: the house's
+        automation and the other rooms' lines keep theirs. The second
+        value is the time it had, where it was moved.
+        """
+        for change in reversed(time_changes):
+            if change["automation"] != line_id:
+                continue
+            used.add(change["id"])
+            try:
+                if "time" in change:
+                    asked = fix(change["time"], True)
+                else:
+                    asked = when + timedelta(minutes=change["shift_minutes"])
+                if not fits(asked):
+                    raise ScheduleError("The time does not fit this room on this day")
+            except _CHANGE_FAILS as error:
+                skipped.append((change["id"], str(error) or type(error).__name__))
+                continue
+            return (asked, when) if asked != when else (when, None)
+        return when, None
+
     # The automations that set the Meal-Away rooms for the meals the family
     # is out for, and those rooms. Worked out once the date's automations
     # are known, just below.
@@ -1237,6 +1264,8 @@ def _base_list(
 
     automations: list[ScheduledAutomation] = []
     night_usual: datetime | None = None
+    night_set: datetime | None = None
+    morning_set: datetime | None = None
     room_times: Any = None
     night_rooms: dict[str, datetime] = {}
     morning_usual: datetime | None = None
@@ -1281,12 +1310,14 @@ def _base_list(
 
         if automation_id == MORNING:
             morning_usual = when
+            morning_set = scheduled
             morning_times = automation.get("room_times")
             # On a Selichos morning the rooms chosen for it have Morning earlier.
             if is_selichos_morning(source, day, settings.get("selichos", {})):
                 morning_times = selichos_room_times(settings.get("selichos"), morning_times)
         if automation_id == NIGHT:
             night_usual = when
+            night_set = scheduled
             room_times = automation.get("room_times")
         if automation_id not in (MORNING, NIGHT) and isinstance(
             automation.get("room_times"), Mapping
@@ -1469,11 +1500,12 @@ def _base_list(
     # A room the schedule gives a time of its own on an automation runs it
     # then. The client's time for the room, just above, comes first.
     if own_times:
-        automations = _with_own_times(automations, own_times, day, day_start, tz)
+        automations = _with_own_times(automations, own_times, day, day_start, tz, moved_line)
 
     # A change that names an automation this date does not have is skipped.
+    # One to a room's own line is looked at once those lines are made, below.
     for change in (*time_changes, *room_changes, *simcha_changes):
-        if change["id"] not in used:
+        if change["id"] not in used and "#" not in str(change.get("automation", "")):
             skipped.append((change["id"], "This day has no such automation"))
 
     if party_changes:
@@ -1505,11 +1537,15 @@ def _base_list(
                 for room, how in (room_times if isinstance(room_times, Mapping) else {}).items()
                 if room not in late_rooms
             },
+            night_set, moved_line,
         )
     if morning_usual is not None and isinstance(morning_times, Mapping) and morning_times:
         automations, morning_rooms = _with_room_mornings(
-            automations, morning_times, day, day_start, tz, night_usual
+            automations, morning_times, day, day_start, tz, night_usual, morning_set, moved_line
         )
+    for change in time_changes:
+        if change["id"] not in used and "#" in str(change.get("automation", "")):
+            skipped.append((change["id"], "This day has no such automation"))
     automations.sort(key=lambda a: a.time)
     automations = _cycles_win(automations)
     stay_on = stay_on_minutes(settings)
@@ -1540,6 +1576,7 @@ def _with_own_times(
     day: date,
     day_start: datetime,
     tz: tzinfo,
+    moved: Callable[..., tuple[datetime, datetime | None]] | None = None,
 ) -> list[ScheduledAutomation]:
     """Move an automation in each room the schedule gives a time of its own.
 
@@ -1567,11 +1604,20 @@ def _with_own_times(
             except ScheduleError:
                 continue
             if "minutes" in how:
-                moment = found.time + timedelta(minutes=how["minutes"])
+                # Counted from the automation's time as the schedule has it:
+                # the room's line does not move with a change to the house's.
+                moment = (found.usual or found.time) + timedelta(minutes=how["minutes"])
             else:
                 moment = _clock_on(day, how["at"], day_start, tz)
             if not day_start < moment < day_end or moment == found.time:
                 continue
+            was = None
+            if moved is not None:
+                at = found.time
+                moment, was = moved(
+                    f"{found.id}{ROOM_TIME}{room}", moment,
+                    lambda m: day_start < m < day_end and m != at,
+                )
             automations = [
                 replace(a, rooms={r: b for r, b in a.rooms.items() if r != room})
                 if a is found
@@ -1582,6 +1628,7 @@ def _with_own_times(
                 ScheduledAutomation(
                     f"{found.id}{ROOM_TIME}{room}", found.name, moment, found.fade_seconds,
                     {room: found.rooms[room]}, part_of=found.id, alongside=found.alongside,
+                    usual=was,
                 )
             )
     return automations
@@ -1746,6 +1793,7 @@ def room_night_time(
     tz: tzinfo,
     night: datetime | None = None,
     room_time: Any = None,
+    counted: datetime | None = None,
 ) -> tuple[datetime | None, datetime | None]:
     """When a room has its own Night on ``day``, and the time the schedule gives the room.
 
@@ -1764,7 +1812,12 @@ def room_night_time(
     starts over. A child's clock time has to be earlier than Night and an
     adult's later. A time that does not fit is dropped: the client's
     first, leaving the schedule's, and then the room runs with the house.
+
+    Minutes are counted from ``counted``, the Night's time as the schedule
+    has it, where the client moved the house's Night for that date: a
+    room's own Night does not move with it.
     """
+    counted = counted or night_usual
     night_runs = max(night_usual, night or night_usual)
     day_end = datetime.combine(day + timedelta(days=1), day_start.timetz().replace(tzinfo=None), tz)
 
@@ -1778,7 +1831,7 @@ def room_night_time(
         pass
     else:
         if "minutes" in room_time:
-            base = night_usual + timedelta(minutes=room_time["minutes"])
+            base = counted + timedelta(minutes=room_time["minutes"])
         else:
             base = _clock_on(day, room_time["at"], day_start, tz)
         if not fits(base):
@@ -1793,7 +1846,7 @@ def room_night_time(
         adult = how.get("mode") == "adult"
         if "minutes" in how:
             step = timedelta(minutes=how["minutes"])
-            asked = (base or night_usual) + (step if adult else -step)
+            asked = (base or counted) + (step if adult else -step)
             if fits(asked):
                 moment = asked
         else:
@@ -1811,6 +1864,8 @@ def _with_room_nights(
     day_start: datetime,
     tz: tzinfo,
     room_times: Mapping[str, Any] | None = None,
+    counted: datetime | None = None,
+    moved: Callable[..., tuple[datetime, datetime | None]] | None = None,
 ) -> tuple[list[ScheduledAutomation], dict[str, datetime]]:
     """Give each room that has one its own Night. Also the times the schedule gives rooms.
 
@@ -1831,12 +1886,21 @@ def _with_room_nights(
         if body is None:
             continue
         moment, base = room_night_time(
-            how, night_usual, day, day_start, tz, night.time, room_times.get(room)
+            how, night_usual, day, day_start, tz, night.time, room_times.get(room), counted
         )
         if base is not None:
             bases[room] = base
         if moment is None:
             continue
+        own, was = moment, None
+        if moved is not None:
+            day_end = datetime.combine(
+                day + timedelta(days=1), day_start.timetz().replace(tzinfo=None), tz
+            )
+            at = night.time
+            moment, was = moved(
+                f"{ROOM_NIGHT}{room}", moment, lambda m: day_start < m < day_end and m != at
+            )
         later = moment > night.time
         automations = [
             replace(a, rooms={r: b for r, b in a.rooms.items() if r != room})
@@ -1845,13 +1909,14 @@ def _with_room_nights(
             for a in automations
         ]
         night = next(a for a in automations if a.id == NIGHT and not a.alongside)
-        if moment == base:
+        if own == base:
             name = "Night, the room's own time"
         else:
             name = "Night, adult's room" if how.get("mode") == "adult" else "Night, child's room"
         automations.append(
             ScheduledAutomation(
                 f"{ROOM_NIGHT}{room}", name, moment, night.fade_seconds, {room: body}, part_of=NIGHT,
+                usual=was,
             )
         )
     return automations, bases
@@ -1867,6 +1932,7 @@ def room_morning_time(
     day_start: datetime,
     tz: tzinfo,
     night: datetime | None = None,
+    counted: datetime | None = None,
 ) -> datetime | None:
     """When a room has its own Morning on ``day``, or None where it runs with the house.
 
@@ -1880,7 +1946,7 @@ def room_morning_time(
     except ScheduleError:
         return None
     if "minutes" in room_time:
-        moment = morning + timedelta(minutes=room_time["minutes"])
+        moment = (counted or morning) + timedelta(minutes=room_time["minutes"])
     else:
         moment = _clock_on(day, room_time["at"], day_start, tz)
     end = night
@@ -1898,6 +1964,8 @@ def _with_room_mornings(
     day_start: datetime,
     tz: tzinfo,
     night: datetime | None = None,
+    counted: datetime | None = None,
+    moved: Callable[..., tuple[datetime, datetime | None]] | None = None,
 ) -> tuple[list[ScheduledAutomation], dict[str, datetime]]:
     """Give each room that has one its own Morning. Also each such room's time.
 
@@ -1914,9 +1982,23 @@ def _with_room_mornings(
     if morning is None:
         return automations, times
     for room in sorted(room for room in room_times if isinstance(room, str)):
-        moment = room_morning_time(room_times[room], morning.time, day, day_start, tz, night)
+        moment = room_morning_time(
+            room_times[room], morning.time, day, day_start, tz, night, counted
+        )
         if moment is None:
             continue
+        was = None
+        if moved is not None:
+            end = night
+            if end is None or end <= morning.time:
+                end = datetime.combine(
+                    day + timedelta(days=1), day_start.timetz().replace(tzinfo=None), tz
+                )
+            at = morning.time
+            moment, was = moved(
+                f"{ROOM_MORNING}{room}", moment,
+                lambda m, end=end: day_start < m < end and m != at,
+            )
         times[room] = moment
         body = morning.rooms.get(room)
         if body is None:
@@ -1931,7 +2013,7 @@ def _with_room_mornings(
         automations.append(
             ScheduledAutomation(
                 f"{ROOM_MORNING}{room}", "Morning, the room's own time", moment,
-                morning.fade_seconds, {room: body}, part_of=MORNING,
+                morning.fade_seconds, {room: body}, part_of=MORNING, usual=was,
             )
         )
     return automations, times
