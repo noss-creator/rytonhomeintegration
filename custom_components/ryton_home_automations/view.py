@@ -899,7 +899,7 @@ async def async_rest_now(hass: HomeAssistant) -> dict[str, Any]:
     is told, and there are no zmanim.
     """
     scheduler = (hass.data.get(DATA_VIEW) or {}).get("scheduler")
-    nothing = {"resting": False, "until": None, "starts": None, "zmanim": []}
+    nothing = {"resting": False, "until": None, "starts": None, "zmanim": [], "kind": None}
     if scheduler is None or scheduler.schedule is None:
         return nothing
     now = dt_util.now()
@@ -915,6 +915,7 @@ async def async_rest_now(hass: HomeAssistant) -> dict[str, Any]:
         "resting": found["resting"],
         "until": stamp(found["until"]),
         "starts": stamp(found["starts"]),
+        "kind": found["kind"],
         "zmanim": [
             {
                 "key": zman["key"],

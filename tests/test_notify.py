@@ -516,6 +516,7 @@ def test_a_shabbos_screen_knows_when_it_is_shabbos_and_todays_zmanim():
     assert before["resting"] is False and before["starts"] == candle and before["until"] is None
     during = rest_now(candle + timedelta(minutes=1), schedule, SOURCE)
     assert during["resting"] is True and during["until"] == havdalah and during["starts"] is None
+    assert during["kind"] == "shabbos" and before["kind"] is None
     after = rest_now(havdalah + timedelta(minutes=1), schedule, SOURCE)
     assert after["resting"] is False and after["starts"] is None
     weekday = rest_now(datetime(TUESDAY.year, TUESDAY.month, TUESDAY.day, 12, 0, tzinfo=TZ), schedule, SOURCE)

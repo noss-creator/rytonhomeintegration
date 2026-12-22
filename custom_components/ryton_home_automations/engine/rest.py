@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from .calendar_source import CalendarSource
+from .away import _is_yom_tov
 from .notify import held_until, is_holy
 
 # The zmanim shown, in the order of the day, each with its name.
@@ -65,7 +66,10 @@ def rest_now(now: datetime, schedule: Mapping[str, Any], source: CalendarSource)
     They are today's; on the day before Shabbos or Yom Tov, and on a day of
     Yom Tov that another follows, they are today's from candle lighting on and
     then all of tomorrow's, so that the night shows the day to come (Nosson,
-    17 December 2026).
+    17 December 2026). ``kind``: while it is resting, "yom_tov" where the day
+    it is now is Yom Tov, also one that is Shabbos, and "shabbos" otherwise,
+    for the screen's greeting (Nosson, 22 December 2026); the day changes at
+    candle lighting.
     """
     today = now.date()
     until = held_until(now, schedule, source)
@@ -86,4 +90,9 @@ def rest_now(now: datetime, schedule: Mapping[str, Any], source: CalendarSource)
             if moment is not None and (first is None or moment >= first):
                 zmanim.append({"key": key, "name": name, "at": moment, "date": day})
     zmanim.sort(key=lambda zman: zman["at"])
-    return {"resting": until is not None, "until": until, "starts": starts, "zmanim": zmanim}
+    kind = None
+    if until is not None:
+        # The night belongs to the day to come.
+        day = tomorrow if candle is not None and now >= candle and is_holy(schedule, tomorrow, source) else today
+        kind = "yom_tov" if _is_yom_tov(schedule, day, source) else "shabbos"
+    return {"resting": until is not None, "until": until, "starts": starts, "zmanim": zmanim, "kind": kind}
