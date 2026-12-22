@@ -64,7 +64,8 @@ def rest_now(now: datetime, schedule: Mapping[str, Any], source: CalendarSource)
     candle lighting, where it is still to come and tomorrow is Shabbos or Yom
     Tov. ``zmanim``: those the calendar has, in order, each with its date.
     They are today's; on the day before Shabbos or Yom Tov, and on a day of
-    Yom Tov that another follows, they are today's from candle lighting on and
+    Yom Tov that another follows, they are today's (from candle lighting on, on
+    the day before; all of them on a day of Yom Tov) and
     then all of tomorrow's, so that the night shows the day to come (Nosson,
     17 December 2026). ``kind``: while it is resting, "yom_tov" where the day
     it is now is Yom Tov, also one that is Shabbos, and "shabbos" otherwise,
@@ -83,7 +84,10 @@ def rest_now(now: datetime, schedule: Mapping[str, Any], source: CalendarSource)
     zmanim = []
     spans = [(today, None)]
     if candle is not None and is_holy(schedule, tomorrow, source):
-        spans = [(today, candle), (tomorrow, None)]
+        # On the day before, the screen first shows at candle lighting, so today's
+        # start there. On a day of Yom Tov that another follows, all of today's
+        # are shown, the coming night's with them (Nosson, 22 December 2026).
+        spans = [(today, None if is_holy(schedule, today, source) else candle), (tomorrow, None)]
     for day, first in spans:
         for key, name in ZMANIM:
             moment = source.zman(day, key)
