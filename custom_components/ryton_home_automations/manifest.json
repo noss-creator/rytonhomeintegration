@@ -5,7 +5,9 @@
     "frontend",
     "http",
     "jewish_calendar",
-    "panel_custom"
+    "network",
+    "panel_custom",
+    "zeroconf"
   ],
   "codeowners": [],
   "config_flow": true,
@@ -16,7 +18,9 @@
   "documentation": "https://automations.rytonhome.com",
   "integration_type": "service",
   "iot_class": "cloud_polling",
-  "requirements": [],
+  "requirements": [
+    "HAP-python"
+  ],
   "single_config_entry": true,
   "version": "0.76.0"
 }

@@ -603,8 +603,11 @@ class Scheduler:
         action: Mapping[str, Any],
         ends_at: datetime | None = None,
         code: str | None = None,
+        label: str = "Set from the app",
     ) -> dict[str, Any]:
         """Set one entity now, from the app. Return whether it took (``ok``), and the change stored, if any.
+
+        ``label`` is how History names it: a command by voice says so.
 
         With ``ends_at`` it is held so until then: no automation sets it, and
         then it goes back to what it would have been (a change of kind
@@ -649,7 +652,7 @@ class Scheduler:
         # (Nosson, 13 December 2026). A shade or door on its way has answered.
         failing = await self._async_carry_out(
             rooms,
-            f"Set from the app: {state.name if state else entity_id}",
+            f"{label}: {state.name if state else entity_id}",
             check_wait=APP_CHECK_SECONDS_COVER if entity_id.startswith("cover.") else APP_CHECK_SECONDS,
             get_state=self._moving_counts(entity_id, action),
             ahead=True,

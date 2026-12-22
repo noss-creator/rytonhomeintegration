@@ -47,6 +47,7 @@ from .engine.time_resolver import ScheduleError
 from .scheduler import ENGINE_ERRORS, Scheduler
 from .sync import Syncer
 from .notifier import async_forget_notifier, async_setup_notifier
+from .siri_bridge import DATA_SIRI, SiriBridge
 from .view import async_remove_view, async_setup_view
 
 PLATFORMS = [Platform.CALENDAR, Platform.SCENE, Platform.SENSOR]
@@ -72,6 +73,11 @@ SERVICE_RESUME_CLIMATE = "resume_climate"
 SERVICE_SET_CLIMATE = "set_climate"
 # One entity set from the app, now or for a while.
 SERVICE_SET_ENTITY = "set_entity"
+# The house's own HomeKit bridge, for Siri. For administrators only, for now.
+SERVICE_SIRI_STATUS = "siri_status"
+SERVICE_SIRI_TURN_ON = "siri_turn_on"
+SERVICE_SIRI_TURN_OFF = "siri_turn_off"
+SIRI_TURN_OFF_SCHEMA = vol.Schema({vol.Optional("forget", default=False): cv.boolean})
 SERVICE_SET_ENTITIES = "set_entities"
 SERVICE_ALL_OFF = "all_off"
 SERVICE_CANCEL_ALL_OFF = "cancel_all_off"
@@ -308,6 +314,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # The app's notifications: each phone's reminders are fixed from the lists already there.
     notifier = await async_setup_notifier(hass, scheduler, str(integration.version))
     await notifier.async_fix(scheduler.last_calendar)
+    # The house's own HomeKit bridge, for Siri. Off until it is turned on.
+    siri_bridge = SiriBridge(hass, scheduler, syncer, str(integration.version))
+    await siri_bridge.async_load()
+    hass.data[DATA_SIRI] = siri_bridge
 
     async def handle_preview(call: ServiceCall) -> ServiceResponse:
         """Work out the day and the times of a span of dates. Switches nothing."""
@@ -701,6 +711,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if user is None or not user.is_admin:
             raise Unauthorized(context=call.context)
 
+    async def handle_siri_status(call: ServiceCall) -> ServiceResponse:
+        """How the Siri bridge stands, with its pairing code while nothing is paired."""
+        await require_admin(call)
+        return siri_bridge.status()
+
+    async def handle_siri_turn_on(call: ServiceCall) -> ServiceResponse:
+        """Start offering the house's devices to Apple's Home app, from now on."""
+        await require_admin(call)
+        return await siri_bridge.async_turn_on()
+
+    async def handle_siri_turn_off(call: ServiceCall) -> ServiceResponse:
+        """Stop offering them. With ``forget``, its pairing is dropped too."""
+        await require_admin(call)
+        return await siri_bridge.async_turn_off(call.data["forget"])
+
     async def handle_app_status(call: ServiceCall) -> ServiceResponse:
         """The app's account as it stands: its email, the phones signed in, the addresses."""
         await require_admin(call)
@@ -811,6 +836,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         (SERVICE_SET_ROOM_NIGHT, handle_set_room_night, ROOM_NIGHT_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_END_AWAY, handle_end_away, None, SupportsResponse.OPTIONAL),
         (SERVICE_SET_ENTITY, handle_set_entity, SET_ENTITY_SCHEMA, SupportsResponse.OPTIONAL),
+        (SERVICE_SIRI_STATUS, handle_siri_status, None, SupportsResponse.OPTIONAL),
+        (SERVICE_SIRI_TURN_ON, handle_siri_turn_on, None, SupportsResponse.OPTIONAL),
+        (SERVICE_SIRI_TURN_OFF, handle_siri_turn_off, SIRI_TURN_OFF_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_SET_ENTITIES, handle_set_entities, SET_ENTITIES_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_ALL_OFF, handle_all_off, ALL_OFF_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_CANCEL_ALL_OFF, handle_cancel_all_off, CANCEL_ALL_OFF_SCHEMA, SupportsResponse.OPTIONAL),
@@ -898,6 +926,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async_remove_view(hass)
     async_remove_app(hass)
     async_forget_notifier(hass)
+    siri_bridge = hass.data.pop(DATA_SIRI, None)
+    if siri_bridge is not None:
+        await siri_bridge.async_stop()
     hass.services.async_remove(DOMAIN, SERVICE_PREVIEW)
     hass.services.async_remove(DOMAIN, SERVICE_RELOAD_SCHEDULE)
     hass.services.async_remove(DOMAIN, SERVICE_RUN_THROUGH)
@@ -915,6 +946,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         SERVICE_START_AWAY,
         SERVICE_END_AWAY,
         SERVICE_SET_ENTITY,
+        SERVICE_SIRI_STATUS,
+        SERVICE_SIRI_TURN_ON,
+        SERVICE_SIRI_TURN_OFF,
         SERVICE_SET_ENTITIES,
         SERVICE_ALL_OFF,
         SERVICE_CANCEL_ALL_OFF,

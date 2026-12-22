@@ -1,0 +1,439 @@
+"""The house's own HomeKit bridge, for Siri (Nosson, 22 December 2026).
+
+Siri controls only what is in Apple's Home app. The house offers its devices
+there itself, so that a command by voice is set as one from the app is: by
+the house's own way of setting a device, three tries, a line in History, and
+refused on Shabbos and Yom Tov.
+
+It runs in the house and reaches nothing outside it: no server, no account,
+no review. It is off until it is turned on, and then stays on.
+
+What is offered, what a command means and when one is refused is decided in
+``engine/siri.py``. This file is the part that talks to Home Assistant and to
+HomeKit (the HAP-python library, which Home Assistant installs).
+
+For now: lights and switches.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import socket
+from datetime import datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
+from homeassistant.helpers.start import async_at_started
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from .calendar_reader import async_read_calendar
+from .const import DOMAIN
+from .engine import siri
+from .engine.app_hidden import clean as clean_hidden
+from .engine.rest import rest_now
+
+_LOGGER = logging.getLogger(__name__)
+
+DATA_SIRI = f"{DOMAIN}_siri"
+STORAGE_KEY = f"{DOMAIN}.siri"
+STATE_FILE = f"{DOMAIN}.siri.state"
+
+# The first port tried. Home Assistant's own HomeKit bridges start at 21063.
+FIRST_PORT = 21760
+PORTS_TRIED = 40
+
+# How the house's History names a command from Siri.
+LABEL = "Set by voice (Siri)"
+
+# Whether it is Shabbos is worked out again this often, and what was worked
+# out is not gone by for longer than this.
+REST_EVERY = timedelta(minutes=1)
+REST_GOOD_FOR = timedelta(minutes=10)
+
+_NOT_IN_A_NAME = re.compile(r"[^\w\s'.-]", re.UNICODE)
+
+
+def homekit_name(name: str, entity_id: str) -> str:
+    """A device's name as HomeKit takes it: letters, digits, spaces and a few marks."""
+    cleaned = " ".join(_NOT_IN_A_NAME.sub(" ", name).split()).strip(" '.-")
+    return (cleaned or entity_id.split(".", 1)[-1].replace("_", " "))[:64]
+
+
+class Refused(Exception):
+    """A command that is not carried out. HomeKit is told it could not be done."""
+
+
+class SiriBridge:
+    """The bridge, its devices, and what was kept of it."""
+
+    def __init__(self, hass: HomeAssistant, scheduler: Any, syncer: Any, version: str) -> None:
+        self.hass = hass
+        self.scheduler = scheduler
+        self.syncer = syncer
+        self.version = version
+        self._store: Store[dict[str, Any]] = Store(hass, 1, STORAGE_KEY)
+        self.on = False
+        self.numbers: dict[str, int] = {}
+        self.code: str | None = None
+        self.port: int | None = None
+        self.driver: Any = None
+        self.devices: list[dict[str, Any]] = []
+        self.left_out: list[str] = []
+        self.problem: str | None = None
+        self.rest: dict[str, Any] | None = None
+        self._rest_at: datetime | None = None
+        self._accessories: dict[str, Any] = {}
+        self._unsubs: list[Any] = []
+        self._forget_stopping: Any = None
+
+    # What is kept.
+
+    async def async_load(self) -> None:
+        kept = await self._store.async_load() or {}
+        self.on = bool(kept.get("on"))
+        self.numbers = siri.with_numbers(kept.get("numbers"), ())
+        self.code = kept.get("code") if isinstance(kept.get("code"), str) else None
+        self.port = kept.get("port") if isinstance(kept.get("port"), int) else None
+        if self.on:
+            # The devices' states are there once Home Assistant has started.
+            async_at_started(self.hass, self._async_start_kept)
+
+    async def _async_save(self) -> None:
+        await self._store.async_save(
+            {"on": self.on, "numbers": self.numbers, "code": self.code, "port": self.port}
+        )
+
+    async def _async_start_kept(self, _hass: HomeAssistant) -> None:
+        try:
+            await self.async_start()
+        except Exception as err:  # noqa: BLE001 - the house runs without its bridge
+            self.problem = str(err)
+            _LOGGER.warning("The Siri bridge did not start: %s", err)
+
+    # On and off.
+
+    async def async_turn_on(self) -> dict[str, Any]:
+        self.on = True
+        await self._async_save()
+        await self.async_stop()
+        try:
+            await self.async_start()
+        except HomeAssistantError as err:
+            self.problem = str(err)
+            raise
+        except Exception as err:  # noqa: BLE001 - said to whoever turned it on
+            self.problem = str(err)
+            raise HomeAssistantError(f"The Siri bridge did not start: {err}") from err
+        return self.status()
+
+    async def async_turn_off(self, forget: bool = False) -> dict[str, Any]:
+        """Stop the bridge. With ``forget``, also drop its pairing, so it can be added anew."""
+        self.on = False
+        await self.async_stop()
+        if forget:
+            path = self.hass.config.path(".storage", STATE_FILE)
+            await self.hass.async_add_executor_job(_remove, path)
+            self.code = None
+        await self._async_save()
+        return self.status()
+
+    def status(self) -> dict[str, Any]:
+        """How the bridge stands. The code and its link only while nothing is paired."""
+        running = self.driver is not None
+        paired = bool(running and self.driver.state.paired)
+        found: dict[str, Any] = {
+            "on": self.on,
+            "running": running,
+            "paired": paired,
+            "devices": len(self.devices),
+            "left_out": list(self.left_out),
+            "problem": self.problem,
+        }
+        if running and not paired:
+            found["code"] = self.code
+            try:
+                found["link"] = self.driver.accessory.xhm_uri()
+            except Exception:  # noqa: BLE001 - the code can still be typed
+                found["link"] = None
+        return found
+
+    # Starting and stopping.
+
+    def _offered(self) -> tuple[list[dict[str, Any]], list[str]]:
+        inventory = self.syncer.inventory() if self.syncer is not None else {}
+        floors = [*inventory.get("floors", []), {"rooms": inventory.get("rooms_with_no_floor", [])}]
+        hidden = clean_hidden(getattr(self.scheduler, "hidden_in_app", None))["house"]
+        return siri.offered(floors, [entity for entity, is_hidden in hidden.items() if is_hidden])
+
+    async def _async_surroundings(self) -> tuple[Any, str, str | None]:
+        """Home Assistant's own mDNS, its id, and the house's address on its network."""
+        from homeassistant.components import network, zeroconf
+        from homeassistant.helpers import instance_id
+
+        zc = await zeroconf.async_get_async_instance(self.hass)
+        uuid = await instance_id.async_get(self.hass)
+        try:
+            address = await network.async_get_source_ip(self.hass)
+        except Exception:  # noqa: BLE001 - HAP-python then finds one itself
+            address = None
+        return zc, uuid, address
+
+    def _make_driver(self, zc: Any, uuid: str, address: str | None) -> tuple[Any, bool]:
+        """Make the driver and read what it kept. Reads files: not in the event loop."""
+        from pyhap import util as hap_util
+        from pyhap.accessory_driver import AccessoryDriver
+        from pyhap.loader import get_loader
+
+        if self.code is None:
+            code = hap_util.generate_pincode()
+            self.code = code.decode() if isinstance(code, bytes) else str(code)
+        if self.port is None or not _port_is_free(self.port):
+            self.port = next(
+                (port for port in range(FIRST_PORT, FIRST_PORT + PORTS_TRIED) if _port_is_free(port)),
+                FIRST_PORT,
+            )
+        path = self.hass.config.path(".storage", STATE_FILE)
+        wanted: dict[str, Any] = {
+            "port": self.port,
+            "persist_file": path,
+            "pincode": self.code.encode(),
+            "loop": self.hass.loop,
+            "async_zeroconf_instance": zc,
+            # Apart from Home Assistant's own bridges, which are "<id>-hap.local.".
+            "zeroconf_server": f"{uuid}-ryton-hap.local.",
+            "loader": get_loader(),
+        }
+        if address:
+            wanted["address"] = address
+        driver = AccessoryDriver(**wanted)
+        if os.path.exists(path):
+            driver.load()
+            return driver, True
+        # With nothing kept, HAP-python's address of its own is a random one each start.
+        driver.state.mac = hap_util.generate_mac()
+        return driver, False
+
+    async def _async_start_driver(self, driver: Any, loaded: bool) -> None:
+        await driver.async_start()
+        if not loaded:
+            await self.hass.async_add_executor_job(driver.persist)
+
+    async def async_start(self) -> None:
+        if self.driver is not None:
+            return
+        self.problem = None
+        try:
+            from pyhap.accessory import Bridge
+        except ImportError as err:
+            raise HomeAssistantError(
+                "The HomeKit part (HAP-python) is not installed in this Home Assistant"
+            ) from err
+        self.devices, self.left_out = self._offered()
+        self.numbers = siri.with_numbers(self.numbers, [d["entity_id"] for d in self.devices])
+        await self._async_refresh_rest()
+        zc, uuid, address = await self._async_surroundings()
+        driver, loaded = await self.hass.async_add_executor_job(self._make_driver, zc, uuid, address)
+        await self._async_save()
+
+        bridge = Bridge(driver, "Ryton Home")
+        bridge.set_info_service(
+            firmware_revision=_revision(self.version),
+            manufacturer="Ryton Home",
+            model="Ryton Home bridge",
+            serial_number=uuid[:32],
+        )
+        device_class = _device_class()
+        self._accessories = {}
+        for device in self.devices:
+            accessory = device_class(driver, self, device, self.numbers[device["entity_id"]])
+            bridge.add_accessory(accessory)
+            self._accessories[device["entity_id"]] = accessory
+        # As Home Assistant's own bridge does: what was kept is already read.
+        driver.accessory = bridge
+        await self._async_start_driver(driver, loaded)
+        self.driver = driver
+        self._unsubs = [async_track_time_interval(self.hass, self._async_refresh_rest, REST_EVERY)]
+        self._forget_stopping = self.hass.bus.async_listen_once(
+            EVENT_HOMEASSISTANT_STOP, self._async_stopping
+        )
+        if self._accessories:
+            self._unsubs.append(
+                async_track_state_change_event(self.hass, list(self._accessories), self._state_changed)
+            )
+        if self.left_out:
+            _LOGGER.warning(
+                "The Siri bridge offers %s devices; %s more do not fit on one bridge",
+                len(self.devices), len(self.left_out),
+            )
+
+    async def _async_stopping(self, _event: Event) -> None:
+        # The listener is gone once it has run.
+        self._forget_stopping = None
+        await self.async_stop()
+
+    async def async_stop(self) -> None:
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs = []
+        if self._forget_stopping is not None:
+            self._forget_stopping()
+            self._forget_stopping = None
+        driver, self.driver = self.driver, None
+        self._accessories = {}
+        if driver is not None:
+            try:
+                await driver.async_stop()
+            except Exception:  # noqa: BLE001 - it is stopping either way
+                _LOGGER.debug("The Siri bridge did not stop cleanly", exc_info=True)
+
+    # Shabbos and Yom Tov.
+
+    async def _async_refresh_rest(self, _now: datetime | None = None) -> None:
+        """Work out again whether it is Shabbos or Yom Tov, in the engine (rules 3 and 5)."""
+        now = dt_util.now()
+        schedule = self.scheduler.schedule
+        if schedule is None:
+            self.rest, self._rest_at = None, now
+            return
+        try:
+            calendar = await async_read_calendar(self.hass, now.date(), now.date() + timedelta(days=6))
+            found = rest_now(now, schedule, calendar)
+        except Exception:  # noqa: BLE001 - then every command is refused
+            self.rest, self._rest_at = None, now
+            return
+        # On an early week Shabbos starts in the house before candle lighting.
+        today = now.astimezone(ZoneInfo(self.hass.config.time_zone)).date()
+        early = next(
+            (
+                day_list.shabbos_start
+                for day_list in self.scheduler.day_lists
+                if day_list.date == today and today.weekday() == 4
+            ),
+            None,
+        )
+        self.rest = siri.with_shabbos_start(found, early)
+        self._rest_at = now
+
+    def is_refused(self) -> bool:
+        now = dt_util.now()
+        if self._rest_at is None or now - self._rest_at > REST_GOOD_FOR:
+            return True
+        return siri.is_refused(now, self.rest)
+
+    # A command, and a device changing.
+
+    @callback
+    def written(self, device: dict[str, Any], values: dict[str, Any]) -> None:
+        """A command from Apple's Home app. Raises ``Refused`` where it is not carried out."""
+        entity_id = device["entity_id"]
+        if self.is_refused():
+            # What was written is put back, so the Home app does not show it as done.
+            self.hass.loop.call_soon(self.show, entity_id)
+            raise Refused("It is Shabbos or Yom Tov")
+        action = siri.asked(device, values)
+        if action is None:
+            return
+        self.hass.async_create_task(self._async_set(device, action))
+
+    async def _async_set(self, device: dict[str, Any], action: dict[str, Any]) -> None:
+        entity_id = device["entity_id"]
+        try:
+            made = await self.scheduler.async_set_entity(device["room"], entity_id, action, label=LABEL)
+            ok = bool(made.get("ok"))
+        except Exception as err:  # noqa: BLE001 - HomeKit was already answered
+            _LOGGER.warning("A command from Siri for %s was not carried out: %s", entity_id, err)
+            ok = False
+        if not ok:
+            self.show(entity_id)
+
+    @callback
+    def _state_changed(self, event: Event) -> None:
+        self.show(event.data["entity_id"])
+
+    @callback
+    def show(self, entity_id: str) -> None:
+        """Tell HomeKit how a device stands now."""
+        accessory = self._accessories.get(entity_id)
+        if accessory is not None:
+            accessory.show(self.hass.states.get(entity_id))
+
+
+def _device_class() -> type:
+    """The accessory of one device. Made here, so HAP-python is needed only once the bridge is on."""
+    from pyhap.accessory import Accessory
+    from pyhap.const import CATEGORY_LIGHTBULB, CATEGORY_SWITCH
+
+    class Device(Accessory):
+        """One light or switch of the house, as HomeKit sees it."""
+
+        def __init__(self, driver: Any, owner: SiriBridge, device: dict[str, Any], aid: int) -> None:
+            super().__init__(driver, homekit_name(device["name"], device["entity_id"]), aid=aid)
+            self.owner = owner
+            self.device = device
+            self.category = CATEGORY_LIGHTBULB if device["kind"] == siri.LIGHT else CATEGORY_SWITCH
+            self.set_info_service(
+                manufacturer="Ryton Home",
+                model=device["kind"].capitalize(),
+                serial_number=device["entity_id"][:64],
+                firmware_revision=_revision(owner.version),
+            )
+            state = owner.hass.states.get(device["entity_id"])
+            first = siri.shows(device, state.state if state else None, state.attributes if state else {})
+            if device["kind"] == siri.LIGHT:
+                names = ["Brightness"] if device.get("dimmable") else []
+                self.service = self.add_preload_service("Lightbulb", chars=names)
+            else:
+                self.service = self.add_preload_service("Switch")
+            self.chars = {"On": self.service.configure_char("On", value=first["On"])}
+            if device["kind"] == siri.LIGHT and device.get("dimmable"):
+                self.chars["Brightness"] = self.service.configure_char(
+                    "Brightness", value=first.get("Brightness", 100)
+                )
+            # Everything written in one request comes together.
+            self.service.setter_callback = self._written
+
+        @property
+        def available(self) -> bool:
+            state = self.owner.hass.states.get(self.device["entity_id"])
+            return siri.is_reachable(state.state if state else None)
+
+        def _written(self, values: dict[str, Any]) -> None:
+            self.owner.written(self.device, values)
+
+        def show(self, state: Any) -> None:
+            values = siri.shows(
+                self.device, state.state if state else None, state.attributes if state else {}
+            )
+            for name, value in values.items():
+                char = self.chars.get(name)
+                if char is not None:
+                    char.set_value(value)
+
+    return Device
+
+
+def _revision(version: str) -> str:
+    """The integration's version as HomeKit takes one: three numbers."""
+    numbers = re.findall(r"\d+", version)[:3]
+    return ".".join((numbers + ["0", "0", "0"])[:3])
+
+
+def _port_is_free(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(("", port))
+        except OSError:
+            return False
+    return True
+
+
+def _remove(path: str) -> None:
+    if os.path.exists(path):
+        os.remove(path)

@@ -420,3 +420,11 @@ app_skip_code:
           min: 0
           max: 90
           mode: box
+siri_status:
+siri_turn_on:
+siri_turn_off:
+  fields:
+    forget:
+      required: false
+      selector:
+        boolean:
