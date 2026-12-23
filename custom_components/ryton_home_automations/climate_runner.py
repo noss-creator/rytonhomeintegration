@@ -26,7 +26,7 @@ from homeassistant.const import (
     UnitOfSpeed,
     UnitOfTemperature,
 )
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, Context, HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import (
@@ -88,9 +88,18 @@ _LOGGER = logging.getLogger(__name__)
 
 # Version 2 is the calculator's. What version 1 kept, of the climate rules, is dropped.
 STORAGE_VERSION = 2
-# A device reporting within this long of being set is reporting what the
-# house set, however it words it.
-OWN_CHANGE = timedelta(minutes=2)
+# Whose change a device's report is, is told first by Home Assistant's own
+# mark on it (its context): the house's own command, or a person's. A report
+# with no mark is the device speaking for itself, which is a change at the
+# wall or its answer to the house's command. One that stands as the house
+# sent it is the house's; within this long of the house's command a device
+# may be halfway through answering (the mode before the temperature), so a
+# report then is the house's too (Nosson, 23 December 2026; it was 2 minutes
+# for every report, so a thermostat set from the app right after Resume was
+# not paused).
+OWN_CHANGE = timedelta(seconds=30)
+# How long the marks of the house's own commands are remembered.
+OWN_MARKS_KEPT = timedelta(minutes=10)
 # How long today's forecast, and a radiant floor's, are gone by before being read again.
 FORECAST_EVERY = timedelta(hours=1)
 FLOOR_EVERY = timedelta(hours=6)
@@ -141,6 +150,8 @@ class ClimateRunner:
         self._again = False
         self._sending: set[str] = set()
         self._sent_at: dict[str, datetime] = {}
+        # The marks (context ids) of the commands the house itself sent.
+        self._own: dict[str, datetime] = {}
         self._problem: str | None = None
         self._high: tuple[datetime, date, float | None] | None = None
         self._floor: tuple[datetime, Weather] | None = None
@@ -555,9 +566,13 @@ class ClimateRunner:
                 await asyncio.sleep(setup.command_pause)
             first = False
             self._sending.add(order.entity_id)
+            mark = Context()
+            self._remember_own(mark.id)
             try:
                 for domain, service, data in self._calls(order):
-                    await self.hass.services.async_call(domain, service, data, blocking=True)
+                    await self.hass.services.async_call(
+                        domain, service, data, blocking=True, context=mark
+                    )
             except Exception as err:  # noqa: BLE001 - one device must not stop the others
                 failing[order.entity_id] = str(err) or type(err).__name__
                 # Not remembered as sent, so the next look tries again.
@@ -630,14 +645,25 @@ class ClimateRunner:
 
     # --- a change by hand ---------------------------------------------------
 
-    def _is_own(self, entity_id: str, new: Any) -> bool:
+    def _remember_own(self, mark: str) -> None:
+        now = dt_util.now()
+        self._own = {m: at for m, at in self._own.items() if now - at < OWN_MARKS_KEPT}
+        self._own[mark] = now
+
+    def _is_own(self, entity_id: str, new: Any, context: Any = None) -> bool:
         """Whether a device's report is of what the house itself set."""
+        mark = getattr(context, "id", None)
+        if mark is not None and mark in self._own:
+            return True
+        if getattr(context, "user_id", None) is not None:
+            # A person's command, as from Home Assistant's own pages: never the house's.
+            return False
+        if self._as_sent(entity_id, new):
+            return True
         if entity_id in self._sending:
             return True
         sent_at = self._sent_at.get(entity_id)
-        if sent_at is not None and dt_util.now() - sent_at < OWN_CHANGE:
-            return True
-        return self._as_sent(entity_id, new)
+        return sent_at is not None and dt_util.now() - sent_at < OWN_CHANGE
 
     def _as_sent(self, entity_id: str, new: Any) -> bool:
         """Whether a device stands as it was last sent."""
@@ -700,16 +726,28 @@ class ClimateRunner:
             return
         if not settings_changed(old.state, old.attributes, new.state, new.attributes):
             return
-        if self._is_own(entity_id, new):
+        if self._is_own(entity_id, new, getattr(event, "context", None)):
             return
+        self.set_by_person(entity_id)
+
+    @callback
+    def set_by_person(self, entity_id: str) -> None:
+        """A climate device was set by someone, not by the calculator: it is left for its hours.
+
+        Called for a device's own report of such a change, and by the house
+        for a device set from the app, which is a person's choice by that
+        fact alone, whenever it comes. It is written in History once, when
+        the pause starts; a further change while paused only moves its end.
+        """
         setup = self._setup() if self.active else None
         if setup is None or entity_id not in setup.units:
             return
         if entity_id in self.kept.suspended:
             return
+        was_paused = entity_id in self.kept.paused
         self.kept = changed_by_hand(self.kept, setup, entity_id, dt_util.now())
         until = self.kept.paused.get(entity_id)
-        if until is not None:
+        if until is not None and not was_paused:
             self.scheduler._note_history(  # noqa: SLF001
                 f"Climate: {self._name(entity_id)} was changed by hand, and is left until "
                 f"{dt_util.as_local(until).strftime('%H:%M')}", 1, [],

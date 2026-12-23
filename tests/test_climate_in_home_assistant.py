@@ -485,3 +485,80 @@ async def test_the_client_turns_the_warmer_morning_on_and_off(house):
     assert _runner(house).kept.client.wake_up is True
     await _call(house, "set_climate", wake_up=False)
     assert (await _shown(house))["client"]["wake_up"] is False
+
+
+# --- whose change it is: the house's, or a person's ---------------------------
+# (Nosson, 23 December 2026: a thermostat set from the app was not paused every time.)
+
+_BY_HAND = {"temperature": 25, "current_temperature": 17, "hvac_modes": ["off", "heat", "cool"]}
+
+
+async def _just_resumed(house):
+    """A thermostat the house set a moment ago: paused by hand, then resumed."""
+    await _start(house, with_climate())
+    await _after(house, 5)
+    house.hass.states.async_set(THERMOSTAT, "heat", _BY_HAND)
+    await house.hass.async_block_till_done()
+    await _call(house, "resume_climate", entity_id=THERMOSTAT)
+    await house.hass.async_block_till_done()
+    assert _runner(house).kept.paused == {} and _thermostat(house) == ("heat", 21)
+
+
+async def test_a_persons_change_right_after_the_houses_own_command_is_paused(house):
+    from homeassistant.core import Context
+
+    await _just_resumed(house)
+    house.hass.states.async_set(THERMOSTAT, "heat", _BY_HAND, context=Context(user_id="someone"))
+    await house.hass.async_block_till_done()
+    assert THERMOSTAT in _runner(house).kept.paused
+    assert _thermostat(house) == ("heat", 25)
+
+
+async def test_a_devices_own_report_right_after_the_houses_command_is_not_a_change_by_hand(house):
+    await _just_resumed(house)
+    # Halfway through answering: it stands as neither what it was nor what was sent.
+    house.hass.states.async_set(THERMOSTAT, "heat", {**_BY_HAND, "temperature": 23})
+    await house.hass.async_block_till_done()
+    assert _runner(house).kept.paused == {}
+
+
+async def test_a_devices_own_report_a_minute_after_the_houses_command_is_a_change_by_hand(house):
+    await _just_resumed(house)
+    await _after(house, 6)
+    house.hass.states.async_set(THERMOSTAT, "heat", _BY_HAND)
+    await house.hass.async_block_till_done()
+    assert THERMOSTAT in _runner(house).kept.paused
+
+
+async def test_a_report_carrying_the_houses_own_mark_is_never_a_change_by_hand(house):
+    from homeassistant.core import Context
+
+    await _start(house, with_climate())
+    await _after(house, 5)
+    runner = _runner(house)
+    assert runner._own  # noqa: SLF001 - the house marked what it sent
+    mark = next(iter(runner._own))  # noqa: SLF001
+    house.hass.states.async_set(THERMOSTAT, "heat", _BY_HAND, context=Context(id=mark))
+    await house.hass.async_block_till_done()
+    assert runner.kept.paused == {}
+
+
+async def test_a_thermostat_set_from_the_app_is_paused_whenever_it_comes(house):
+    await _just_resumed(house)
+    answer = await house.hass.services.async_call(
+        "ryton_home_automations", "set_entity",
+        {
+            "room": "hall", "entity_id": THERMOSTAT,
+            "action": {"set": [{
+                "key": "temperature", "service": "set_temperature", "data": {"temperature": 24},
+                "says": "Target temperature: 24", "expect": {"attribute": "temperature", "value": 24, "tolerance": 0.5},
+            }]},
+        },
+        blocking=True, return_response=True,
+    )
+    await house.hass.async_block_till_done()
+    assert answer["ok"] is True
+    assert THERMOSTAT in _runner(house).kept.paused
+    assert _thermostat(house) == ("heat", 24)
+    lines = [entry["name"] for entry in (await async_view_data(house.hass, 1))["history"]]
+    assert sum("was changed by hand" in line for line in lines) == 2  # once in _just_resumed, once here

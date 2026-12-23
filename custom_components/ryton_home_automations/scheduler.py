@@ -657,6 +657,9 @@ class Scheduler:
             get_state=self._moving_counts(entity_id, action),
             ahead=True,
         )
+        # A climate device set from the app is a person's choice: climate
+        # leaves it for its hours, every time (Nosson, 23 December 2026).
+        self.climate.set_by_person(entity_id)
         if failing:
             return {"ok": False, "failing": failing}
         held = [c for c in self.changes if c.get("kind") == HOLD and c.get("entity") == entity_id]
@@ -738,6 +741,8 @@ class Scheduler:
         # Each line starts with the entity it is about.
         failed = {line.split(":", 1)[0].strip() for line in failing}
         took = [entity_id for entity_id in room_of if entity_id not in failed]
+        for entity_id in room_of:
+            self.climate.set_by_person(entity_id)
         held = [c for c in self.changes if c.get("kind") == HOLD and c.get("entity") in took]
         self.changes = [c for c in self.changes if c not in held]
         if ends_at is not None:
