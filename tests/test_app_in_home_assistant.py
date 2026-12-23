@@ -853,6 +853,14 @@ async def test_an_owner_adds_a_person_who_joins_with_their_own_login(
         (EMAIL, "owner", False),
         ("sister@example.com", "member", False),
     ]
+    # Only an owner reaches the house's Siri bridge from the app (Nosson, 23 December 2026).
+    await member.send_json({"id": 3, "type": f"{DOMAIN}/app/siri"})
+    answer = await member.receive_json()
+    assert answer["success"] is False and answer["error"]["code"] == "not_owner"
+    await socket.send_json({"id": 4, "type": f"{DOMAIN}/app/siri"})
+    answer = await socket.receive_json()
+    # Off until it is turned on; a test's house that did not set the bridge up says so.
+    assert (answer["success"] and answer["result"]["on"] is False) or answer["error"]["code"] == "not_ready"
     # Each signs in with their own password; the owner's does not open her login.
     wrong = await client.post(
         f"{API}/sign_in", json={"email": "sister@example.com", "password": PASSWORD, "phone": "x"}

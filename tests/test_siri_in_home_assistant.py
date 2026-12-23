@@ -79,6 +79,7 @@ async def test_it_is_off_until_turned_on_and_then_gives_its_pairing_code(house, 
     assert status["on"] is True and status["running"] is True and status["paired"] is False
     assert status["devices"] == 2
     assert [row["entity_id"] for row in status["list"]] == [DEN, HALL]
+    assert status["list"][0]["model"] == DEN and status["list"][0]["homekit_name"] == "Den lights"
     # The code as HomeKit has it: 123-45-678.
     assert len(status["code"]) == 10 and status["code"][3] == "-" and status["code"][6] == "-"
     assert status["link"] and status["link"].startswith("X-HM://"), status.get("link_problem")

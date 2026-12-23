@@ -1611,6 +1611,43 @@ async def ws_app_set_role(
     await _owner_errand(hass, connection, msg, errand)
 
 
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/app/siri",
+        vol.Optional("action", default="status"): vol.In(("status", "turn_on", "turn_off")),
+        vol.Optional("forget", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_app_siri(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """An owner looks at the house's HomeKit bridge, or turns it on or off, to add it to Siri from the app.
+
+    The answer is the bridge's own: while nothing is paired, the pairing code
+    and its link, and always the devices in order, each with its room.
+    """
+    from homeassistant.exceptions import HomeAssistantError
+
+    from .siri_bridge import DATA_SIRI
+
+    async def errand(account: AppAccount, user_id: str | None) -> Any:
+        account._owner_of(user_id)
+        bridge = hass.data.get(DATA_SIRI)
+        if bridge is None:
+            raise AccountError("not_ready", "This home is still starting. Try again in a moment.")
+        try:
+            if msg["action"] == "turn_on":
+                return await bridge.async_turn_on()
+            if msg["action"] == "turn_off":
+                return await bridge.async_turn_off(msg["forget"])
+        except HomeAssistantError as err:
+            raise AccountError("siri_failed", str(err)) from err
+        return bridge.status()
+
+    await _owner_errand(hass, connection, msg, errand)
+
+
 @callback
 def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
     """Offer the app's addresses. They are added once and find the account when called."""
@@ -1628,6 +1665,7 @@ def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
     websocket_api.async_register_command(hass, ws_app_rename_kiosk)
     websocket_api.async_register_command(hass, ws_app_change_email)
     websocket_api.async_register_command(hass, ws_app_set_role)
+    websocket_api.async_register_command(hass, ws_app_siri)
     # A Home Assistant with no web server, as in some tests, has nothing to add them to.
     if hass.http is None or hass.data.get(f"{DATA_APP}_views"):
         return
