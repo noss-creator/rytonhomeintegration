@@ -73,6 +73,7 @@ async def test_it_is_off_until_turned_on_and_then_gives_its_pairing_code(house, 
     await _start(house, make_schedule())
     assert await _call(house, "siri_status") == {
         "on": False, "running": False, "paired": False, "devices": 0, "left_out": [], "problem": None,
+        "calendar_problem": None,
     }
     status = await _call(house, "siri_turn_on")
     assert status["on"] is True and status["running"] is True and status["paired"] is False
@@ -122,7 +123,7 @@ async def test_every_command_is_refused_on_shabbos_and_yom_tov(house, no_network
     bridge = house.hass.data[DATA_SIRI]
     den = bridge._accessories[DEN]
     # A Monday morning: not refused.
-    assert bridge.is_refused() is False
+    assert bridge.is_refused() is False, (bridge.rest_problem, bridge.rest)
     now = dt_util.now()
     bridge.rest = {"resting": True, "until": now + timedelta(hours=20), "starts": None}
     with pytest.raises(Refused):

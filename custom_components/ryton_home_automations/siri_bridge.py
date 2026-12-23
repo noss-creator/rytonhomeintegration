@@ -89,6 +89,8 @@ class SiriBridge:
         self.problem: str | None = None
         self.rest: dict[str, Any] | None = None
         self._rest_at: datetime | None = None
+        # Why it could not be worked out whether it is Shabbos, where it could not.
+        self.rest_problem: str | None = None
         self._accessories: dict[str, Any] = {}
         self._unsubs: list[Any] = []
         self._forget_stopping: Any = None
@@ -155,6 +157,7 @@ class SiriBridge:
             "devices": len(self.devices),
             "left_out": list(self.left_out),
             "problem": self.problem,
+            "calendar_problem": self.rest_problem,
         }
         if running and not paired:
             found["code"] = self.code
@@ -303,11 +306,16 @@ class SiriBridge:
             self.rest, self._rest_at = None, now
             return
         try:
-            calendar = await async_read_calendar(self.hass, now.date(), now.date() + timedelta(days=6))
+            # From yesterday: the night that began then is looked at too.
+            calendar = await async_read_calendar(
+                self.hass, now.date() - timedelta(days=1), now.date() + timedelta(days=6)
+            )
             found = rest_now(now, schedule, calendar)
-        except Exception:  # noqa: BLE001 - then every command is refused
+        except Exception as err:  # noqa: BLE001 - then every command is refused
             self.rest, self._rest_at = None, now
+            self.rest_problem = f"{type(err).__name__}: {err}"
             return
+        self.rest_problem = None
         # On an early week Shabbos starts in the house before candle lighting.
         today = now.astimezone(ZoneInfo(self.hass.config.time_zone)).date()
         early = next(
