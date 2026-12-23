@@ -162,7 +162,9 @@ class SiriBridge:
         if running and not paired:
             found["code"] = self.code
             try:
-                found["link"] = self.driver.accessory.xhm_uri()
+                found["link"] = siri.pairing_link(
+                    self.code, self.driver.accessory.category, self.driver.state.setup_id
+                )
             except Exception as err:  # noqa: BLE001 - the code can still be typed
                 found["link"] = None
                 found["link_problem"] = f"{type(err).__name__}: {err}"

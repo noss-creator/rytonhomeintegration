@@ -13,6 +13,7 @@ from engine.siri import (
     is_refused,
     kind_of,
     offered,
+    pairing_link,
     shows,
     with_numbers,
     with_shabbos_start,
@@ -163,3 +164,17 @@ def test_on_an_early_week_it_is_refused_from_when_shabbos_starts_in_the_house():
     assert with_shabbos_start({"resting": False, "starts": candle}, candle + timedelta(hours=1))["starts"] == candle
     assert with_shabbos_start({"resting": False, "starts": None}, early)["starts"] is None
     assert with_shabbos_start(None, early) is None
+
+
+def test_the_pairing_link_holds_the_category_the_network_flag_and_the_code():
+    link = pairing_link("123-45-678", 2, "ABCD")
+    assert link.startswith("X-HM://") and link.endswith("ABCD")
+    assert len(link) == len("X-HM://") + 9 + 4
+    # Read back as HAP-python sets it out: category, flags (2: over the network), the code.
+    payload = int(link[len("X-HM://"):-4], 36)
+    assert payload & 0x7FFFFFF == 12345678
+    assert (payload >> 27) & 0xF == 2
+    assert (payload >> 31) & 0xFF == 2
+    assert payload >> 39 == 0
+    # A short code is still nine characters.
+    assert len(pairing_link("000-00-001", 2, "ABCD")) == len(link)

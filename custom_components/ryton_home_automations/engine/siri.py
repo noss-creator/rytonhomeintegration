@@ -164,3 +164,21 @@ def with_shabbos_start(rest: Mapping[str, Any] | None, shabbos_start: datetime |
     if not rest.get("resting") and starts is not None and shabbos_start is not None:
         starts = min(starts, shabbos_start)
     return {**rest, "starts": starts}
+
+
+_BASE36 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def pairing_link(code: str, category: int, setup_id: str) -> str:
+    """The link a pairing QR code holds, as HomeKit sets it out.
+
+    Worked out here, so that no further library is needed for it: the
+    accessory's category, that it is reached over the network, and the
+    pairing code, as one number in base 36, then the bridge's set-up id.
+    """
+    payload = (category & 0xFF) << 31 | 2 << 27 | (int(code.replace("-", "")) & 0x7FFFFFF)
+    digits = ""
+    while payload:
+        payload, digit = divmod(payload, 36)
+        digits = _BASE36[digit] + digits
+    return "X-HM://" + digits.rjust(9, "0") + setup_id
