@@ -156,6 +156,8 @@ class SiriBridge:
             "paired": paired,
             "devices": len(self.devices),
             "left_out": list(self.left_out),
+            # In the order of their numbers, each with its room: a sheet to follow in Apple's Home app.
+            "list": siri.listed(self.devices, self.numbers),
             "problem": self.problem,
             "calendar_problem": self.rest_problem,
         }
@@ -385,7 +387,7 @@ def _device_class() -> type:
         """One light or switch of the house, as HomeKit sees it."""
 
         def __init__(self, driver: Any, owner: SiriBridge, device: dict[str, Any], aid: int) -> None:
-            super().__init__(driver, homekit_name(device["name"], device["entity_id"]), aid=aid)
+            super().__init__(driver, homekit_name(siri.named(device), device["entity_id"]), aid=aid)
             self.owner = owner
             self.device = device
             self.category = CATEGORY_LIGHTBULB if device["kind"] == siri.LIGHT else CATEGORY_SWITCH

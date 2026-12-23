@@ -11,6 +11,8 @@ from engine.siri import (
     asked,
     is_reachable,
     is_refused,
+    listed,
+    named,
     kind_of,
     offered,
     pairing_link,
@@ -64,11 +66,13 @@ def test_lights_and_switches_are_offered_and_nothing_else_for_now():
     ]
     assert left_out == []
     assert devices[0] == {
-        "entity_id": "light.den", "room": "den", "name": "Den lights", "kind": "light", "dimmable": True,
+        "entity_id": "light.den", "room": "den", "room_name": "Den", "name": "Den lights",
+        "kind": "light", "dimmable": True,
     }
     assert devices[1]["dimmable"] is False
     assert devices[3] == {
-        "entity_id": "input_boolean.guests", "room": "porch", "name": "Guests", "kind": "switch",
+        "entity_id": "input_boolean.guests", "room": "porch", "room_name": "Porch", "name": "Guests",
+        "kind": "switch",
     }
     assert kind_of("lock.front") is None
     assert kind_of("cover.den_shade") is None
@@ -178,3 +182,20 @@ def test_the_pairing_link_holds_the_category_the_network_flag_and_the_code():
     assert payload >> 39 == 0
     # A short code is still nine characters.
     assert len(pairing_link("000-00-001", 2, "ABCD")) == len(link)
+
+
+def test_a_device_is_named_with_its_room_unless_its_name_starts_with_it():
+    assert named({"name": "Lamp", "room_name": "Den"}) == "Den Lamp"
+    assert named({"name": "Den lights", "room_name": "Den"}) == "Den lights"
+    assert named({"name": "den lamp", "room_name": "Den"}) == "den lamp"
+    assert named({"name": "Guests", "room_name": ""}) == "Guests"
+    assert named({"name": "Guests"}) == "Guests"
+
+
+def test_the_list_to_follow_is_in_the_order_of_the_numbers():
+    devices, _ = offered(FLOORS)
+    numbers = {"light.den": 5, "light.den_lamp": 2, "switch.den_fan": 9, "input_boolean.guests": 3}
+    rows = listed(devices, numbers)
+    assert [row["number"] for row in rows] == [2, 3, 5, 9]
+    assert rows[0] == {"number": 2, "room": "Den", "name": "Den lamp", "entity_id": "light.den_lamp"}
+    assert rows[1] == {"number": 3, "room": "Porch", "name": "Porch Guests", "entity_id": "input_boolean.guests"}

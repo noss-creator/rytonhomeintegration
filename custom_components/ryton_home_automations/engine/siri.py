@@ -47,7 +47,7 @@ def offered(
     ``floors`` are the house's floors with their rooms, as the house lists
     them. ``hidden`` are the entities an owner hid in the app for everyone,
     which are not offered. Each device is ``entity_id``, ``room`` (the room's
-    id), ``name``, ``kind`` and, for a light, ``dimmable``.
+    id), ``room_name``, ``name``, ``kind`` and, for a light, ``dimmable``.
     """
     hidden = set(hidden)
     found: list[dict[str, Any]] = []
@@ -65,6 +65,7 @@ def offered(
                 device = {
                     "entity_id": entity_id,
                     "room": room.get("id"),
+                    "room_name": str(room.get("name") or ""),
                     "name": str(entity.get("name") or entity_id),
                     "kind": kind,
                 }
@@ -182,3 +183,31 @@ def pairing_link(code: str, category: int, setup_id: str) -> str:
         payload, digit = divmod(payload, 36)
         digits = _BASE36[digit] + digits
     return "X-HM://" + digits.rjust(9, "0") + setup_id
+
+
+def named(device: Mapping[str, Any]) -> str:
+    """A device's name in Apple's Home app: its room's name, then its own.
+
+    Apple's Home app asks for each device's room without saying which device
+    it means, and a bridge cannot tell it the room (Nosson, 23 December
+    2026). A name that already starts with its room's name is left as it is.
+    """
+    name = str(device.get("name") or "").strip()
+    room = str(device.get("room_name") or "").strip()
+    if not room or name.casefold().startswith(room.casefold()):
+        return name
+    return f"{room} {name}"
+
+
+def listed(devices: Iterable[Mapping[str, Any]], numbers: Mapping[str, int]) -> list[dict[str, Any]]:
+    """The devices in the order of their numbers, each with its room, to follow while setting up."""
+    rows = [
+        {
+            "number": numbers.get(device["entity_id"]),
+            "room": device.get("room_name") or "",
+            "name": named(device),
+            "entity_id": device["entity_id"],
+        }
+        for device in devices
+    ]
+    return sorted(rows, key=lambda row: (row["number"] is None, row["number"] or 0))
