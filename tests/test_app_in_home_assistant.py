@@ -854,10 +854,10 @@ async def test_an_owner_adds_a_person_who_joins_with_their_own_login(
         ("sister@example.com", "member", False),
     ]
     # Only an owner reaches the house's Siri bridge from the app (Nosson, 23 December 2026).
-    await member.send_json({"id": 3, "type": f"{DOMAIN}/app/siri"})
+    await member.send_json({"id": 2, "type": f"{DOMAIN}/app/siri"})
     answer = await member.receive_json()
     assert answer["success"] is False and answer["error"]["code"] == "not_owner"
-    await socket.send_json({"id": 4, "type": f"{DOMAIN}/app/siri"})
+    await socket.send_json({"id": 3, "type": f"{DOMAIN}/app/siri"})
     answer = await socket.receive_json()
     # Off until it is turned on; a test's house that did not set the bridge up says so.
     assert (answer["success"] and answer["result"]["on"] is False) or answer["error"]["code"] == "not_ready"
@@ -869,7 +869,7 @@ async def test_an_owner_adds_a_person_who_joins_with_their_own_login(
 
     # She deletes her own login: the owner and his phones stay.
     await member.send_json(
-        {"id": 2, "type": f"{DOMAIN}/app/delete_account", "password": "another long password"}
+        {"id": 3, "type": f"{DOMAIN}/app/delete_account", "password": "another long password"}
     )
     assert (await member.receive_json())["result"] == {"deleted": True, "everyone": False}
     await member.close()
