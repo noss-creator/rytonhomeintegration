@@ -80,7 +80,7 @@ async def test_it_is_off_until_turned_on_and_then_gives_its_pairing_code(house, 
     assert status["devices"] == 2
     # The code as HomeKit has it: 123-45-678.
     assert len(status["code"]) == 10 and status["code"][3] == "-" and status["code"][6] == "-"
-    assert status["link"].startswith("X-HM://")
+    assert status["link"] and status["link"].startswith("X-HM://"), status
     off = await _call(house, "siri_turn_off")
     assert off["on"] is False and off["running"] is False and "code" not in off
 
@@ -94,7 +94,8 @@ async def test_a_command_is_set_by_the_house_and_listed_in_history(house, no_net
     den.service.setter_callback({"On": False})
     await house.hass.async_block_till_done()
     assert house.light_calls == [(DEN, "turn_off")]
-    assert bridge.scheduler.history[0]["name"].startswith("Set by voice (Siri)")
+    # History is kept oldest first.
+    assert bridge.scheduler.history[-1]["name"].startswith("Set by voice (Siri)")
     # A level from the Home app's slider.
     house.light_calls.clear()
     den.service.setter_callback({"On": True, "Brightness": 40})

@@ -163,8 +163,9 @@ class SiriBridge:
             found["code"] = self.code
             try:
                 found["link"] = self.driver.accessory.xhm_uri()
-            except Exception:  # noqa: BLE001 - the code can still be typed
+            except Exception as err:  # noqa: BLE001 - the code can still be typed
                 found["link"] = None
+                found["link_problem"] = f"{type(err).__name__}: {err}"
         return found
 
     # Starting and stopping.
