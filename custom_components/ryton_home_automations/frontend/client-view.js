@@ -3261,7 +3261,21 @@ class RytonSetupForm extends HTMLElement {
     } catch (error) {
       this._appError = `The app's account could not be read: ${error.message || error}`
     }
+    await this._loadSiri()
     this._render()
+  }
+
+  /** How the house's Siri bridge stands, with its pairing code drawn while nothing is paired. */
+  async _loadSiri() {
+    try {
+      const siri = await this._appService('siri_status')
+      const link = siri && siri.link
+      const kept = this._siri && this._siri.link === link ? this._siri.svg : ''
+      this._siri = { ...siri, svg: link ? kept || (await this._qrSvg(link)) : '' }
+    } catch (error) {
+      // A house from before the bridge has no such service.
+      this._siri = null
+    }
   }
 
   /**
@@ -3341,6 +3355,12 @@ class RytonSetupForm extends HTMLElement {
         return this._appDo(() => this._appService('app_sign_out_phone', { phone: id }, false))
       case 'remove':
         return this._appDo(() => this._appService('app_remove_account', {}, false))
+      case 'siri-on':
+        return this._appDo(() => this._appService('siri_turn_on'))
+      case 'siri-off':
+        return this._appDo(() => this._appService('siri_turn_off', { forget: false }))
+      case 'siri-forget':
+        return this._appDo(() => this._appService('siri_turn_off', { forget: true }))
       case 'code-back':
         return this._appDo(() => this._appService('app_skip_code', { days: 0 }, false))
       case 'add-person': {
@@ -3546,6 +3566,56 @@ class RytonSetupForm extends HTMLElement {
       </section>`
   }
 
+  /** Siri: the house's own bridge for Apple's Home app, with its pairing code. */
+  _siriCard() {
+    const siri = this._siri
+    if (!siri) return ''
+    const disabled = this._busy ? 'disabled' : ''
+    const problem = siri.problem ? `<p class="error">${esc(siri.problem)}</p>` : ''
+    const calendar = siri.calendar_problem
+      ? `<p class="error">The house cannot tell whether it is Shabbos or Yom Tov, so every command is refused: ${esc(siri.calendar_problem)}</p>`
+      : ''
+    const leftOut = (siri.left_out || []).length
+      ? `<p class="muted">${siri.left_out.length} more do not fit: a bridge takes 149 devices.</p>`
+      : ''
+    let body
+    if (!siri.on) {
+      body = `
+        <p>Off. Turned on, the house offers its devices to Apple's Home app, so that Siri can control them. An owner can also do this in the Ryton Home app, under Settings, Voice control.</p>
+        <div class="row"><button class="btn" data-app="siri-on" ${disabled}>Turn on</button></div>`
+    } else if (!siri.running) {
+      body = `
+        <p>Turned on, and not running.</p>
+        <div class="row"><button class="btn" data-app="siri-on" ${disabled}>Start again</button>
+        <button class="btn ghost" data-app="siri-off" ${disabled}>Turn off</button></div>`
+    } else if (!siri.paired) {
+      body = `
+        <p>On, and not yet added to an Apple Home. In Apple's Home app: Add Accessory, then scan this code, or choose More Options, "Ryton Home", and enter it.</p>
+        <div class="row" style="align-items: center;">
+          ${siri.svg || ''}
+          <div><div style="font-size: 28px; font-weight: 700; letter-spacing: 2px;">${esc(siri.code || '')}</div>
+          <p class="muted">${esc(String(siri.devices))} devices will be offered.</p></div>
+        </div>
+        ${leftOut}
+        <div class="row"><button class="btn ghost" data-app="siri-off" ${disabled}>Turn off</button></div>`
+    } else {
+      body = `
+        <p>On, and added to an Apple Home. ${esc(String(siri.devices))} devices are offered.</p>
+        ${leftOut}
+        <div class="row">
+          <button class="btn ghost" data-app="siri-off" ${disabled}>Turn off</button>
+          ${this._asking('siri-forget', '', 'Remove from Siri', "Remove from Siri? The bridge is turned off and its pairing forgotten. Remove \"Ryton Home\" in Apple's Home app as well.", 'Yes, remove', 'siri-forget')}
+        </div>`
+    }
+    return `<section class="card">
+        <h2>Siri</h2>
+        ${problem}
+        ${calendar}
+        ${body}
+        <p class="muted">Every command is refused from candle lighting until havdalah. A device is kept out of voice control in the app's Device settings.</p>
+      </section>`
+  }
+
   _render() {
     if (!this.shadowRoot) return
     const url = (this._panel && this._panel.config && this._panel.config.url) || ''
@@ -3559,6 +3629,7 @@ class RytonSetupForm extends HTMLElement {
           <div><a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open the setup form</a></div>
         </section>
         ${this._appCard()}
+        ${this._siriCard()}
       </main>`
     const button = this.shadowRoot.querySelector('ha-menu-button')
     if (button) {

@@ -9,7 +9,8 @@ Nothing here talks to Home Assistant or to HomeKit. It decides which devices
 are offered and under which numbers, what each shows, what a command asks
 the house for, and whether a command is refused.
 
-For now: lights and switches. Shades, thermostats and the rest follow.
+Offered: lights, switches, shades, thermostats, gates and garage doors, and
+the sensors Apple's Home app has a kind for.
 """
 
 from __future__ import annotations
@@ -22,6 +23,46 @@ LIGHT = "light"
 SWITCH = "switch"
 SHADE = "shade"
 THERMOSTAT = "thermostat"
+# A gate or a garage door. Apple's Home app has one kind for both.
+DOOR = "door"
+TEMPERATURE = "temperature"
+HUMIDITY = "humidity"
+LIGHT_LEVEL = "light_level"
+CONTACT = "contact"
+MOTION = "motion"
+OCCUPANCY = "occupancy"
+SMOKE = "smoke"
+LEAK = "leak"
+CARBON_MONOXIDE = "carbon_monoxide"
+
+# The sensors offered: those Apple's Home app has a kind for, by how Home
+# Assistant classes them. Any other sensor, as an energy meter, is not offered.
+_SENSORS = {
+    ("sensor", "temperature"): TEMPERATURE,
+    ("sensor", "humidity"): HUMIDITY,
+    ("sensor", "illuminance"): LIGHT_LEVEL,
+    ("binary_sensor", "door"): CONTACT,
+    ("binary_sensor", "window"): CONTACT,
+    ("binary_sensor", "opening"): CONTACT,
+    ("binary_sensor", "garage_door"): CONTACT,
+    ("binary_sensor", "motion"): MOTION,
+    ("binary_sensor", "occupancy"): OCCUPANCY,
+    ("binary_sensor", "presence"): OCCUPANCY,
+    ("binary_sensor", "smoke"): SMOKE,
+    ("binary_sensor", "moisture"): LEAK,
+    ("binary_sensor", "carbon_monoxide"): CARBON_MONOXIDE,
+}
+SENSOR_KINDS = frozenset(_SENSORS.values())
+
+# What each on/off sensor shows, as HomeKit names it, and whether as a number.
+_DETECTS = {
+    CONTACT: ("ContactSensorState", True),
+    MOTION: ("MotionDetected", False),
+    OCCUPANCY: ("OccupancyDetected", True),
+    SMOKE: ("SmokeDetected", True),
+    LEAK: ("LeakDetected", True),
+    CARBON_MONOXIDE: ("CarbonMonoxideDetected", True),
+}
 
 # A thermostat's modes as HomeKit numbers them: off, heat, cool, and "auto",
 # which is a thermostat keeping a range or choosing by itself.
@@ -44,9 +85,16 @@ def kind_of(entity_id: str) -> str | None:
     return _KINDS.get(entity_id.split(".", 1)[0])
 
 
+def sensor_kind(entity_id: str, device_class: Any) -> str | None:
+    """The kind of sensor an entity is offered as, or None where Apple's Home has none for it."""
+    return _SENSORS.get((entity_id.split(".", 1)[0], device_class))
+
+
 def offered(
     floors: Iterable[Mapping[str, Any]],
     hidden: Iterable[str] = (),
+    classes: Mapping[str, Any] | None = None,
+    sensors: Mapping[Any, Iterable[Mapping[str, Any]]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """The devices offered, in the house's order, and those left out for want of room.
 
@@ -58,8 +106,18 @@ def offered(
     A shade is a cover the house counts among the shades (``off`` of
     ``shades``): never a garage door, a gate or a door. A thermostat is a
     climate entity with a target temperature and a mode HomeKit has.
+
+    ``classes`` is how Home Assistant classes each cover: a cover the house
+    counts among the doors is offered where it is a gate or a garage door,
+    and never a door of another kind. ``sensors`` are, by room id, the
+    entities that only report (``entity_id``, ``name``, ``device_class``,
+    ``unit``); those Apple's Home has a kind for are offered after every
+    device that can be set, so that where the bridge is full it is sensors
+    that are left out.
     """
     hidden = set(hidden)
+    classes = classes or {}
+    reporting: list[dict[str, Any]] = []
     found: list[dict[str, Any]] = []
     seen: set[str] = set()
     for floor in floors:
@@ -68,7 +126,7 @@ def offered(
                 entity_id = entity.get("entity_id")
                 if not isinstance(entity_id, str) or entity_id in seen or entity_id in hidden:
                     continue
-                more = _shade(entity) or _thermostat(entity)
+                more = _shade(entity) or _door(entity, classes.get(entity_id)) or _thermostat(entity)
                 kind = more["kind"] if more else kind_of(entity_id)
                 if kind is None:
                     continue
@@ -85,6 +143,25 @@ def offered(
                 if more:
                     device.update(more)
                 found.append(device)
+            for entity in (sensors or {}).get(room.get("id")) or []:
+                entity_id = entity.get("entity_id")
+                if not isinstance(entity_id, str) or entity_id in seen or entity_id in hidden:
+                    continue
+                kind = sensor_kind(entity_id, entity.get("device_class"))
+                if kind is None:
+                    continue
+                seen.add(entity_id)
+                device = {
+                    "entity_id": entity_id,
+                    "room": room.get("id"),
+                    "room_name": str(room.get("name") or ""),
+                    "name": str(entity.get("name") or entity_id),
+                    "kind": kind,
+                }
+                if kind == TEMPERATURE:
+                    device["fahrenheit"] = "F" in str(entity.get("unit") or "")
+                reporting.append(device)
+    found += reporting
     return found[:MAX_DEVICES], [device["entity_id"] for device in found[MAX_DEVICES:]]
 
 
@@ -118,6 +195,16 @@ def _shade(entity: Mapping[str, Any]) -> dict[str, Any] | None:
     if entity_id.split(".", 1)[0] != "cover" or entity.get("off") != "shades":
         return None
     return {"kind": SHADE, "position": bool(entity.get("position"))}
+
+
+def _door(entity: Mapping[str, Any], device_class: Any) -> dict[str, Any] | None:
+    """What is kept of a gate or a garage door, or None where the entity is neither."""
+    entity_id = str(entity.get("entity_id") or "")
+    if entity_id.split(".", 1)[0] != "cover" or entity.get("off") != "doors":
+        return None
+    if device_class not in ("gate", "garage"):
+        return None
+    return {"kind": DOOR}
 
 
 def _thermostat(entity: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -191,6 +278,36 @@ def _shade_shows(state: str | None, attributes: Mapping[str, Any]) -> dict[str, 
     return {"CurrentPosition": place, "TargetPosition": place, "PositionState": 2}
 
 
+def _door_shows(state: str | None) -> dict[str, Any]:
+    now = {"open": 0, "closed": 1, "opening": 2, "closing": 3}.get(state or "", 4)
+    return {
+        "CurrentDoorState": now,
+        "TargetDoorState": 0 if now in (0, 2) else 1,
+        "ObstructionDetected": False,
+    }
+
+
+def _sensor_shows(device: Mapping[str, Any], state: str | None) -> dict[str, Any]:
+    """A sensor's reading. Nothing where it has none, so that the last one stays."""
+    kind = device["kind"]
+    if kind in _DETECTS:
+        name, as_number = _DETECTS[kind]
+        if state not in ("on", "off"):
+            return {}
+        return {name: int(state == "on") if as_number else state == "on"}
+    try:
+        reading = float(state)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return {}
+    if reading != reading or reading in (float("inf"), float("-inf")):
+        return {}
+    if kind == TEMPERATURE:
+        return {"CurrentTemperature": max(-270.0, min(1000.0, to_celsius(device, reading)))}
+    if kind == HUMIDITY:
+        return {"CurrentRelativeHumidity": max(0, min(100, round(reading)))}
+    return {"CurrentAmbientLightLevel": max(0.0001, min(100000.0, round(reading, 4)))}
+
+
 def _thermostat_shows(
     device: Mapping[str, Any], state: str | None, attributes: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -238,6 +355,10 @@ def shows(device: Mapping[str, Any], state: str | None, attributes: Mapping[str,
         return _shade_shows(state, attributes)
     if device.get("kind") == THERMOSTAT:
         return _thermostat_shows(device, state, attributes)
+    if device.get("kind") == DOOR:
+        return _door_shows(state)
+    if device.get("kind") in SENSOR_KINDS:
+        return _sensor_shows(device, state)
     on = state == "on"
     values: dict[str, Any] = {"On": on}
     if device.get("kind") == LIGHT and device.get("dimmable"):
@@ -250,8 +371,15 @@ def shows(device: Mapping[str, Any], state: str | None, attributes: Mapping[str,
     return values
 
 
-def is_reachable(state: str | None) -> bool:
-    """Whether the device answers at all."""
+def is_reachable(state: str | None, device: Mapping[str, Any] | None = None, refused: bool = False) -> bool:
+    """Whether the device answers at all.
+
+    A sensor with no reading does not answer. Nor does any sensor while
+    commands are refused: on Shabbos and Yom Tov a sensor's reading is not
+    given either (Nosson, 22 December 2026, "Refuse everything").
+    """
+    if device is not None and device.get("kind") in SENSOR_KINDS:
+        return not refused and state not in (None, "unavailable", "unknown")
     return state not in (None, "unavailable")
 
 
@@ -326,6 +454,11 @@ def asked(
         return _shade_asked(device, written)
     if device.get("kind") == THERMOSTAT:
         return _thermostat_asked(device, written, attributes or {})
+    if device.get("kind") == DOOR:
+        target = written.get("TargetDoorState")
+        return {"state": "open"} if target == 0 else {"state": "closed"} if target == 1 else None
+    if device.get("kind") in SENSOR_KINDS:
+        return None
     on = written.get("On")
     level = written.get("Brightness")
     dims = device.get("kind") == LIGHT and device.get("dimmable")

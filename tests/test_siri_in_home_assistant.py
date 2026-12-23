@@ -240,3 +240,70 @@ async def test_shades_and_thermostats_are_accessories_and_their_commands_reach_t
             stat.service.setter_callback({"TargetTemperature": 25})
         await house.hass.async_block_till_done()
     assert asked == []
+
+
+GATE, WARM, FRONT = "cover.gate", "sensor.den_temperature", "binary_sensor.front_door"
+DOORS_AND_SENSORS = [
+    {"entity_id": GATE, "room": "den", "room_name": "Den", "name": "Gate", "kind": "door"},
+    {"entity_id": WARM, "room": "den", "room_name": "Den", "name": "Temperature", "kind": "temperature", "fahrenheit": True},
+    {"entity_id": FRONT, "room": "hall", "room_name": "Hall", "name": "Front door", "kind": "contact"},
+]
+
+
+async def test_a_gate_and_sensors_are_accessories_and_a_sensor_gives_nothing_on_shabbos(house, no_network):
+    await _start(house, make_schedule())
+    house.hass.states.async_set(GATE, "closed", {"device_class": "gate"})
+    house.hass.states.async_set(WARM, "68", {"device_class": "temperature", "unit_of_measurement": "°F"})
+    house.hass.states.async_set(FRONT, "off", {"device_class": "door"})
+    asked = []
+
+    async def set_entity(room, entity_id, action, **more):
+        asked.append((room, entity_id, action, more.get("label")))
+        return {"ok": True}
+
+    with patch.object(SiriBridge, "_offered", lambda self: (DEVICES + DOORS_AND_SENSORS, [])):
+        await _call(house, "siri_turn_on")
+    bridge = house.hass.data[DATA_SIRI]
+    gate, warm, front = (bridge._accessories[e] for e in (GATE, WARM, FRONT))
+    assert gate.chars["CurrentDoorState"].value == 1 and gate.chars["TargetDoorState"].value == 1
+    assert warm.chars["CurrentTemperature"].value == pytest.approx(20.0)
+    assert front.chars["ContactSensorState"].value == 0
+
+    with patch.object(bridge.scheduler, "async_set_entity", set_entity):
+        gate.service.setter_callback({"TargetDoorState": 0})
+        await house.hass.async_block_till_done()
+    assert asked == [("den", GATE, {"state": "open"}, "Set by voice (Siri)")]
+
+    house.hass.states.async_set(GATE, "opening", {"device_class": "gate"})
+    house.hass.states.async_set(WARM, "14", {"device_class": "temperature", "unit_of_measurement": "°F"})
+    house.hass.states.async_set(FRONT, "on", {"device_class": "door"})
+    await house.hass.async_block_till_done()
+    assert gate.chars["CurrentDoorState"].value == 2 and gate.chars["TargetDoorState"].value == 0
+    assert warm.chars["CurrentTemperature"].value == pytest.approx(-10.0)
+    assert front.chars["ContactSensorState"].value == 1
+    assert warm.available and front.available
+
+    # On Shabbos a sensor gives no reading, and the gate is not opened.
+    bridge.rest = {"resting": True, "until": dt_util.now() + timedelta(hours=20), "starts": None}
+    assert not warm.available and not front.available and gate.available
+    asked.clear()
+    with patch.object(bridge.scheduler, "async_set_entity", set_entity):
+        with pytest.raises(Refused):
+            gate.service.setter_callback({"TargetDoorState": 0})
+        await house.hass.async_block_till_done()
+    assert asked == []
+
+
+async def test_a_device_hidden_from_voice_control_is_not_offered(house):
+    await _start(house, make_schedule())
+    scheduler = house.hass.data[DATA_SIRI].scheduler
+    bridge = house.hass.data[DATA_SIRI]
+    before = {device["entity_id"] for device in bridge._offered()[0]}
+    assert DEN in before
+    answer = await _call(house, "set_entity_voice", entity_id=DEN, hidden=True)
+    assert answer == {"entity_id": DEN, "hidden": True}
+    assert scheduler.hidden_from_voice == [DEN]
+    assert DEN not in {device["entity_id"] for device in bridge._offered()[0]}
+    await _call(house, "set_entity_voice", entity_id=DEN, hidden=False)
+    assert scheduler.hidden_from_voice == []
+    assert DEN in {device["entity_id"] for device in bridge._offered()[0]}

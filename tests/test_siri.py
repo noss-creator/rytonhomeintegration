@@ -330,3 +330,100 @@ def test_a_thermostats_command_is_one_the_house_takes():
     commands = asked(stat, {"TargetHeatingCoolingState": 1, "TargetTemperature": 21})["set"]
     assert check_commands("climate.study", commands) == commands
     assert describe_commands(commands) == "Mode: Heat, Target temperature: 70 °F"
+
+
+# Gates, garage doors and sensors (integration 0.79.0).
+
+from engine import siri  # noqa: E402
+
+
+def _house_with_doors_and_sensors():
+    floors = [
+        {
+            "rooms": [
+                {
+                    "id": "yard",
+                    "name": "Yard",
+                    "entities": [
+                        {"entity_id": "cover.gate", "name": "Gate", "off": "doors"},
+                        {"entity_id": "cover.garage", "name": "Garage door", "off": "doors"},
+                        {"entity_id": "cover.front_door", "name": "Front door", "off": "doors"},
+                        {"entity_id": "light.yard", "name": "Yard light"},
+                    ],
+                }
+            ]
+        }
+    ]
+    classes = {"cover.gate": "gate", "cover.garage": "garage", "cover.front_door": "door"}
+    sensors = {
+        "yard": [
+            {"entity_id": "sensor.yard_temperature", "name": "Temperature", "device_class": "temperature", "unit": "°F"},
+            {"entity_id": "sensor.yard_energy", "name": "Energy", "device_class": "energy", "unit": "kWh"},
+            {"entity_id": "binary_sensor.gate_contact", "name": "Gate contact", "device_class": "door"},
+            {"entity_id": "binary_sensor.yard_motion", "name": "Motion", "device_class": "motion"},
+        ],
+        "nowhere": [{"entity_id": "sensor.lost", "name": "Lost", "device_class": "humidity"}],
+    }
+    return floors, classes, sensors
+
+
+def test_a_gate_and_a_garage_door_are_offered_and_a_door_of_another_kind_is_not():
+    floors, classes, sensors = _house_with_doors_and_sensors()
+    devices, left_out = siri.offered(floors, (), classes, sensors)
+    kinds = {device["entity_id"]: device["kind"] for device in devices}
+    assert kinds["cover.gate"] == siri.DOOR and kinds["cover.garage"] == siri.DOOR
+    assert "cover.front_door" not in kinds
+    assert left_out == []
+    # With no word of what kind of cover it is, it is not offered as a door.
+    assert "cover.gate" not in {d["entity_id"] for d in siri.offered(floors)[0]}
+
+
+def test_a_door_is_opened_and_closed_and_shows_which_way_it_is_going():
+    door = {"entity_id": "cover.gate", "kind": siri.DOOR}
+    assert siri.asked(door, {"TargetDoorState": 0}) == {"state": "open"}
+    assert siri.asked(door, {"TargetDoorState": 1}) == {"state": "closed"}
+    assert siri.asked(door, {}) is None
+    assert siri.shows(door, "open", {}) == {"CurrentDoorState": 0, "TargetDoorState": 0, "ObstructionDetected": False}
+    assert siri.shows(door, "closing", {})["CurrentDoorState"] == 3
+    assert siri.shows(door, "closing", {})["TargetDoorState"] == 1
+    assert siri.shows(door, "opening", {})["TargetDoorState"] == 0
+    assert siri.shows(door, "unknown", {})["CurrentDoorState"] == 4
+
+
+def test_only_the_sensors_apples_home_has_a_kind_for_are_offered_and_after_the_devices():
+    floors, classes, sensors = _house_with_doors_and_sensors()
+    devices, _ = siri.offered(floors, ["binary_sensor.yard_motion"], classes, sensors)
+    ids = [device["entity_id"] for device in devices]
+    assert ids == ["cover.gate", "cover.garage", "light.yard", "sensor.yard_temperature", "binary_sensor.gate_contact"]
+    by_id = {device["entity_id"]: device for device in devices}
+    assert by_id["sensor.yard_temperature"]["fahrenheit"] is True
+    assert by_id["sensor.yard_temperature"]["room_name"] == "Yard"
+    # A full bridge leaves sensors out before any device that can be set.
+    many = [{"rooms": [{"id": "r", "name": "R", "entities": [
+        {"entity_id": f"light.l{n}", "name": f"L{n}"} for n in range(siri.MAX_DEVICES)
+    ]}]}]
+    kept, out = siri.offered(many, (), {}, {"r": [{"entity_id": "sensor.t", "name": "T", "device_class": "temperature"}]})
+    assert len(kept) == siri.MAX_DEVICES and out == ["sensor.t"]
+
+
+def test_what_a_sensor_shows_and_that_it_takes_no_command():
+    warm = {"entity_id": "sensor.t", "kind": siri.TEMPERATURE, "fahrenheit": True}
+    assert siri.shows(warm, "68", {}) == {"CurrentTemperature": 20.0}
+    assert siri.shows({"kind": siri.TEMPERATURE}, "-5.5", {}) == {"CurrentTemperature": -5.5}
+    assert siri.shows(warm, "unknown", {}) == {}
+    assert siri.shows({"kind": siri.HUMIDITY}, "41.6", {}) == {"CurrentRelativeHumidity": 42}
+    assert siri.shows({"kind": siri.LIGHT_LEVEL}, "0", {}) == {"CurrentAmbientLightLevel": 0.0001}
+    assert siri.shows({"kind": siri.CONTACT}, "on", {}) == {"ContactSensorState": 1}
+    assert siri.shows({"kind": siri.MOTION}, "off", {}) == {"MotionDetected": False}
+    assert siri.shows({"kind": siri.SMOKE}, "on", {}) == {"SmokeDetected": 1}
+    assert siri.shows({"kind": siri.LEAK}, "unavailable", {}) == {}
+    assert siri.asked(warm, {"CurrentTemperature": 30}) is None
+
+
+def test_a_sensor_gives_no_reading_on_shabbos_and_a_device_still_shows_how_it_stands():
+    sensor, light = {"kind": siri.TEMPERATURE}, {"kind": siri.LIGHT}
+    assert siri.is_reachable("20", sensor) is True
+    assert siri.is_reachable("20", sensor, refused=True) is False
+    assert siri.is_reachable("unknown", sensor) is False
+    assert siri.is_reachable("on", light, refused=True) is True
+    assert siri.is_reachable("unavailable", light) is False

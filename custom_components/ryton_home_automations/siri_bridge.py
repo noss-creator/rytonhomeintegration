@@ -12,7 +12,8 @@ What is offered, what a command means and when one is refused is decided in
 ``engine/siri.py``. This file is the part that talks to Home Assistant and to
 HomeKit (the HAP-python library, which Home Assistant installs).
 
-For now: lights and switches.
+Offered: lights, switches, shades, thermostats, gates and garage doors, and
+the sensors Apple's Home app has a kind for.
 """
 
 from __future__ import annotations
@@ -187,7 +188,58 @@ class SiriBridge:
         inventory = self.syncer.inventory() if self.syncer is not None else {}
         floors = [*inventory.get("floors", []), {"rooms": inventory.get("rooms_with_no_floor", [])}]
         hidden = clean_hidden(getattr(self.scheduler, "hidden_in_app", None))["house"]
-        return siri.offered(floors, [entity for entity, is_hidden in hidden.items() if is_hidden])
+        left_out = {entity for entity, is_hidden in hidden.items() if is_hidden}
+        # What an owner keeps out of voice control.
+        left_out |= set(getattr(self.scheduler, "hidden_from_voice", None) or ())
+        classes: dict[str, Any] = {}
+        listed: set[str] = set()
+        for floor in floors:
+            for room in floor.get("rooms") or []:
+                for entity in room.get("entities") or []:
+                    entity_id = entity.get("entity_id")
+                    if not isinstance(entity_id, str):
+                        continue
+                    listed.add(entity_id)
+                    if entity_id.startswith("cover."):
+                        state = self.hass.states.get(entity_id)
+                        classes[entity_id] = state.attributes.get("device_class") if state else None
+        return siri.offered(floors, left_out, classes, self._sensors(listed))
+
+    def _sensors(self, listed: set[str]) -> dict[Any, list[dict[str, Any]]]:
+        """By room, what Home Assistant shows there that only reports, as the app lists it."""
+        from .view import _reported_by_room
+
+        found: dict[Any, list[dict[str, Any]]] = {}
+        try:
+            reported = _reported_by_room(self.hass, listed)
+        except Exception:  # noqa: BLE001 - the bridge then offers no sensors
+            _LOGGER.debug("The sensors could not be read for the Siri bridge", exc_info=True)
+            return found
+        for room, entities in reported.items():
+            if room is None:
+                continue
+            for entity in entities:
+                state = self.hass.states.get(entity["entity_id"])
+                if state is None:
+                    continue
+                found.setdefault(room, []).append({
+                    "entity_id": entity["entity_id"],
+                    "name": entity["name"],
+                    "device_class": state.attributes.get("device_class"),
+                    "unit": state.attributes.get("unit_of_measurement"),
+                })
+        return found
+
+    async def async_offer_again(self) -> None:
+        """Offer the devices anew, as after one is hidden from voice control. Nothing where it is not running."""
+        if self.driver is None:
+            return
+        await self.async_stop()
+        try:
+            await self.async_start()
+        except Exception as err:  # noqa: BLE001 - the house runs without its bridge
+            self.problem = str(err)
+            _LOGGER.warning("The Siri bridge did not start again: %s", err)
 
     async def _async_surroundings(self) -> tuple[Any, str, str | None]:
         """Home Assistant's own mDNS, its id, and the house's address on its network."""
@@ -398,7 +450,9 @@ def _device_class() -> type:
     """The accessory of one device. Made here, so HAP-python is needed only once the bridge is on."""
     from pyhap.accessory import Accessory
     from pyhap.const import (
+        CATEGORY_GARAGE_DOOR_OPENER,
         CATEGORY_LIGHTBULB,
+        CATEGORY_SENSOR,
         CATEGORY_SWITCH,
         CATEGORY_THERMOSTAT,
         CATEGORY_WINDOW_COVERING,
@@ -408,10 +462,24 @@ def _device_class() -> type:
         siri.LIGHT: CATEGORY_LIGHTBULB,
         siri.SHADE: CATEGORY_WINDOW_COVERING,
         siri.THERMOSTAT: CATEGORY_THERMOSTAT,
+        siri.DOOR: CATEGORY_GARAGE_DOOR_OPENER,
+        **{kind: CATEGORY_SENSOR for kind in siri.SENSOR_KINDS},
+    }
+    # Each kind of sensor: HomeKit's service, what it shows, and what it shows before its first reading.
+    sensors = {
+        siri.TEMPERATURE: ("TemperatureSensor", "CurrentTemperature", 0.0),
+        siri.HUMIDITY: ("HumiditySensor", "CurrentRelativeHumidity", 0),
+        siri.LIGHT_LEVEL: ("LightSensor", "CurrentAmbientLightLevel", 0.0001),
+        siri.CONTACT: ("ContactSensor", "ContactSensorState", 0),
+        siri.MOTION: ("MotionSensor", "MotionDetected", False),
+        siri.OCCUPANCY: ("OccupancySensor", "OccupancyDetected", 0),
+        siri.SMOKE: ("SmokeSensor", "SmokeDetected", 0),
+        siri.LEAK: ("LeakSensor", "LeakDetected", 0),
+        siri.CARBON_MONOXIDE: ("CarbonMonoxideSensor", "CarbonMonoxideDetected", 0),
     }
 
     class Device(Accessory):
-        """One light, switch, shade or thermostat of the house, as HomeKit sees it."""
+        """One device or sensor of the house, as HomeKit sees it."""
 
         def __init__(self, driver: Any, owner: SiriBridge, device: dict[str, Any], aid: int) -> None:
             super().__init__(driver, homekit_name(siri.named(device), device["entity_id"]), aid=aid)
@@ -437,6 +505,19 @@ def _device_class() -> type:
                 }
             elif device["kind"] == siri.THERMOSTAT:
                 self._thermostat(first)
+            elif device["kind"] == siri.DOOR:
+                self.service = self.add_preload_service("GarageDoorOpener")
+                self.chars = {
+                    name: self.service.configure_char(name, value=value) for name, value in first.items()
+                }
+            elif device["kind"] in sensors:
+                service, name, before = sensors[device["kind"]]
+                self.service = self.add_preload_service(service)
+                wanted: dict[str, Any] = {"value": first.get(name, before)}
+                if device["kind"] == siri.TEMPERATURE:
+                    # HomeKit's own limits are 0 to 100 °C: an outdoor sensor goes under.
+                    wanted["properties"] = {"minValue": -270, "maxValue": 1000}
+                self.chars = {name: self.service.configure_char(name, **wanted)}
             else:
                 if device["kind"] == siri.LIGHT:
                     names = ["Brightness"] if device.get("dimmable") else []
@@ -484,7 +565,9 @@ def _device_class() -> type:
         @property
         def available(self) -> bool:
             state = self.owner.hass.states.get(self.device["entity_id"])
-            return siri.is_reachable(state.state if state else None)
+            device = self.device
+            refused = device["kind"] in siri.SENSOR_KINDS and self.owner.is_refused()
+            return siri.is_reachable(state.state if state else None, device, refused)
 
         def _written(self, values: dict[str, Any]) -> None:
             self.owner.written(self.device, values)

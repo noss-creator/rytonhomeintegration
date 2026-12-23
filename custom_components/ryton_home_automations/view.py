@@ -607,9 +607,13 @@ async def async_view_data(
     looking = account.person_of(user_id) if account is not None and user_id else None
     looking_id = looking["id"] if looking else None
     kept_hidden = getattr(scheduler, "hidden_in_app", None)
+    # What an owner keeps out of voice control; the app shows it in Device settings.
+    not_by_voice = set(getattr(scheduler, "hidden_from_voice", None) or ())
 
     def marked(entity: dict[str, Any]) -> dict[str, Any]:
         entity_id = entity.get("entity_id")
+        if entity_id in not_by_voice:
+            entity = {**entity, "hidden_from_voice": True}
         if entity_id in hidden:
             entity = {**entity, "hidden": True}
         if isinstance(entity_id, str) and is_hidden(kept_hidden, entity_id, looking_id):

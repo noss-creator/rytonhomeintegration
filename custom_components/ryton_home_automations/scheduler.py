@@ -194,6 +194,8 @@ class Scheduler:
         self.keep_open: dict[str, str | None] = {}
         # What the family hid in the app, or brought back, and for whom (engine/app_hidden.py).
         self.hidden_in_app: dict[str, Any] = app_hidden.clean(None)
+        # The entities an owner keeps out of voice control (Siri, and Google and Alexa later).
+        self.hidden_from_voice: list[str] = []
         self._cover_watch: CALLBACK_TYPE | None = None
         self._cover_timers: dict[str, CALLBACK_TYPE] = {}
         # Climate, which is no part of a day's list.
@@ -326,6 +328,8 @@ class Scheduler:
             else {}
         )
         self.hidden_in_app = app_hidden.clean(kept.get("hidden_in_app"))
+        voice = kept.get("hidden_from_voice")
+        self.hidden_from_voice = sorted({e for e in voice if isinstance(e, str)}) if isinstance(voice, list) else []
         self._watch_covers()
         await self.climate.async_load()
 
@@ -348,6 +352,7 @@ class Scheduler:
                 "auto_close_on": self.auto_close_on,
                 "keep_open": self.keep_open,
                 "hidden_in_app": self.hidden_in_app,
+                "hidden_from_voice": self.hidden_from_voice,
                 "changes": self.changes,
             }
         )
@@ -1678,6 +1683,19 @@ class Scheduler:
         not changed (rule 10). It has no end date.
         """
         self.hidden_in_app = app_hidden.put(self.hidden_in_app, entity_id, hidden, person)
+        await self._async_save_changes()
+        self._lists_changed()
+
+    async def async_set_hidden_from_voice(self, entity_id: str, hidden: bool) -> None:
+        """Keep an entity out of voice control, or offer it again (Nosson, 22 December 2026).
+
+        Every device is offered to voice unless an owner hides it here. It is
+        for the whole home and has no end date. Nothing else changes: the app
+        still lists the device and the schedule still sets it (rule 10).
+        """
+        kept = set(self.hidden_from_voice)
+        (kept.add if hidden else kept.discard)(entity_id)
+        self.hidden_from_voice = sorted(kept)
         await self._async_save_changes()
         self._lists_changed()
 

@@ -63,6 +63,7 @@ SERVICE_LIST_CHANGES = "list_changes"
 SERVICE_SET_ROOM_SCHEDULING = "set_room_scheduling"
 SERVICE_SET_AUTO_CLOSE = "set_auto_close"
 SERVICE_SET_ENTITY_HIDDEN = "set_entity_hidden"
+SERVICE_SET_ENTITY_VOICE = "set_entity_voice"
 SERVICE_SET_ENTITY_ROOM = "set_entity_room"
 SERVICE_DAYS_IN_DATES = "days_in_dates"
 SERVICE_START_AWAY = "start_away"
@@ -481,6 +482,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await scheduler.async_set_hidden_in_app(call.data["entity_id"], call.data["hidden"], own)
         return {"for": "me" if own else "everyone"}
 
+    async def handle_set_entity_voice(call: ServiceCall) -> ServiceResponse:
+        """Keep an entity out of voice control, or offer it again. An owner's, for the whole home."""
+        person = app_account.person_of(call.context.user_id)
+        if person is not None:
+            allowed = person.get("role") == "owner"
+        else:
+            user = await hass.auth.async_get_user(call.context.user_id) if call.context.user_id else None
+            allowed = user is None or user.is_admin
+        if not allowed:
+            raise ServiceValidationError("Only an owner of the home can hide a device from voice control")
+        await scheduler.async_set_hidden_from_voice(call.data["entity_id"], call.data["hidden"])
+        # The bridge offers its devices anew, without the one hidden.
+        bridge = hass.data.get(DATA_SIRI)
+        if bridge is not None:
+            await bridge.async_offer_again()
+        return {"entity_id": call.data["entity_id"], "hidden": call.data["hidden"]}
+
     async def handle_set_entity_room(call: ServiceCall) -> ServiceResponse:
         """Give an entity a room in Home Assistant, another room, or none (Nosson, 19
         December 2026: "assigning a room should be everywhere ... only by owner").
@@ -830,6 +848,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         ),
         (SERVICE_SET_AUTO_CLOSE, handle_set_auto_close, AUTO_CLOSE_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_SET_ENTITY_HIDDEN, handle_set_entity_hidden, ENTITY_HIDDEN_SCHEMA, SupportsResponse.OPTIONAL),
+        (SERVICE_SET_ENTITY_VOICE, handle_set_entity_voice, ENTITY_HIDDEN_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_SET_ENTITY_ROOM, handle_set_entity_room, ENTITY_ROOM_SCHEMA, SupportsResponse.OPTIONAL),
         (SERVICE_DAYS_IN_DATES, handle_days_in_dates, DAYS_IN_DATES_SCHEMA, SupportsResponse.ONLY),
         (SERVICE_START_AWAY, handle_start_away, START_AWAY_SCHEMA, SupportsResponse.OPTIONAL),
@@ -941,6 +960,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         SERVICE_SET_ROOM_SCHEDULING,
         SERVICE_SET_AUTO_CLOSE,
         SERVICE_SET_ENTITY_HIDDEN,
+        SERVICE_SET_ENTITY_VOICE,
         SERVICE_SET_ENTITY_ROOM,
         SERVICE_DAYS_IN_DATES,
         SERVICE_START_AWAY,
