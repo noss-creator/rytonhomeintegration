@@ -298,12 +298,16 @@ async def test_a_device_hidden_from_voice_control_is_not_offered(house):
     await _start(house, make_schedule())
     scheduler = house.hass.data[DATA_SIRI].scheduler
     bridge = house.hass.data[DATA_SIRI]
-    before = {device["entity_id"] for device in bridge._offered()[0]}
-    assert DEN in before
-    answer = await _call(house, "set_entity_voice", entity_id=DEN, hidden=True)
-    assert answer == {"entity_id": DEN, "hidden": True}
-    assert scheduler.hidden_from_voice == [DEN]
-    assert DEN not in {device["entity_id"] for device in bridge._offered()[0]}
-    await _call(house, "set_entity_voice", entity_id=DEN, hidden=False)
-    assert scheduler.hidden_from_voice == []
-    assert DEN in {device["entity_id"] for device in bridge._offered()[0]}
+    # The test's house has no rooms in Home Assistant: its room list is stood in.
+    rooms = {"floors": [{"rooms": [{"id": "den", "name": "Den", "entities": [
+        {"entity_id": DEN, "name": "Den lights", "dimmable": True},
+    ]}]}]}
+    with patch.object(bridge.syncer, "inventory", lambda: rooms):
+        assert DEN in {device["entity_id"] for device in bridge._offered()[0]}
+        answer = await _call(house, "set_entity_voice", entity_id=DEN, hidden=True)
+        assert answer == {"entity_id": DEN, "hidden": True}
+        assert scheduler.hidden_from_voice == [DEN]
+        assert DEN not in {device["entity_id"] for device in bridge._offered()[0]}
+        await _call(house, "set_entity_voice", entity_id=DEN, hidden=False)
+        assert scheduler.hidden_from_voice == []
+        assert DEN in {device["entity_id"] for device in bridge._offered()[0]}
