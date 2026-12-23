@@ -427,3 +427,32 @@ def test_a_sensor_gives_no_reading_on_shabbos_and_a_device_still_shows_how_it_st
     assert siri.is_reachable("unknown", sensor) is False
     assert siri.is_reachable("on", light, refused=True) is True
     assert siri.is_reachable("unavailable", light) is False
+
+
+def test_an_owner_chooses_categories_and_single_devices():
+    floors, classes, sensors = _house_with_doors_and_sensors()
+    every, _ = siri.offered(floors, (), classes, sensors, limit=None)
+    ids = lambda found: [device["entity_id"] for device in found[0]]  # noqa: E731
+    # Never chosen: everything is in.
+    assert len(ids(siri.chosen(every, None))) == len(every) == 6
+    # Only lights, with the gate added and nothing else.
+    assert ids(siri.chosen(every, ["lights"], ["cover.gate"])) == ["cover.gate", "light.yard"]
+    # A ticked category with one device taken out.
+    assert ids(siri.chosen(every, ["doors"], (), ["cover.garage"])) == ["cover.gate"]
+    # Taken out wins over added.
+    assert ids(siri.chosen(every, [], ["cover.gate"], ["cover.gate"])) == []
+    told = siri.choices(every, ["doors", "sensors"], (), ["cover.garage"])
+    by_id = {category["id"]: category for category in told["categories"]}
+    assert by_id["doors"] == {"id": "doors", "name": "Gates and garage doors", "on": True, "devices": 2, "in": 1}
+    assert by_id["lights"]["on"] is False and by_id["lights"]["in"] == 0
+    assert by_id["sensors"]["devices"] == 3 and told["chosen"] == 4 and told["most"] == siri.MAX_DEVICES
+    assert [c["id"] for c in told["categories"]] == ["lights", "switches", "shades", "thermostats", "doors", "sensors"]
+
+
+def test_the_category_of_an_entity_as_the_house_lists_it():
+    assert siri.category_of_entity({"entity_id": "light.a"}) == "lights"
+    assert siri.category_of_entity({"entity_id": "input_boolean.a"}) == "switches"
+    assert siri.category_of_entity({"entity_id": "cover.a", "off": "doors"}) == "doors"
+    assert siri.category_of_entity({"entity_id": "cover.a", "off": "shades"}) == "shades"
+    assert siri.category_of_entity({"entity_id": "binary_sensor.a"}) == "sensors"
+    assert siri.category_of_entity({"entity_id": "fan.a"}) is None

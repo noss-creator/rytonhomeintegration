@@ -53,6 +53,7 @@ from .engine.controls import TAKES_CODE, app_control
 from .engine.day_list import build_day_list, meal_carriers, resolve_schedule_day
 from .engine.preview import LOOK_AHEAD_DAYS, LOOK_BACK_DAYS
 from .engine.rest import rest_now, shown
+from .engine import siri
 from .engine.describe import (
     automation_title,
     room_title,
@@ -609,10 +610,16 @@ async def async_view_data(
     kept_hidden = getattr(scheduler, "hidden_in_app", None)
     # What an owner keeps out of voice control; the app shows it in Device settings.
     not_by_voice = set(getattr(scheduler, "hidden_from_voice", None) or ())
+    voice_categories = getattr(scheduler, "voice_categories", None)
+    voice_added = getattr(scheduler, "voice_added", None) or ()
 
     def marked(entity: dict[str, Any]) -> dict[str, Any]:
         entity_id = entity.get("entity_id")
-        if entity_id in not_by_voice:
+        category = siri.category_of_entity(entity) if isinstance(entity_id, str) else None
+        if entity_id in not_by_voice or (
+            category is not None
+            and not siri.is_chosen(entity_id, category, voice_categories, voice_added, not_by_voice)
+        ):
             entity = {**entity, "hidden_from_voice": True}
         if entity_id in hidden:
             entity = {**entity, "hidden": True}

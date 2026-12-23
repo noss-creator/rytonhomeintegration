@@ -85,6 +85,102 @@ def kind_of(entity_id: str) -> str | None:
     return _KINDS.get(entity_id.split(".", 1)[0])
 
 
+# The categories an owner chooses from for voice control, in the order shown.
+CATEGORIES = (
+    ("lights", "Lights"),
+    ("switches", "Switches"),
+    ("shades", "Shades"),
+    ("thermostats", "Thermostats"),
+    ("doors", "Gates and garage doors"),
+    ("sensors", "Sensors"),
+)
+_CATEGORY_OF_KIND = {LIGHT: "lights", SWITCH: "switches", SHADE: "shades", THERMOSTAT: "thermostats", DOOR: "doors"}
+
+
+def category_of(device: Mapping[str, Any]) -> str:
+    """The category a device of the bridge is chosen under."""
+    return _CATEGORY_OF_KIND.get(device.get("kind"), "sensors")
+
+
+def category_of_entity(entity: Mapping[str, Any]) -> str | None:
+    """The category of an entity as the house lists it, before it is known what kind of device it makes."""
+    entity_id = str(entity.get("entity_id") or "")
+    domain = entity_id.split(".", 1)[0]
+    if domain == "cover":
+        return "doors" if entity.get("off") == "doors" else "shades"
+    if domain in ("sensor", "binary_sensor"):
+        return "sensors"
+    return {"light": "lights", "switch": "switches", "input_boolean": "switches", "climate": "thermostats"}.get(domain)
+
+
+def is_chosen(
+    entity_id: str,
+    category: str | None,
+    categories: Iterable[str] | None,
+    added: Iterable[str] = (),
+    left_out: Iterable[str] = (),
+) -> bool:
+    """Whether an owner's choices have a device in voice control.
+
+    ``categories`` are the categories ticked, or None where none was ever
+    chosen: then every category is in, as every house starts (Nosson, 22
+    December 2026: "everything should be on by default"). ``left_out`` are
+    the devices taken out of a ticked category, and ``added`` those put in
+    from a category that is not ticked (Nosson, 23 December 2026).
+    """
+    if entity_id in set(left_out):
+        return False
+    return categories is None or category in set(categories) or entity_id in set(added)
+
+
+def chosen(
+    devices: Iterable[Mapping[str, Any]],
+    categories: Iterable[str] | None,
+    added: Iterable[str] = (),
+    left_out: Iterable[str] = (),
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Of every device that could be offered, those chosen, and those left out for want of room."""
+    kept = [
+        dict(device) for device in devices
+        if is_chosen(device["entity_id"], category_of(device), categories, added, left_out)
+    ]
+    return kept[:MAX_DEVICES], [device["entity_id"] for device in kept[MAX_DEVICES:]]
+
+
+def choices(
+    devices: Iterable[Mapping[str, Any]],
+    categories: Iterable[str] | None,
+    added: Iterable[str] = (),
+    left_out: Iterable[str] = (),
+) -> dict[str, Any]:
+    """The owner's choices set out for the app: each category, then each device with whether it is in."""
+    rows = [
+        {
+            "entity_id": device["entity_id"],
+            "name": device.get("name") or device["entity_id"],
+            "room": device.get("room_name") or "",
+            "category": category_of(device),
+            "on": is_chosen(device["entity_id"], category_of(device), categories, added, left_out),
+        }
+        for device in devices
+    ]
+    return {
+        "categories": [
+            {
+                "id": category,
+                "name": name,
+                "on": categories is None or category in set(categories),
+                "devices": sum(1 for row in rows if row["category"] == category),
+                "in": sum(1 for row in rows if row["category"] == category and row["on"]),
+            }
+            for category, name in CATEGORIES
+        ],
+        "devices": rows,
+        "chosen": sum(1 for row in rows if row["on"]),
+        "most": MAX_DEVICES,
+    }
+
+
 def sensor_kind(entity_id: str, device_class: Any) -> str | None:
     """The kind of sensor an entity is offered as, or None where Apple's Home has none for it."""
     return _SENSORS.get((entity_id.split(".", 1)[0], device_class))
@@ -95,6 +191,7 @@ def offered(
     hidden: Iterable[str] = (),
     classes: Mapping[str, Any] | None = None,
     sensors: Mapping[Any, Iterable[Mapping[str, Any]]] | None = None,
+    limit: int | None = MAX_DEVICES,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """The devices offered, in the house's order, and those left out for want of room.
 
@@ -113,7 +210,8 @@ def offered(
     entities that only report (``entity_id``, ``name``, ``device_class``,
     ``unit``); those Apple's Home has a kind for are offered after every
     device that can be set, so that where the bridge is full it is sensors
-    that are left out.
+    that are left out. With ``limit`` None, every device that could be
+    offered is given, for an owner to choose from.
     """
     hidden = set(hidden)
     classes = classes or {}
@@ -162,7 +260,9 @@ def offered(
                     device["fahrenheit"] = "F" in str(entity.get("unit") or "")
                 reporting.append(device)
     found += reporting
-    return found[:MAX_DEVICES], [device["entity_id"] for device in found[MAX_DEVICES:]]
+    if limit is None:
+        return found, []
+    return found[:limit], [device["entity_id"] for device in found[limit:]]
 
 
 def with_numbers(kept: Any, entity_ids: Iterable[str]) -> dict[str, int]:

@@ -29,7 +29,11 @@ from zoneinfo import ZoneInfo
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+    async_track_time_interval,
+)
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -57,6 +61,9 @@ LABEL = "Set by voice (Siri)"
 # out is not gone by for longer than this.
 REST_EVERY = timedelta(minutes=1)
 REST_GOOD_FOR = timedelta(minutes=10)
+
+# The bridge offers its devices anew this long after an owner's last choice.
+OFFER_AFTER = 5
 
 _NOT_IN_A_NAME = re.compile(r"[^\w\s'.-]", re.UNICODE)
 
@@ -95,6 +102,7 @@ class SiriBridge:
         self._accessories: dict[str, Any] = {}
         self._unsubs: list[Any] = []
         self._forget_stopping: Any = None
+        self._offer_later: Any = None
 
     # What is kept.
 
@@ -171,6 +179,11 @@ class SiriBridge:
             "problem": self.problem,
             "calendar_problem": self.rest_problem,
         }
+        try:
+            # What an owner chooses from: each category, and each device with whether it is in.
+            found["choices"] = siri.choices(self._could_offer(), *self._choices())
+        except Exception:  # noqa: BLE001 - the bridge's standing is still told
+            _LOGGER.debug("The choices for voice control could not be set out", exc_info=True)
         if running and not paired:
             found["code"] = self.code
             try:
@@ -185,12 +198,23 @@ class SiriBridge:
     # Starting and stopping.
 
     def _offered(self) -> tuple[list[dict[str, Any]], list[str]]:
+        """The devices offered: of all that could be, those an owner's choices have in."""
+        return siri.chosen(self._could_offer(), *self._choices())
+
+    def _choices(self) -> tuple[list[str] | None, list[str], list[str]]:
+        scheduler = self.scheduler
+        return (
+            getattr(scheduler, "voice_categories", None),
+            list(getattr(scheduler, "voice_added", None) or ()),
+            list(getattr(scheduler, "hidden_from_voice", None) or ()),
+        )
+
+    def _could_offer(self) -> list[dict[str, Any]]:
+        """Every device that could be offered, whatever was chosen and however many."""
         inventory = self.syncer.inventory() if self.syncer is not None else {}
         floors = [*inventory.get("floors", []), {"rooms": inventory.get("rooms_with_no_floor", [])}]
         hidden = clean_hidden(getattr(self.scheduler, "hidden_in_app", None))["house"]
         left_out = {entity for entity, is_hidden in hidden.items() if is_hidden}
-        # What an owner keeps out of voice control.
-        left_out |= set(getattr(self.scheduler, "hidden_from_voice", None) or ())
         classes: dict[str, Any] = {}
         listed: set[str] = set()
         for floor in floors:
@@ -203,7 +227,45 @@ class SiriBridge:
                     if entity_id.startswith("cover."):
                         state = self.hass.states.get(entity_id)
                         classes[entity_id] = state.attributes.get("device_class") if state else None
-        return siri.offered(floors, left_out, classes, self._sensors(listed))
+        return siri.offered(floors, left_out, classes, self._sensors(listed), limit=None)[0]
+
+    async def async_choose_category(self, category: str, on: bool) -> dict[str, Any]:
+        """Tick a category for voice control, or untick it. The single devices chosen stay as they are."""
+        categories, added, left_out = self._choices()
+        ticked = {c for c, _name in siri.CATEGORIES} if categories is None else set(categories)
+        (ticked.add if on else ticked.discard)(category)
+        await self.scheduler.async_set_voice_choices(sorted(ticked), added, left_out)
+        self._offer_soon()
+        return self.status()
+
+    async def async_choose_device(self, entity_id: str, on: bool) -> dict[str, Any]:
+        """Put one device in voice control, or take it out, whatever its category."""
+        categories, added, left_out = self._choices()
+        device = next((d for d in self._could_offer() if d["entity_id"] == entity_id), None)
+        category = siri.category_of(device) if device else None
+        ticked = categories is None or category in categories
+        added_now, out_now = set(added) - {entity_id}, set(left_out) - {entity_id}
+        if on and not ticked:
+            added_now.add(entity_id)
+        if not on and (ticked or device is None):
+            out_now.add(entity_id)
+        await self.scheduler.async_set_voice_choices(categories, sorted(added_now), sorted(out_now))
+        self._offer_soon()
+        return self.status()
+
+    def _offer_soon(self) -> None:
+        """Offer the devices anew a little after the last choice, so that a run of taps is one restart."""
+        if self._offer_later is not None:
+            self._offer_later()
+            self._offer_later = None
+        if self.driver is None:
+            return
+
+        async def offer(_now: datetime) -> None:
+            self._offer_later = None
+            await self.async_offer_again()
+
+        self._offer_later = async_call_later(self.hass, OFFER_AFTER, offer)
 
     def _sensors(self, listed: set[str]) -> dict[Any, list[dict[str, Any]]]:
         """By room, what Home Assistant shows there that only reports, as the app lists it."""
@@ -348,6 +410,9 @@ class SiriBridge:
         await self.async_stop()
 
     async def async_stop(self) -> None:
+        if self._offer_later is not None:
+            self._offer_later()
+            self._offer_later = None
         for unsub in self._unsubs:
             unsub()
         self._unsubs = []

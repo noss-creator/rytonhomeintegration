@@ -1614,8 +1614,14 @@ async def ws_app_set_role(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/app/siri",
-        vol.Optional("action", default="status"): vol.In(("status", "turn_on", "turn_off")),
+        vol.Optional("action", default="status"): vol.In(
+            ("status", "turn_on", "turn_off", "choose_category", "choose_device")
+        ),
         vol.Optional("forget", default=False): bool,
+        # For the two choices: a category of voice control or one device, and whether it is in.
+        vol.Optional("category"): vol.In(("lights", "switches", "shades", "thermostats", "doors", "sensors")),
+        vol.Optional("entity_id"): str,
+        vol.Optional("on", default=True): bool,
     }
 )
 @websocket_api.async_response
@@ -1641,6 +1647,10 @@ async def ws_app_siri(
                 return await bridge.async_turn_on()
             if msg["action"] == "turn_off":
                 return await bridge.async_turn_off(msg["forget"])
+            if msg["action"] == "choose_category" and "category" in msg:
+                return await bridge.async_choose_category(msg["category"], msg["on"])
+            if msg["action"] == "choose_device" and "entity_id" in msg:
+                return await bridge.async_choose_device(msg["entity_id"], msg["on"])
         except HomeAssistantError as err:
             raise AccountError("siri_failed", str(err)) from err
         return bridge.status()

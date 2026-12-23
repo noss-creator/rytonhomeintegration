@@ -71,7 +71,10 @@ async def _call(house, service, **data):
 
 async def test_it_is_off_until_turned_on_and_then_gives_its_pairing_code(house, no_network):
     await _start(house, make_schedule())
-    assert await _call(house, "siri_status") == {
+    first = await _call(house, "siri_status")
+    # What an owner chooses from is told as well: every category starts ticked.
+    assert all(category["on"] for category in first.pop("choices")["categories"])
+    assert first == {
         "on": False, "running": False, "paired": False, "devices": 0, "left_out": [], "list": [],
         "problem": None, "calendar_problem": None,
     }
@@ -311,3 +314,18 @@ async def test_a_device_hidden_from_voice_control_is_not_offered(house):
         await _call(house, "set_entity_voice", entity_id=DEN, hidden=False)
         assert scheduler.hidden_from_voice == []
         assert DEN in {device["entity_id"] for device in bridge._offered()[0]}
+
+        # A category is unticked: its devices are out, but for one put back in by itself.
+        status = await bridge.async_choose_category("lights", False)
+        lights = next(c for c in status["choices"]["categories"] if c["id"] == "lights")
+        assert lights == {"id": "lights", "name": "Lights", "on": False, "devices": 1, "in": 0}
+        assert bridge._offered()[0] == []
+        status = await bridge.async_choose_device(DEN, True)
+        assert scheduler.voice_added == [DEN] and scheduler.hidden_from_voice == []
+        assert status["choices"]["devices"][0]["on"] is True
+        assert [device["entity_id"] for device in bridge._offered()[0]] == [DEN]
+        # Taken out again, it is simply no longer added.
+        await bridge.async_choose_device(DEN, False)
+        assert scheduler.voice_added == [] and scheduler.hidden_from_voice == []
+        await bridge.async_choose_category("lights", True)
+        assert [device["entity_id"] for device in bridge._offered()[0]] == [DEN]
