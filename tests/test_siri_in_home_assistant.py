@@ -55,6 +55,8 @@ def no_network():
         patch.object(SiriBridge, "_async_surroundings", surroundings),
         patch.object(SiriBridge, "_async_start_driver", start_driver),
         patch.object(SiriBridge, "_offered", lambda self: (list(DEVICES), [])),
+        # The test's Home Assistant lets no socket be opened, also to look for a free port.
+        patch("custom_components.ryton_home_automations.siri_bridge._port_is_free", lambda port: True),
     ):
         yield
 
