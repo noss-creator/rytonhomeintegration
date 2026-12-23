@@ -457,3 +457,56 @@ def test_the_category_of_an_entity_as_the_house_lists_it():
     assert siri.category_of_entity({"entity_id": "cover.a", "off": "shades"}) == "shades"
     assert siri.category_of_entity({"entity_id": "binary_sensor.a"}) == "sensors"
     assert siri.category_of_entity({"entity_id": "fan.a"}) is None
+
+
+def _den_lights():
+    return [
+        {"entity_id": "light.a", "room": "den", "room_name": "Den", "name": "Ceiling", "kind": siri.LIGHT, "dimmable": True},
+        {"entity_id": "switch.x", "room": "den", "room_name": "Den", "name": "Fan", "kind": siri.SWITCH},
+        {"entity_id": "light.b", "room": "den", "room_name": "Den", "name": "Lamp", "kind": siri.LIGHT, "dimmable": False},
+        {"entity_id": "light.k", "room": "kitchen", "room_name": "Kitchen", "name": "Ceiling", "kind": siri.LIGHT, "dimmable": True},
+    ]
+
+
+def test_a_rooms_lights_are_offered_as_one_light():
+    devices = _den_lights()
+    found, left_out = siri.chosen(devices, None, one_light=["den", "kitchen"])
+    # The den's two lights are one, where the first stood; the kitchen's one light is left as it is.
+    assert [device["entity_id"] for device in found] == ["ryton_room_lights.den", "switch.x", "light.k"]
+    one = found[0]
+    assert one["kind"] == siri.LIGHT and one["dimmable"] is True and siri.named(one) == "Den Lights"
+    assert [member["entity_id"] for member in one["members"]] == ["light.a", "light.b"]
+    assert left_out == []
+    # A light taken out for Siri is no part of it, and one light left is offered by itself.
+    assert [d["entity_id"] for d in siri.chosen(devices, None, (), ["light.b"], one_light=["den"])[0]] == [
+        "light.a", "switch.x", "light.k",
+    ]
+    told = siri.choices(devices, None, one_light=["den"])
+    assert told["chosen"] == 3
+    assert told["light_rooms"] == [
+        {"id": "den", "name": "Den", "lights": 2, "in": 2, "one": True},
+        {"id": "kitchen", "name": "Kitchen", "lights": 1, "in": 1, "one": False},
+    ]
+
+
+def test_a_rooms_one_light_shows_and_sets_all_of_them():
+    one = siri.chosen(_den_lights(), None, one_light=["den"])[0][0]
+    off = {"light.a": ("off", {}), "light.b": ("off", {})}
+    assert siri.members_show(one, off) == {"On": False, "Brightness": 0}
+    assert siri.members_show(one, {**off, "light.a": ("on", {"brightness": 128})}) == {"On": True, "Brightness": 50}
+    # A light that cannot be dimmed and is on is at its full level.
+    assert siri.members_show(one, {**off, "light.b": ("on", {})}) == {"On": True, "Brightness": 100}
+    assert siri.members_asked(one, {"On": False}) == [
+        {"room": "den", "entity_id": "light.a", "action": {"state": "off"}},
+        {"room": "den", "entity_id": "light.b", "action": {"state": "off"}},
+    ]
+    assert siri.members_asked(one, {"On": True}) == [
+        {"room": "den", "entity_id": "light.a", "action": {"state": "on", "brightness_pct": 100}},
+        {"room": "den", "entity_id": "light.b", "action": {"state": "on"}},
+    ]
+    # Dimmed: the dimmable one to the level, the other on.
+    assert siri.members_asked(one, {"Brightness": 40}) == [
+        {"room": "den", "entity_id": "light.a", "action": {"state": "on", "brightness_pct": 40}},
+        {"room": "den", "entity_id": "light.b", "action": {"state": "on"}},
+    ]
+    assert [w["action"] for w in siri.members_asked(one, {"Brightness": 0})] == [{"state": "off"}, {"state": "off"}]

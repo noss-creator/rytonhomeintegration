@@ -1615,12 +1615,14 @@ async def ws_app_set_role(
     {
         vol.Required("type"): f"{DOMAIN}/app/siri",
         vol.Optional("action", default="status"): vol.In(
-            ("status", "turn_on", "turn_off", "choose_category", "choose_device")
+            ("status", "turn_on", "turn_off", "choose_category", "choose_device", "choose_one_light")
         ),
         vol.Optional("forget", default=False): bool,
         # For the two choices: a category of voice control or one device, and whether it is in.
         vol.Optional("category"): vol.In(("lights", "switches", "shades", "thermostats", "doors", "sensors")),
         vol.Optional("entity_id"): str,
+        # For a room's lights as one light: the room's id.
+        vol.Optional("room"): str,
         vol.Optional("on", default=True): bool,
     }
 )
@@ -1651,6 +1653,8 @@ async def ws_app_siri(
                 return await bridge.async_choose_category(msg["category"], msg["on"])
             if msg["action"] == "choose_device" and "entity_id" in msg:
                 return await bridge.async_choose_device(msg["entity_id"], msg["on"])
+            if msg["action"] == "choose_one_light" and "room" in msg:
+                return await bridge.async_choose_one_light(msg["room"], msg["on"])
         except HomeAssistantError as err:
             raise AccountError("siri_failed", str(err)) from err
         return bridge.status()

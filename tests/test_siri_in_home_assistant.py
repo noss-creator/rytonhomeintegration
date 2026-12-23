@@ -329,6 +329,14 @@ async def test_a_device_hidden_from_voice_control_is_not_offered(house):
         assert scheduler.siri_added == [] and scheduler.siri_left_out == []
         await bridge.async_choose_category("lights", True)
         assert [device["entity_id"] for device in bridge._offered()[0]] == [DEN]
+        # A room's lights as one light: with one light in the room, it stays by itself.
+        status = await bridge.async_choose_one_light("den", True)
+        assert scheduler.siri_one_light == ["den"]
+        (room,) = status["choices"]["light_rooms"]
+        assert (room["id"], room["lights"], room["in"], room["one"]) == ("den", 1, 1, True)
+        assert [device["entity_id"] for device in bridge._offered()[0]] == [DEN]
+        await bridge.async_choose_one_light("den", False)
+        assert scheduler.siri_one_light == []
         # Siri's own choice comes before the home's hiding from voice control.
         await _call(house, "set_entity_voice", entity_id=DEN, hidden=True)
         assert bridge._offered()[0] == []

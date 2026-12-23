@@ -203,6 +203,8 @@ class Scheduler:
         self.siri_categories: list[str] | None = None
         self.siri_added: list[str] = []
         self.siri_left_out: list[str] = []
+        # The rooms whose lights Siri gets as one light.
+        self.siri_one_light: list[str] = []
         self._cover_watch: CALLBACK_TYPE | None = None
         self._cover_timers: dict[str, CALLBACK_TYPE] = {}
         # Climate, which is no part of a day's list.
@@ -341,6 +343,8 @@ class Scheduler:
         self.siri_categories = sorted({c for c in ticked if isinstance(c, str)}) if isinstance(ticked, list) else None
         self.siri_added = sorted({e for e in added if isinstance(e, str)}) if isinstance(added, list) else []
         self.siri_left_out = sorted({e for e in out if isinstance(e, str)}) if isinstance(out, list) else []
+        one = kept.get("siri_one_light")
+        self.siri_one_light = sorted({r for r in one if isinstance(r, str)}) if isinstance(one, list) else []
         self._watch_covers()
         await self.climate.async_load()
 
@@ -367,6 +371,7 @@ class Scheduler:
                 "siri_categories": self.siri_categories,
                 "siri_added": self.siri_added,
                 "siri_left_out": self.siri_left_out,
+                "siri_one_light": self.siri_one_light,
                 "changes": self.changes,
             }
         )
@@ -1782,6 +1787,13 @@ class Scheduler:
         self.siri_categories = sorted(set(categories)) if categories is not None else None
         self.siri_added = sorted(set(added))
         self.siri_left_out = sorted(set(left_out))
+        await self._async_save_changes()
+
+    async def async_set_siri_one_light(self, room: str, one: bool) -> None:
+        """Give Siri a room's lights as one light, or each by itself again (Nosson, 23 December 2026)."""
+        rooms = set(self.siri_one_light)
+        (rooms.add if one else rooms.discard)(room)
+        self.siri_one_light = sorted(rooms)
         await self._async_save_changes()
 
     async def async_set_auto_close(self, on: bool) -> None:

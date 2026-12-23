@@ -143,18 +143,73 @@ def is_chosen(
     return (categories is None or category in set(categories)) and entity_id not in set(hidden)
 
 
+# A room's lights offered as one light have an id of their own, which is no entity's.
+ROOM_LIGHTS = "ryton_room_lights."
+
+
+def room_lights_id(room: Any) -> str:
+    return f"{ROOM_LIGHTS}{room}"
+
+
+def as_one(devices: Iterable[Mapping[str, Any]], rooms: Iterable[Any]) -> list[dict[str, Any]]:
+    """The devices with the lights of each room in ``rooms`` made one light (Nosson, 23 December 2026).
+
+    Made to bring the number of devices down, for Apple's limit: the room's
+    lights that are chosen are offered as one dimmable light, "<room> Lights",
+    in the place of the first of them. It is dimmable where any of them is.
+    ``members`` are the lights it stands for. A room with one light chosen,
+    or none, is left as it is.
+    """
+    rooms = set(rooms)
+    lights: dict[Any, list[Mapping[str, Any]]] = {}
+    for device in devices:
+        if device.get("kind") == LIGHT and device.get("room") in rooms:
+            lights.setdefault(device.get("room"), []).append(device)
+    found: list[dict[str, Any]] = []
+    done: set[Any] = set()
+    for device in devices:
+        room = device.get("room")
+        if device.get("kind") != LIGHT or len(lights.get(room, ())) < 2:
+            found.append(dict(device))
+            continue
+        if room in done:
+            continue
+        done.add(room)
+        members = lights[room]
+        found.append({
+            "entity_id": room_lights_id(room),
+            "room": room,
+            "room_name": device.get("room_name") or "",
+            "name": "Lights",
+            "kind": LIGHT,
+            "dimmable": any(member.get("dimmable") for member in members),
+            "members": [
+                {"entity_id": member["entity_id"], "kind": LIGHT, "dimmable": bool(member.get("dimmable"))}
+                for member in members
+            ],
+        })
+    return found
+
+
 def chosen(
     devices: Iterable[Mapping[str, Any]],
     categories: Iterable[str] | None,
     added: Iterable[str] = (),
     left_out: Iterable[str] = (),
     hidden: Iterable[str] = (),
+    one_light: Iterable[Any] = (),
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Of every device that could be offered, those chosen, and those left out for want of room."""
-    kept = [
-        dict(device) for device in devices
-        if is_chosen(device["entity_id"], category_of(device), categories, added, left_out, hidden)
-    ]
+    """Of every device that could be offered, those chosen, and those left out for want of room.
+
+    ``one_light`` are the rooms whose lights are offered as one light.
+    """
+    kept = as_one(
+        [
+            device for device in devices
+            if is_chosen(device["entity_id"], category_of(device), categories, added, left_out, hidden)
+        ],
+        one_light,
+    )
     return kept[:MAX_DEVICES], [device["entity_id"] for device in kept[MAX_DEVICES:]]
 
 
@@ -164,8 +219,16 @@ def choices(
     added: Iterable[str] = (),
     left_out: Iterable[str] = (),
     hidden: Iterable[str] = (),
+    one_light: Iterable[Any] = (),
 ) -> dict[str, Any]:
-    """The owner's choices set out for the app: each category, then each device with whether it is in."""
+    """The owner's choices set out for the app: each category, then each device with whether it is in.
+
+    ``light_rooms`` are the rooms with lights, each with how many of its
+    lights are in and whether they are offered as one light; ``chosen`` is
+    how many devices Apple's Home is offered, such a room's lights counted once.
+    """
+    devices = list(devices)
+    one_light = set(one_light)
     rows = [
         {
             "entity_id": device["entity_id"],
@@ -188,9 +251,63 @@ def choices(
             for category, name in CATEGORIES
         ],
         "devices": rows,
-        "chosen": sum(1 for row in rows if row["on"]),
+        "light_rooms": [
+            {**room, "one": room["id"] in one_light}
+            for room in _light_rooms(devices, {row["entity_id"] for row in rows if row["on"]})
+        ],
+        "chosen": len(as_one(
+            [device for device, row in zip(devices, rows) if row["on"]], one_light
+        )),
         "most": MAX_DEVICES,
     }
+
+
+def _light_rooms(devices: Iterable[Mapping[str, Any]], on: set[str]) -> list[dict[str, Any]]:
+    rooms: dict[Any, dict[str, Any]] = {}
+    for device in devices:
+        if device.get("kind") != LIGHT:
+            continue
+        room = rooms.setdefault(
+            device.get("room"),
+            {"id": device.get("room"), "name": device.get("room_name") or "", "lights": 0, "in": 0},
+        )
+        room["lights"] += 1
+        room["in"] += device["entity_id"] in on
+    return list(rooms.values())
+
+
+def members_show(device: Mapping[str, Any], states: Mapping[str, tuple[str | None, Mapping[str, Any]]]) -> dict[str, Any]:
+    """What a room's lights show as one light: on where any is on, at the brightest one's level.
+
+    ``states`` is each light's state and attributes, by its id.
+    """
+    values: dict[str, Any] = {"On": False}
+    if device.get("dimmable"):
+        values["Brightness"] = 0
+    for member in device.get("members") or ():
+        state, attributes = states.get(member["entity_id"], (None, {}))
+        own = shows(member, state, attributes)
+        if not own["On"]:
+            continue
+        values["On"] = True
+        if device.get("dimmable"):
+            # A light that is on and cannot be dimmed is at its full level.
+            values["Brightness"] = max(values["Brightness"], own.get("Brightness", 100))
+    return values
+
+
+def members_asked(device: Mapping[str, Any], written: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """What a command to a room's one light asks of each of its lights, each as it can be set."""
+    found = []
+    for member in device.get("members") or ():
+        action = asked(member, written)
+        level = written.get("Brightness")
+        if action is None and _is_number(level) and not member.get("dimmable"):
+            # Dimmed to a level: a light that cannot be dimmed is on, and at nothing, off.
+            action = {"state": "on" if level > 0 else "off"}
+        if action is not None:
+            found.append({"room": device.get("room"), "entity_id": member["entity_id"], "action": action})
+    return found
 
 
 def sensor_kind(entity_id: str, device_class: Any) -> str | None:

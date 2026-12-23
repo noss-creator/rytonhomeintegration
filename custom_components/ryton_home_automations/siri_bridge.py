@@ -103,6 +103,8 @@ class SiriBridge:
         self._unsubs: list[Any] = []
         self._forget_stopping: Any = None
         self._offer_later: Any = None
+        # Each light of a room offered as one light, to that one light's id.
+        self._shown_by: dict[str, str] = {}
 
     # What is kept.
 
@@ -181,7 +183,7 @@ class SiriBridge:
         }
         try:
             # What an owner chooses from: each category, and each device with whether it is in.
-            found["choices"] = siri.choices(self._could_offer(), *self._choices())
+            found["choices"] = siri.choices(self._could_offer(), *self._choices(), self._one_light())
         except Exception:  # noqa: BLE001 - the bridge's standing is still told
             _LOGGER.debug("The choices for voice control could not be set out", exc_info=True)
         if running and not paired:
@@ -199,7 +201,17 @@ class SiriBridge:
 
     def _offered(self) -> tuple[list[dict[str, Any]], list[str]]:
         """The devices offered: of all that could be, those an owner's choices have in."""
-        return siri.chosen(self._could_offer(), *self._choices())
+        return siri.chosen(self._could_offer(), *self._choices(), self._one_light())
+
+    def _one_light(self) -> list[str]:
+        """The rooms whose lights are offered as one light."""
+        return list(getattr(self.scheduler, "siri_one_light", None) or ())
+
+    async def async_choose_one_light(self, room: str, one: bool) -> dict[str, Any]:
+        """Offer a room's lights as one light, or each by itself again."""
+        await self.scheduler.async_set_siri_one_light(room, one)
+        self._offer_soon()
+        return self.status()
 
     def _choices(self) -> tuple[list[str] | None, list[str], list[str], list[str]]:
         """Siri's own choices, and then what the home hides from voice control."""
@@ -382,10 +394,14 @@ class SiriBridge:
         )
         device_class = _device_class()
         self._accessories = {}
+        self._shown_by = {}
         for device in self.devices:
             accessory = device_class(driver, self, device, self.numbers[device["entity_id"]])
             bridge.add_accessory(accessory)
             self._accessories[device["entity_id"]] = accessory
+            # A room's lights as one light are shown anew when any of them changes.
+            for member in device.get("members") or ():
+                self._shown_by[member["entity_id"]] = device["entity_id"]
         # As Home Assistant's own bridge does: what was kept is already read.
         driver.accessory = bridge
         await self._async_start_driver(driver, loaded)
@@ -394,10 +410,10 @@ class SiriBridge:
         self._forget_stopping = self.hass.bus.async_listen_once(
             EVENT_HOMEASSISTANT_STOP, self._async_stopping
         )
-        if self._accessories:
-            self._unsubs.append(
-                async_track_state_change_event(self.hass, list(self._accessories), self._state_changed)
-            )
+        watched = [entity for entity in self._accessories if not entity.startswith(siri.ROOM_LIGHTS)]
+        watched += list(self._shown_by)
+        if watched:
+            self._unsubs.append(async_track_state_change_event(self.hass, watched, self._state_changed))
         if self.left_out:
             _LOGGER.warning(
                 "The Siri bridge offers %s devices; %s more do not fit on one bridge",
@@ -476,6 +492,11 @@ class SiriBridge:
             # What was written is put back, so the Home app does not show it as done.
             self.hass.loop.call_soon(self.show, entity_id)
             raise Refused("It is Shabbos or Yom Tov")
+        if device.get("members"):
+            wanted = siri.members_asked(device, values)
+            if wanted:
+                self.hass.async_create_task(self._async_set_members(device, wanted))
+            return
         state = self.hass.states.get(entity_id)
         action = siri.asked(device, values, state.attributes if state else {})
         if action is None:
@@ -499,6 +520,39 @@ class SiriBridge:
                 accessory.going_to = None
             self.show(entity_id)
 
+    async def _async_set_members(self, device: dict[str, Any], wanted: list[dict[str, Any]]) -> None:
+        """Set a room's lights in one go, as the app's "All lights off" does."""
+        try:
+            made = await self.scheduler.async_set_entities(wanted, wanted[0]["action"])
+            ok = bool(made.get("ok"))
+        except Exception as err:  # noqa: BLE001 - HomeKit was already answered
+            _LOGGER.warning("A command from Siri for %s was not carried out: %s", device["entity_id"], err)
+            ok = False
+        if not ok:
+            self.show(device["entity_id"])
+
+    def values_of(self, device: dict[str, Any]) -> dict[str, Any]:
+        """What a device shows now: its own state, or for a room's lights as one, all of theirs."""
+        if device.get("members"):
+            states = {}
+            for member in device["members"]:
+                state = self.hass.states.get(member["entity_id"])
+                states[member["entity_id"]] = (state.state if state else None, state.attributes if state else {})
+            return siri.members_show(device, states)
+        state = self.hass.states.get(device["entity_id"])
+        return siri.shows(device, state.state if state else None, state.attributes if state else {})
+
+    def answers(self, device: dict[str, Any]) -> bool:
+        """Whether a device answers: a room's lights as one do where any of them does."""
+        if device.get("members"):
+            return any(
+                siri.is_reachable(state.state if state else None)
+                for state in (self.hass.states.get(member["entity_id"]) for member in device["members"])
+            )
+        state = self.hass.states.get(device["entity_id"])
+        refused = device["kind"] in siri.SENSOR_KINDS and self.is_refused()
+        return siri.is_reachable(state.state if state else None, device, refused)
+
     @callback
     def _state_changed(self, event: Event) -> None:
         self.show(event.data["entity_id"])
@@ -506,9 +560,9 @@ class SiriBridge:
     @callback
     def show(self, entity_id: str) -> None:
         """Tell HomeKit how a device stands now."""
-        accessory = self._accessories.get(entity_id)
+        accessory = self._accessories.get(self._shown_by.get(entity_id, entity_id))
         if accessory is not None:
-            accessory.show(self.hass.states.get(entity_id))
+            accessory.show()
 
 
 def _device_class() -> type:
@@ -561,8 +615,7 @@ def _device_class() -> type:
                 serial_number=device["entity_id"][:64],
                 firmware_revision=_revision(owner.version),
             )
-            state = owner.hass.states.get(device["entity_id"])
-            first = siri.shows(device, state.state if state else None, state.attributes if state else {})
+            first = owner.values_of(device)
             if device["kind"] == siri.SHADE:
                 self.service = self.add_preload_service("WindowCovering")
                 self.chars = {
@@ -629,18 +682,13 @@ def _device_class() -> type:
 
         @property
         def available(self) -> bool:
-            state = self.owner.hass.states.get(self.device["entity_id"])
-            device = self.device
-            refused = device["kind"] in siri.SENSOR_KINDS and self.owner.is_refused()
-            return siri.is_reachable(state.state if state else None, device, refused)
+            return self.owner.answers(self.device)
 
         def _written(self, values: dict[str, Any]) -> None:
             self.owner.written(self.device, values)
 
-        def show(self, state: Any) -> None:
-            values = siri.shows(
-                self.device, state.state if state else None, state.attributes if state else {}
-            )
+        def show(self) -> None:
+            values = self.owner.values_of(self.device)
             moving = values.get("PositionState") in (0, 1)
             if moving and self.going_to is not None:
                 values["TargetPosition"] = self.going_to
