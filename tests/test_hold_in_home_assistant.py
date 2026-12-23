@@ -240,3 +240,35 @@ async def test_all_off_for_the_lights_only(house):
     )
     await house.hass.async_block_till_done()
     assert ended == {"ended": 2}
+
+
+async def test_one_all_off_does_not_stop_another_that_sets_other_devices(house):
+    """Nosson, 23 December 2026: the lights do not stop the shades, nor the shades the lights."""
+    await _start(house, make_schedule())
+    await house.hass.services.async_call(
+        DOMAIN, "all_off", {"rooms": ["den"], "minutes": 60}, blocking=True, return_response=True
+    )
+    # At once, while the first is still to run: other devices, so both run.
+    await house.hass.services.async_call(
+        DOMAIN, "all_off", {"rooms": ["hall"], "minutes": 60}, blocking=True, return_response=True
+    )
+    await house.hass.async_block_till_done()
+    assert sorted(house.light_calls) == [(DEN, "turn_off"), (HALL, "turn_off")]
+
+
+async def test_cancelling_part_of_an_all_off_leaves_the_rest_running(house):
+    """Cancelled for one room while it runs, the other room's lights are still switched off."""
+    await _start(house, make_schedule())
+    await house.hass.services.async_call(
+        DOMAIN, "all_off", {"rooms": ["den", "hall"], "minutes": 60}, blocking=True, return_response=True
+    )
+    ended = await house.hass.services.async_call(
+        DOMAIN, "cancel_all_off", {"rooms": ["hall"]}, blocking=True, return_response=True
+    )
+    await house.hass.async_block_till_done()
+    assert ended == {"ended": 1}
+    last = {}
+    for entity, call in house.light_calls:
+        last[entity] = call
+    assert last[DEN] == "turn_off"
+    assert last.get(HALL, "turn_on") == "turn_on"

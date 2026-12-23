@@ -154,7 +154,8 @@ class Scheduler:
         # It is what "everything off" switches off when away mode starts.
         self.house_rooms: Callable[[], Mapping[str, Collection[str]]] | None = None
         self.all_off_rooms: Callable[[], Mapping[str, Collection[str]]] | None = None
-        self._all_off_task: asyncio.Task | None = None
+        # The All off runs still setting their lights or shades, each with its entities.
+        self._all_off_runs: list[tuple[asyncio.Task, set[str]]] = []
         # The scheduled automation that is setting the house now, and one an All off stopped.
         self._automation_running: asyncio.Task | None = None
         self._automation_stopped: asyncio.Task | None = None
@@ -825,15 +826,15 @@ class Scheduler:
                         found.append({"room": room, "entity_id": entity_id, "action": {"state": "closed"}})
         if not found:
             return {"ok": True, "set": 0, "failing": []}
-        # One still running gives way to the new one.
-        await self._async_stop_all_off()
-        tz = ZoneInfo(self.hass.config.time_zone)
-        todo: dict[str, dict[str, Any]] = {}
         ids = {one["entity_id"] for one in found}
+        # A run still setting other devices carries on: the lights do not stop the shades,
+        # nor the shades the lights (Nosson, 23 December 2026). One that shares devices with
+        # this gives way, and what else it had is taken into the new run.
+        left = await self._async_stop_all_off(ids)
+        tz = ZoneInfo(self.hass.config.time_zone)
         self.changes = [c for c in self.changes if not (c.get("kind") == HOLD and c.get("entity") in ids)]
         for one in found:
             entity_id, room = one["entity_id"], one["room"]
-            todo.setdefault(room, {"entities": {}})["entities"][entity_id] = dict(one["action"])
             state = self.hass.states.get(entity_id)
             before = action_from_state(entity_id, state.state if state else None, state.attributes if state else {})
             change: dict[str, Any] = {
@@ -864,10 +865,38 @@ class Scheduler:
         if running is not None and not running.done():
             self._automation_stopped = running
             running.cancel()
-        self._all_off_task = self.hass.async_create_task(
-            self._async_carry_out(todo, f"All off: {len(found)} lights and shades", check_wait=APP_CHECK_SECONDS)
-        )
+        self._start_all_off_run(ids | left)
         return {"ok": True, "set": len(found), "started": True, "failing": []}
+
+    def _all_off_running(self) -> list[tuple[asyncio.Task, set[str]]]:
+        """The All off runs that are not done."""
+        self._all_off_runs = [(task, ids) for task, ids in getattr(self, "_all_off_runs", []) if not task.done()]
+        return self._all_off_runs
+
+    def _start_all_off_run(self, entities: Collection[str]) -> None:
+        """Set, in a run of their own, those of these that All off still holds."""
+        now = dt_util.now()
+        todo: dict[str, dict[str, Any]] = {}
+        ids: set[str] = set()
+        for change in self.changes:
+            entity_id = change.get("entity")
+            if change.get("kind") != HOLD or change.get("by") != ALL_OFF or entity_id not in entities:
+                continue
+            try:
+                if datetime.fromisoformat(str(change.get("ends_at"))) <= now:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            todo.setdefault(str(change.get("room")), {"entities": {}})["entities"][entity_id] = dict(
+                change.get("action") or {}
+            )
+            ids.add(entity_id)
+        if not ids:
+            return
+        task = self.hass.async_create_task(
+            self._async_carry_out(todo, f"All off: {len(ids)} lights and shades", check_wait=APP_CHECK_SECONDS)
+        )
+        self._all_off_running().append((task, ids))
 
     async def _async_stop_catch_up(self, *, ran: bool = False) -> None:
         """Stop a catch-up that is still setting the house, where one is.
@@ -891,22 +920,40 @@ class Scheduler:
             self.last_run = at
             await self._async_save()
 
-    async def _async_stop_all_off(self) -> None:
-        """Stop an "All off" that is still setting its lights and shades, where one is."""
-        task = getattr(self, "_all_off_task", None)
-        self._all_off_task = None
-        if task is None or task.done():
-            return
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        except Exception:  # noqa: BLE001 - whatever it met, it is stopped
-            _LOGGER.exception("All off stopped with an error")
+    async def _async_stop_all_off(self, entities: Collection[str] | None = None) -> set[str]:
+        """Stop each "All off" run still setting any of these entities; with none given, every run.
 
-    async def async_cancel_all_off(self, rooms: Collection[str] | None = None, only: str | None = None) -> int:
-        """End "All off" now, in the rooms given or everywhere: each goes back as at its end. How many."""
+        A run that has none of them carries on. What the stopped runs had besides
+        these is returned, for the caller to start again.
+        """
+        wanted = None if entities is None else set(entities)
+        stopping = [
+            (task, ids) for task, ids in self._all_off_running() if wanted is None or ids & wanted
+        ]
+        self._all_off_runs = [run for run in self._all_off_runs if run not in stopping]
+        left: set[str] = set()
+        for task, ids in stopping:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001 - whatever it met, it is stopped
+                _LOGGER.exception("All off stopped with an error")
+            if wanted is not None:
+                left |= ids - wanted
+        return left
+
+    async def async_cancel_all_off(
+        self,
+        rooms: Collection[str] | None = None,
+        only: str | None = None,
+        entities: Collection[str] | None = None,
+    ) -> int:
+        """End "All off" now, in the rooms given or everywhere: each goes back as at its end. How many.
+
+        ``entities`` ends it for those entities alone.
+        """
         held = [
             c
             for c in self.changes
@@ -914,11 +961,14 @@ class Scheduler:
             and c.get("by") == ALL_OFF
             and (rooms is None or c.get("room") in rooms)
             and (only is None or str(c.get("entity")).startswith("light." if only == "lights" else "cover."))
+            and (entities is None or c.get("entity") in entities)
         ]
         if not held:
             return 0
-        # One still running stops where it is: the rest of its lights and shades are not set.
-        await self._async_stop_all_off()
+        # A run still setting any of these stops where it is. What else it had, which is
+        # not cancelled, is set in a run of its own afterwards; a run with none of these
+        # carries on (Nosson, 23 December 2026).
+        left = await self._async_stop_all_off({str(c.get("entity")) for c in held})
         ids = {str(c["id"]) for c in held}
         back: dict[str, dict[str, Any]] = {}
         try:
@@ -943,6 +993,7 @@ class Scheduler:
         await self._async_changes_made()
         if back:
             self.hass.async_create_task(self._async_carry_out(back, "Back to the schedule", merged=True))
+        self._start_all_off_run(left)
         return len(held)
 
     async def async_end_hold(self, entity_id: str) -> bool:
@@ -1191,7 +1242,11 @@ class Scheduler:
             # this each change made meanwhile queued another whole catch-up behind it
             # (five whole-house catch-ups in eight minutes).
             await self._async_stop_catch_up()
-        running_all_off = self._all_off_task is not None and not self._all_off_task.done()
+        # Only the runs still going are cancelled: lights or shades that an earlier run
+        # finished stay held (Nosson, 23 December 2026).
+        running_all_off: set[str] = set()
+        for _task, ids in self._all_off_running():
+            running_all_off |= ids
         if recover and missed and running_all_off:
             # A catch-up that comes while an All off is still running cancels the All off,
             # as its Cancel button does, and does nothing of its own: the going back that
@@ -1199,7 +1254,7 @@ class Scheduler:
             self._ran.update(self._of[id(a)][0] for a in missed if id(a) in self._of)
             self.last_run = now
             await self._async_save()
-            self.hass.async_create_task(self.async_cancel_all_off())
+            self.hass.async_create_task(self.async_cancel_all_off(entities=running_all_off))
         elif recover and missed:
             self._catch_up = (
                 self.hass.async_create_task(self._async_catch_up(missed, now)),
