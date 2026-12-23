@@ -484,7 +484,7 @@ class RytonClientView extends HTMLElement {
     } else if (change.kind === 'day_as' && change.day === 'shabbos_hagadol') {
       what = 'This Shabbos runs like Shabbos Hagadol'
     } else if (change.kind === 'day_as') {
-      what = "Runs the Sunday schedule (on a Friday, Sunday's Morning)"
+      what = "Runs the Sunday schedule (on a Friday, Late Morning/Holiday)"
     } else if (change.kind === 'simcha') {
       what = change.at ? `Night party: Night at ${this._t(change.at.slice(0, 5))} in the night party rooms` : 'Night party: a later Night'
     }
@@ -860,9 +860,9 @@ class RytonClientView extends HTMLElement {
           <h2>${esc(this._date(day.date, true))}</h2>
           ${day.day_name ? `<span class="tag">${esc(day.day_name)}</span>` : ''}
           ${day.shabbos_start ? `<span class="tag">Shabbos starts ${esc(this._t(day.shabbos_start.slice(11, 16)))}</span>` : ''}
-          ${day.as_sunday === 'holiday' ? `<span class="tag">Legal holiday: ${day.sunday_morning ? "Sunday's Morning" : 'Sunday schedule'}</span>` : ''}
+          ${day.as_sunday === 'holiday' ? `<span class="tag">${day.sunday_morning ? 'Late Morning/Holiday' : 'Legal holiday: Sunday schedule'}</span>` : ''}
           ${day.as_hagadol ? '<span class="tag">Like Shabbos Hagadol, by your choice</span>' : ''}
-          ${day.as_sunday === 'client' ? `<span class="tag">${day.sunday_morning ? "Sunday's Morning, by your choice" : 'Sunday schedule, by your choice'}</span>` : ''}
+          ${day.as_sunday === 'client' ? `<span class="tag">${day.sunday_morning ? 'Late Morning/Holiday, by your choice' : 'Sunday schedule, by your choice'}</span>` : ''}
         </div>
         ${this._sundayChoice(day)}
         <div>${day.error ? '<p class="error">This date could not be read from the house.</p>' : lines || '<p class="muted">No automations on this date.</p>'}</div>
@@ -880,7 +880,7 @@ class RytonClientView extends HTMLElement {
       return `<div class="row"><button type="button" class="btn ghost" data-do="sunday-off" data-id="${esc(mine.id)}" ${off}>Back to the usual ${day.sunday_morning ? 'Friday Morning' : 'schedule'}</button></div>`
     }
     const words = day.sunday_morning || day.day === 'friday' || new Date(`${day.date}T12:00:00`).getDay() === 5
-      ? "Run Sunday's Morning on this Friday"
+      ? 'Run Late Morning/Holiday on this Friday'
       : 'Run the Sunday schedule on this date'
     return `
       <div class="row"><button type="button" class="btn ghost" data-do="sunday-on" data-id="${esc(day.date)}" ${off}>${words}</button></div>
