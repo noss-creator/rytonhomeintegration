@@ -20,6 +20,12 @@ from typing import Any
 
 LIGHT = "light"
 SWITCH = "switch"
+SHADE = "shade"
+THERMOSTAT = "thermostat"
+
+# A thermostat's modes as HomeKit numbers them: off, heat, cool, and "auto",
+# which is a thermostat keeping a range or choosing by itself.
+_MODE_NUMBER = {"off": 0, "heat": 1, "cool": 2, "heat_cool": 3, "auto": 3}
 
 # The kinds of entity offered, each with the kind of HomeKit accessory it is.
 _KINDS = {"light": LIGHT, "switch": SWITCH, "input_boolean": SWITCH}
@@ -48,6 +54,10 @@ def offered(
     them. ``hidden`` are the entities an owner hid in the app for everyone,
     which are not offered. Each device is ``entity_id``, ``room`` (the room's
     id), ``room_name``, ``name``, ``kind`` and, for a light, ``dimmable``.
+
+    A shade is a cover the house counts among the shades (``off`` of
+    ``shades``): never a garage door, a gate or a door. A thermostat is a
+    climate entity with a target temperature and a mode HomeKit has.
     """
     hidden = set(hidden)
     found: list[dict[str, Any]] = []
@@ -58,7 +68,8 @@ def offered(
                 entity_id = entity.get("entity_id")
                 if not isinstance(entity_id, str) or entity_id in seen or entity_id in hidden:
                     continue
-                kind = kind_of(entity_id)
+                more = _shade(entity) or _thermostat(entity)
+                kind = more["kind"] if more else kind_of(entity_id)
                 if kind is None:
                     continue
                 seen.add(entity_id)
@@ -71,6 +82,8 @@ def offered(
                 }
                 if kind == LIGHT:
                     device["dimmable"] = bool(entity.get("dimmable"))
+                if more:
+                    device.update(more)
                 found.append(device)
     return found[:MAX_DEVICES], [device["entity_id"] for device in found[MAX_DEVICES:]]
 
@@ -95,8 +108,136 @@ def with_numbers(kept: Any, entity_ids: Iterable[str]) -> dict[str, int]:
     return numbers
 
 
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _shade(entity: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What is kept of a shade, or None where the entity is not one."""
+    entity_id = str(entity.get("entity_id") or "")
+    if entity_id.split(".", 1)[0] != "cover" or entity.get("off") != "shades":
+        return None
+    return {"kind": SHADE, "position": bool(entity.get("position"))}
+
+
+def _thermostat(entity: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What is kept of a thermostat, from the settings the house describes it by, or None."""
+    entity_id = str(entity.get("entity_id") or "")
+    if entity_id.split(".", 1)[0] != "climate":
+        return None
+    controls = {
+        control.get("key"): control
+        for control in entity.get("controls") or []
+        if isinstance(control, Mapping)
+    }
+    single, both = controls.get("temperature"), controls.get("temperature_range")
+    limits = single or both
+    if not limits or not all(_is_number(limits.get(key)) for key in ("min", "max")):
+        return None
+    modes: dict[int, str] = {}
+    for option in (controls.get("hvac_mode") or {}).get("options") or []:
+        mode = (option.get("data") or {}).get("hvac_mode") if isinstance(option, Mapping) else None
+        number = _MODE_NUMBER.get(mode)
+        # A thermostat with both combined modes: the one that keeps a range.
+        if number is not None and (number not in modes or mode == "heat_cool"):
+            modes[number] = mode
+    if not modes:
+        return None
+    unit = str(limits.get("unit") or "")
+    step = limits.get("step")
+    return {
+        "kind": THERMOSTAT,
+        "modes": dict(sorted(modes.items())),
+        "single": single is not None,
+        "range": both is not None,
+        "fahrenheit": "F" in unit,
+        "unit": unit,
+        "low": limits["min"],
+        "high": limits["max"],
+        "step": step if _is_number(step) and step > 0 else 1,
+    }
+
+
+def to_celsius(device: Mapping[str, Any], value: float) -> float:
+    """A temperature of the house, as HomeKit takes every temperature: in °C."""
+    celsius = (value - 32) * 5 / 9 if device.get("fahrenheit") else value
+    return round(celsius, 1)
+
+
+def from_celsius(device: Mapping[str, Any], celsius: float) -> float:
+    """A temperature from HomeKit in the house's unit, on the thermostat's own step and within its limits."""
+    value = celsius * 9 / 5 + 32 if device.get("fahrenheit") else celsius
+    step = device.get("step") or 1
+    value = round(round(value / step) * step, 2)
+    value = max(device["low"], min(device["high"], value))
+    return int(value) if float(value).is_integer() else value
+
+
+def limits(device: Mapping[str, Any]) -> tuple[float, float]:
+    """A thermostat's lowest and highest setting, in °C."""
+    return to_celsius(device, device["low"]), to_celsius(device, device["high"])
+
+
+def _shade_shows(state: str | None, attributes: Mapping[str, Any]) -> dict[str, Any]:
+    place = attributes.get("current_position")
+    if _is_number(place):
+        place = int(max(0, min(100, round(place))))
+    else:
+        place = 0 if state == "closed" else 100 if state == "open" else 50
+    if state == "opening":
+        return {"CurrentPosition": place, "TargetPosition": 100, "PositionState": 1}
+    if state == "closing":
+        return {"CurrentPosition": place, "TargetPosition": 0, "PositionState": 0}
+    return {"CurrentPosition": place, "TargetPosition": place, "PositionState": 2}
+
+
+def _thermostat_shows(
+    device: Mapping[str, Any], state: str | None, attributes: Mapping[str, Any]
+) -> dict[str, Any]:
+    modes = device["modes"]
+    lowest, highest = limits(device)
+
+    def shown(value: Any) -> float | None:
+        if not _is_number(value):
+            return None
+        return max(lowest, min(highest, to_celsius(device, value)))
+
+    mode = _MODE_NUMBER.get(state or "")
+    if mode not in modes:
+        # A mode HomeKit has none for, as fan only: off, where the thermostat has it.
+        mode = 0 if 0 in modes else next(iter(modes))
+    doing = {"heating": 1, "preheating": 1, "cooling": 2}.get(attributes.get("hvac_action"), 0)
+    low, high = shown(attributes.get("target_temp_low")), shown(attributes.get("target_temp_high"))
+    target = shown(attributes.get("temperature"))
+    if target is None and low is not None and high is not None:
+        target = round((low + high) / 2, 1)
+    room = attributes.get("current_temperature")
+    room = max(0.0, min(100.0, to_celsius(device, room))) if _is_number(room) else None
+    if target is None:
+        target = max(lowest, min(highest, room)) if room is not None else lowest
+    values: dict[str, Any] = {
+        "CurrentHeatingCoolingState": doing,
+        "TargetHeatingCoolingState": mode,
+        "CurrentTemperature": room if room is not None else target,
+        "TargetTemperature": target,
+    }
+    if device.get("range"):
+        values["HeatingThresholdTemperature"] = low if low is not None else target
+        values["CoolingThresholdTemperature"] = high if high is not None else target
+    return values
+
+
 def shows(device: Mapping[str, Any], state: str | None, attributes: Mapping[str, Any]) -> dict[str, Any]:
-    """What a device shows in Apple's Home app: ``On`` and, for a dimmable light, ``Brightness``."""
+    """What a device shows in Apple's Home app.
+
+    ``On`` and, for a dimmable light, ``Brightness``. A shade: where it is,
+    where it is going and which way. A thermostat: its mode, what it is doing,
+    the room's temperature and its target, every temperature in °C.
+    """
+    if device.get("kind") == SHADE:
+        return _shade_shows(state, attributes)
+    if device.get("kind") == THERMOSTAT:
+        return _thermostat_shows(device, state, attributes)
     on = state == "on"
     values: dict[str, Any] = {"On": on}
     if device.get("kind") == LIGHT and device.get("dimmable"):
@@ -114,13 +255,77 @@ def is_reachable(state: str | None) -> bool:
     return state not in (None, "unavailable")
 
 
-def asked(device: Mapping[str, Any], written: Mapping[str, Any]) -> dict[str, Any] | None:
+def _shade_asked(device: Mapping[str, Any], written: Mapping[str, Any]) -> dict[str, Any] | None:
+    place = written.get("TargetPosition")
+    if not _is_number(place):
+        return None
+    if place >= 100:
+        return {"state": "open"}
+    if place <= 0:
+        return {"state": "closed"}
+    if device.get("position"):
+        return {"position": int(round(place))}
+    # A shade that only opens and closes goes to the nearer end.
+    return {"state": "open" if place >= 50 else "closed"}
+
+
+def _thermostat_asked(
+    device: Mapping[str, Any], written: Mapping[str, Any], attributes: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    commands: list[dict[str, Any]] = []
+    unit = f" {device['unit']}" if device.get("unit") else ""
+    mode = device["modes"].get(written.get("TargetHeatingCoolingState"))
+    if mode is not None:
+        commands.append({
+            "key": "hvac_mode", "service": "set_hvac_mode", "data": {"hvac_mode": mode},
+            "says": f"Mode: {mode.replace('_', ' ').capitalize()}",
+            "expect": {"states": [mode]},
+        })
+    target = written.get("TargetTemperature")
+    if _is_number(target) and device.get("single") and mode != "heat_cool":
+        value = from_celsius(device, target)
+        commands.append({
+            "key": "temperature", "service": "set_temperature", "data": {"temperature": value},
+            "says": f"Target temperature: {value}{unit}",
+            "expect": {"attribute": "temperature", "value": value, "tolerance": 0.5},
+        })
+    low, high = written.get("HeatingThresholdTemperature"), written.get("CoolingThresholdTemperature")
+    if device.get("range") and (_is_number(low) or _is_number(high)):
+        # The two go together: the one not said stays as the thermostat has it.
+        low = from_celsius(device, low) if _is_number(low) else attributes.get("target_temp_low")
+        high = from_celsius(device, high) if _is_number(high) else attributes.get("target_temp_high")
+        if _is_number(low) and _is_number(high) and low <= high:
+            commands.append({
+                "key": "temperature_range", "service": "set_temperature",
+                "data": {"target_temp_low": low, "target_temp_high": high},
+                "says": f"Low and high temperature: {low} to {high}{unit}",
+                "expect": {"all": [
+                    {"attribute": "target_temp_low", "value": low, "tolerance": 0.5},
+                    {"attribute": "target_temp_high", "value": high, "tolerance": 0.5},
+                ]},
+            })
+    return {"set": commands} if commands else None
+
+
+def asked(
+    device: Mapping[str, Any],
+    written: Mapping[str, Any],
+    attributes: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
     """The setting a command from Apple's Home app asks the house for, as an automation's.
 
     ``written`` is what was written: ``On``, ``Brightness`` or both. A light
     dimmed to nothing is switched off. A dimmable light switched on with no
     level comes on at 100%, as from the app. None where nothing was asked.
+
+    A shade is opened, closed or sent to a place. A thermostat is given a
+    mode, a temperature or both, as its own commands; ``attributes`` are the
+    thermostat's as it stands, for the end of a range that was not said.
     """
+    if device.get("kind") == SHADE:
+        return _shade_asked(device, written)
+    if device.get("kind") == THERMOSTAT:
+        return _thermostat_asked(device, written, attributes or {})
     on = written.get("On")
     level = written.get("Brightness")
     dims = device.get("kind") == LIGHT and device.get("dimmable")

@@ -9,6 +9,9 @@ from engine.siri import (
     FIRST_AID,
     MAX_DEVICES,
     asked,
+    from_celsius,
+    limits,
+    to_celsius,
     is_reachable,
     is_refused,
     listed,
@@ -59,7 +62,7 @@ SWITCH = {"entity_id": "switch.den_fan", "kind": "switch"}
 NOW = datetime(2026, 12, 25, 15, 0, tzinfo=timezone.utc)
 
 
-def test_lights_and_switches_are_offered_and_nothing_else_for_now():
+def test_lights_and_switches_are_offered_and_a_cover_or_thermostat_the_house_did_not_describe_is_not():
     devices, left_out = offered(FLOORS)
     assert [device["entity_id"] for device in devices] == [
         "light.den", "light.den_lamp", "switch.den_fan", "input_boolean.guests",
@@ -199,3 +202,131 @@ def test_the_list_to_follow_is_in_the_order_of_the_numbers():
     assert [row["number"] for row in rows] == [2, 3, 5, 9]
     assert rows[0] == {"number": 2, "room": "Den", "name": "Den lamp", "entity_id": "light.den_lamp"}
     assert rows[1] == {"number": 3, "room": "Porch", "name": "Porch Guests", "entity_id": "input_boolean.guests"}
+
+
+# Shades and thermostats (Nosson, 23 December 2026).
+
+MODES = {
+    "key": "hvac_mode", "type": "choice",
+    "options": [
+        {"label": mode, "service": "set_hvac_mode", "data": {"hvac_mode": mode}}
+        for mode in ("off", "heat", "cool", "fan_only")
+    ],
+}
+TARGET = {"key": "temperature", "type": "number", "min": 45, "max": 95, "step": 1, "unit": "°F"}
+MORE = [
+    {
+        "id": "up",
+        "rooms": [
+            {
+                "id": "study",
+                "name": "Study",
+                "entities": [
+                    {"entity_id": "cover.study_shade", "name": "Shade", "position": True, "off": "shades"},
+                    {"entity_id": "cover.study_blind", "name": "Blind", "off": "shades"},
+                    {"entity_id": "cover.garage", "name": "Garage door", "off": "doors"},
+                    {"entity_id": "climate.study", "name": "Thermostat", "controls": [MODES, TARGET]},
+                    {"entity_id": "climate.fan_only", "name": "Fan", "controls": [
+                        {"key": "hvac_mode", "options": [{"data": {"hvac_mode": "fan_only"}}]}, TARGET,
+                    ]},
+                    {"entity_id": "climate.no_target", "name": "AC", "controls": [MODES]},
+                ],
+            }
+        ],
+    }
+]
+
+
+def _more():
+    return {device["entity_id"]: device for device in offered(MORE)[0]}
+
+
+def test_shades_and_thermostats_are_offered_and_doors_are_not():
+    found = _more()
+    assert list(found) == ["cover.study_shade", "cover.study_blind", "climate.study"]
+    assert found["cover.study_shade"]["kind"] == "shade" and found["cover.study_shade"]["position"] is True
+    assert found["cover.study_blind"]["position"] is False
+    stat = found["climate.study"]
+    assert stat["kind"] == "thermostat"
+    assert stat["modes"] == {0: "off", 1: "heat", 2: "cool"}
+    assert (stat["low"], stat["high"], stat["step"], stat["fahrenheit"]) == (45, 95, 1, True)
+    assert stat["single"] is True and stat["range"] is False
+
+
+def test_what_a_shade_shows():
+    shade = _more()["cover.study_shade"]
+    assert shows(shade, "open", {"current_position": 40}) == {
+        "CurrentPosition": 40, "TargetPosition": 40, "PositionState": 2,
+    }
+    assert shows(shade, "closing", {"current_position": 40}) == {
+        "CurrentPosition": 40, "TargetPosition": 0, "PositionState": 0,
+    }
+    assert shows(shade, "opening", {"current_position": 40})["PositionState"] == 1
+    assert shows(shade, "closed", {})["CurrentPosition"] == 0
+    assert shows(shade, "open", {})["CurrentPosition"] == 100
+
+
+def test_what_a_shade_is_asked():
+    found = _more()
+    shade, blind = found["cover.study_shade"], found["cover.study_blind"]
+    assert asked(shade, {"TargetPosition": 100}) == {"state": "open"}
+    assert asked(shade, {"TargetPosition": 0}) == {"state": "closed"}
+    assert asked(shade, {"TargetPosition": 35}) == {"position": 35}
+    assert asked(blind, {"TargetPosition": 35}) == {"state": "closed"}
+    assert asked(blind, {"TargetPosition": 70}) == {"state": "open"}
+    assert asked(shade, {}) is None
+
+
+def test_a_temperature_goes_to_homekit_in_celsius_and_comes_back_on_the_thermostats_step():
+    stat = _more()["climate.study"]
+    assert to_celsius(stat, 72) == 22.2
+    assert from_celsius(stat, 22.2) == 72
+    assert all(from_celsius(stat, to_celsius(stat, f)) == f for f in range(45, 96))
+    assert from_celsius(stat, 50) == 95  # past its highest: its highest
+    assert limits(stat) == (7.2, 35.0)
+    metric = {"fahrenheit": False, "low": 7, "high": 35, "step": 0.5}
+    assert from_celsius(metric, 21.3) == 21.5 and from_celsius(metric, 21.0) == 21
+
+
+def test_what_a_thermostat_shows():
+    stat = _more()["climate.study"]
+    got = shows(stat, "heat", {"temperature": 72, "current_temperature": 68, "hvac_action": "heating"})
+    assert got == {
+        "CurrentHeatingCoolingState": 1, "TargetHeatingCoolingState": 1,
+        "CurrentTemperature": 20.0, "TargetTemperature": 22.2,
+    }
+    # A mode HomeKit has none for shows as off; nothing reported still shows something it takes.
+    assert shows(stat, "fan_only", {})["TargetHeatingCoolingState"] == 0
+    assert shows(stat, None, {})["TargetTemperature"] == 7.2
+    both = {**stat, "range": True, "modes": {0: "off", 3: "heat_cool"}}
+    got = shows(both, "heat_cool", {"target_temp_low": 68, "target_temp_high": 77, "hvac_action": "idle"})
+    assert got["TargetHeatingCoolingState"] == 3 and got["CurrentHeatingCoolingState"] == 0
+    assert (got["HeatingThresholdTemperature"], got["CoolingThresholdTemperature"]) == (20.0, 25.0)
+
+
+def test_what_a_thermostat_is_asked():
+    stat = _more()["climate.study"]
+    got = asked(stat, {"TargetTemperature": 22.2})
+    assert got == {"set": [{
+        "key": "temperature", "service": "set_temperature", "data": {"temperature": 72},
+        "says": "Target temperature: 72 °F",
+        "expect": {"attribute": "temperature", "value": 72, "tolerance": 0.5},
+    }]}
+    got = asked(stat, {"TargetHeatingCoolingState": 2, "TargetTemperature": 24})
+    assert [c["data"] for c in got["set"]] == [{"hvac_mode": "cool"}, {"temperature": 75}]
+    assert got["set"][0]["expect"] == {"states": ["cool"]}
+    # A mode the thermostat does not have, and nothing written: nothing asked.
+    assert asked(stat, {"TargetHeatingCoolingState": 3}) is None
+    assert asked(stat, {}) is None
+    both = {**stat, "range": True, "modes": {0: "off", 3: "heat_cool"}}
+    got = asked(both, {"CoolingThresholdTemperature": 25}, {"target_temp_low": 68, "target_temp_high": 80})
+    assert got["set"][0]["data"] == {"target_temp_low": 68, "target_temp_high": 77}
+
+
+def test_a_thermostats_command_is_one_the_house_takes():
+    from engine.controls import check_commands, describe_commands
+
+    stat = _more()["climate.study"]
+    commands = asked(stat, {"TargetHeatingCoolingState": 1, "TargetTemperature": 21})["set"]
+    assert check_commands("climate.study", commands) == commands
+    assert describe_commands(commands) == "Mode: Heat, Target temperature: 70 °F"

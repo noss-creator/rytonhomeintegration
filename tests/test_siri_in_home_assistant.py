@@ -158,3 +158,84 @@ def test_a_name_as_homekit_takes_it():
     assert homekit_name("Den lights", "light.den") == "Den lights"
     assert homekit_name("Kitchen (island) #2", "light.k") == "Kitchen island 2"
     assert homekit_name("???", "light.back_porch") == "back porch"
+
+
+# Shades and thermostats (Nosson, 23 December 2026). The test's house has only
+# lights, so the house's own setting of a device is stood in for here: what is
+# tried is HAP-python taking the accessories, and what reaches the house.
+
+SHADE = "cover.den_shade"
+STAT = "climate.den"
+MORE = [
+    {"entity_id": SHADE, "room": "den", "room_name": "Den", "name": "Shade", "kind": "shade", "position": True},
+    {
+        "entity_id": STAT, "room": "den", "room_name": "Den", "name": "Thermostat", "kind": "thermostat",
+        "modes": {0: "off", 1: "heat", 2: "cool"}, "single": True, "range": False,
+        "fahrenheit": True, "unit": "°F", "low": 45, "high": 95, "step": 1,
+    },
+    {
+        "entity_id": "climate.hall", "room": "hall", "room_name": "Hall", "name": "Zone", "kind": "thermostat",
+        "modes": {0: "off", 3: "heat_cool"}, "single": False, "range": True,
+        "fahrenheit": False, "unit": "°C", "low": 7, "high": 35, "step": 0.5,
+    },
+]
+
+
+async def test_shades_and_thermostats_are_accessories_and_their_commands_reach_the_house(house, no_network):
+    await _start(house, make_schedule())
+    house.hass.states.async_set(SHADE, "open", {"current_position": 100})
+    house.hass.states.async_set(
+        STAT, "heat", {"temperature": 72, "current_temperature": 68, "hvac_action": "heating"}
+    )
+    house.hass.states.async_set(
+        "climate.hall", "heat_cool", {"target_temp_low": 19, "target_temp_high": 25, "current_temperature": 21}
+    )
+    asked = []
+
+    async def set_entity(room, entity_id, action, **more):
+        asked.append((room, entity_id, action, more.get("label")))
+        return {"ok": True}
+
+    with patch.object(SiriBridge, "_offered", lambda self: (DEVICES + MORE, [])):
+        await _call(house, "siri_turn_on")
+    bridge = house.hass.data[DATA_SIRI]
+    shade, stat, zone = (bridge._accessories[e] for e in (SHADE, STAT, "climate.hall"))
+    assert shade.chars["CurrentPosition"].value == 100 and shade.chars["PositionState"].value == 2
+    assert stat.chars["TargetHeatingCoolingState"].value == 1
+    assert stat.chars["CurrentHeatingCoolingState"].value == 1
+    assert stat.chars["TargetTemperature"].value == pytest.approx(22.2)
+    assert stat.chars["CurrentTemperature"].value == pytest.approx(20.0)
+    assert zone.chars["TargetHeatingCoolingState"].value == 3
+    assert zone.chars["HeatingThresholdTemperature"].value == 19
+    assert zone.chars["CoolingThresholdTemperature"].value == 25
+
+    with patch.object(bridge.scheduler, "async_set_entity", set_entity):
+        shade.service.setter_callback({"TargetPosition": 30})
+        stat.service.setter_callback({"TargetTemperature": 21.1})
+        stat.service.setter_callback({"TargetHeatingCoolingState": 2})
+        zone.service.setter_callback({"HeatingThresholdTemperature": 20})
+        await house.hass.async_block_till_done()
+    assert asked[0] == ("den", SHADE, {"position": 30}, "Set by voice (Siri)")
+    assert asked[1][2]["set"][0]["data"] == {"temperature": 70}
+    assert asked[2][2]["set"][0]["data"] == {"hvac_mode": "cool"}
+    assert asked[3][2]["set"][0]["data"] == {"target_temp_low": 20, "target_temp_high": 25}
+
+    # HomeKit is told as they change; a shade on its way shows where it was sent.
+    house.hass.states.async_set(SHADE, "closing", {"current_position": 80})
+    house.hass.states.async_set(STAT, "cool", {"temperature": 75, "current_temperature": 78, "hvac_action": "cooling"})
+    await house.hass.async_block_till_done()
+    assert shade.chars["PositionState"].value == 0 and shade.chars["TargetPosition"].value == 30
+    assert stat.chars["TargetHeatingCoolingState"].value == 2
+    assert stat.chars["TargetTemperature"].value == pytest.approx(23.9)
+    house.hass.states.async_set(SHADE, "open", {"current_position": 30})
+    await house.hass.async_block_till_done()
+    assert shade.chars["PositionState"].value == 2 and shade.chars["TargetPosition"].value == 30
+
+    # On Shabbos nothing reaches the house.
+    bridge.rest = {"resting": True, "until": dt_util.now() + timedelta(hours=20), "starts": None}
+    asked.clear()
+    with patch.object(bridge.scheduler, "async_set_entity", set_entity):
+        with pytest.raises(Refused):
+            stat.service.setter_callback({"TargetTemperature": 25})
+        await house.hass.async_block_till_done()
+    assert asked == []

@@ -350,9 +350,13 @@ class SiriBridge:
             # What was written is put back, so the Home app does not show it as done.
             self.hass.loop.call_soon(self.show, entity_id)
             raise Refused("It is Shabbos or Yom Tov")
-        action = siri.asked(device, values)
+        state = self.hass.states.get(entity_id)
+        action = siri.asked(device, values, state.attributes if state else {})
         if action is None:
             return
+        accessory = self._accessories.get(entity_id)
+        if accessory is not None:
+            accessory.going_to = values.get("TargetPosition")
         self.hass.async_create_task(self._async_set(device, action))
 
     async def _async_set(self, device: dict[str, Any], action: dict[str, Any]) -> None:
@@ -364,6 +368,9 @@ class SiriBridge:
             _LOGGER.warning("A command from Siri for %s was not carried out: %s", entity_id, err)
             ok = False
         if not ok:
+            accessory = self._accessories.get(entity_id)
+            if accessory is not None:
+                accessory.going_to = None
             self.show(entity_id)
 
     @callback
@@ -381,16 +388,29 @@ class SiriBridge:
 def _device_class() -> type:
     """The accessory of one device. Made here, so HAP-python is needed only once the bridge is on."""
     from pyhap.accessory import Accessory
-    from pyhap.const import CATEGORY_LIGHTBULB, CATEGORY_SWITCH
+    from pyhap.const import (
+        CATEGORY_LIGHTBULB,
+        CATEGORY_SWITCH,
+        CATEGORY_THERMOSTAT,
+        CATEGORY_WINDOW_COVERING,
+    )
+
+    categories = {
+        siri.LIGHT: CATEGORY_LIGHTBULB,
+        siri.SHADE: CATEGORY_WINDOW_COVERING,
+        siri.THERMOSTAT: CATEGORY_THERMOSTAT,
+    }
 
     class Device(Accessory):
-        """One light or switch of the house, as HomeKit sees it."""
+        """One light, switch, shade or thermostat of the house, as HomeKit sees it."""
 
         def __init__(self, driver: Any, owner: SiriBridge, device: dict[str, Any], aid: int) -> None:
             super().__init__(driver, homekit_name(siri.named(device), device["entity_id"]), aid=aid)
             self.owner = owner
             self.device = device
-            self.category = CATEGORY_LIGHTBULB if device["kind"] == siri.LIGHT else CATEGORY_SWITCH
+            self.category = categories.get(device["kind"], CATEGORY_SWITCH)
+            # Where a shade was last sent, while it is on its way.
+            self.going_to: Any = None
             self.set_info_service(
                 manufacturer="Ryton Home",
                 model=device["kind"].capitalize(),
@@ -399,18 +419,56 @@ def _device_class() -> type:
             )
             state = owner.hass.states.get(device["entity_id"])
             first = siri.shows(device, state.state if state else None, state.attributes if state else {})
-            if device["kind"] == siri.LIGHT:
-                names = ["Brightness"] if device.get("dimmable") else []
-                self.service = self.add_preload_service("Lightbulb", chars=names)
+            if device["kind"] == siri.SHADE:
+                self.service = self.add_preload_service("WindowCovering")
+                self.chars = {
+                    name: self.service.configure_char(name, value=value) for name, value in first.items()
+                }
+            elif device["kind"] == siri.THERMOSTAT:
+                self._thermostat(first)
             else:
-                self.service = self.add_preload_service("Switch")
-            self.chars = {"On": self.service.configure_char("On", value=first["On"])}
-            if device["kind"] == siri.LIGHT and device.get("dimmable"):
-                self.chars["Brightness"] = self.service.configure_char(
-                    "Brightness", value=first.get("Brightness", 100)
-                )
+                if device["kind"] == siri.LIGHT:
+                    names = ["Brightness"] if device.get("dimmable") else []
+                    self.service = self.add_preload_service("Lightbulb", chars=names)
+                else:
+                    self.service = self.add_preload_service("Switch")
+                self.chars = {"On": self.service.configure_char("On", value=first["On"])}
+                if device["kind"] == siri.LIGHT and device.get("dimmable"):
+                    self.chars["Brightness"] = self.service.configure_char(
+                        "Brightness", value=first.get("Brightness", 100)
+                    )
             # Everything written in one request comes together.
             self.service.setter_callback = self._written
+
+        def _thermostat(self, first: dict[str, Any]) -> None:
+            """A thermostat: only the modes it has, and its own limits, in °C."""
+            device = self.device
+            ends = [name for name in ("HeatingThresholdTemperature", "CoolingThresholdTemperature") if name in first]
+            self.service = self.add_preload_service("Thermostat", chars=ends)
+            names = {0: "Off", 1: "Heat", 2: "Cool", 3: "Auto"}
+            lowest, highest = siri.limits(device)
+            within = {"minValue": lowest, "maxValue": highest, "minStep": 0.1}
+            self.chars = {
+                "CurrentHeatingCoolingState": self.service.configure_char(
+                    "CurrentHeatingCoolingState", value=first["CurrentHeatingCoolingState"]
+                ),
+                "TargetHeatingCoolingState": self.service.configure_char(
+                    "TargetHeatingCoolingState",
+                    valid_values={names[number]: number for number in device["modes"]},
+                    value=first["TargetHeatingCoolingState"],
+                ),
+                "CurrentTemperature": self.service.configure_char(
+                    "CurrentTemperature", value=first["CurrentTemperature"]
+                ),
+                "TargetTemperature": self.service.configure_char(
+                    "TargetTemperature", properties=within, value=first["TargetTemperature"]
+                ),
+            }
+            for name in ends:
+                self.chars[name] = self.service.configure_char(name, properties=within, value=first[name])
+            self.service.configure_char(
+                "TemperatureDisplayUnits", value=1 if device.get("fahrenheit") else 0
+            )
 
         @property
         def available(self) -> bool:
@@ -424,6 +482,11 @@ def _device_class() -> type:
             values = siri.shows(
                 self.device, state.state if state else None, state.attributes if state else {}
             )
+            moving = values.get("PositionState") in (0, 1)
+            if moving and self.going_to is not None:
+                values["TargetPosition"] = self.going_to
+            elif not moving:
+                self.going_to = None
             for name, value in values.items():
                 char = self.chars.get(name)
                 if char is not None:
