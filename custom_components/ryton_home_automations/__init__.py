@@ -492,8 +492,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             allowed = user is None or user.is_admin
         if not allowed:
             raise ServiceValidationError("Only an owner of the home can hide a device from voice control")
+        await scheduler.async_set_hidden_from_voice(call.data["entity_id"], call.data["hidden"])
         # The bridge offers its devices anew a little later, without the one hidden.
-        await hass.data[DATA_SIRI].async_choose_device(call.data["entity_id"], not call.data["hidden"])
+        bridge = hass.data.get(DATA_SIRI)
+        if bridge is not None:
+            bridge._offer_soon()
         return {"entity_id": call.data["entity_id"], "hidden": call.data["hidden"]}
 
     async def handle_set_entity_room(call: ServiceCall) -> ServiceResponse:

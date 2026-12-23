@@ -321,11 +321,17 @@ async def test_a_device_hidden_from_voice_control_is_not_offered(house):
         assert lights == {"id": "lights", "name": "Lights", "on": False, "devices": 1, "in": 0}
         assert bridge._offered()[0] == []
         status = await bridge.async_choose_device(DEN, True)
-        assert scheduler.voice_added == [DEN] and scheduler.hidden_from_voice == []
+        assert scheduler.siri_added == [DEN] and scheduler.siri_left_out == []
         assert status["choices"]["devices"][0]["on"] is True
         assert [device["entity_id"] for device in bridge._offered()[0]] == [DEN]
         # Taken out again, it is simply no longer added.
         await bridge.async_choose_device(DEN, False)
-        assert scheduler.voice_added == [] and scheduler.hidden_from_voice == []
+        assert scheduler.siri_added == [] and scheduler.siri_left_out == []
         await bridge.async_choose_category("lights", True)
+        assert [device["entity_id"] for device in bridge._offered()[0]] == [DEN]
+        # Siri's own choice comes before the home's hiding from voice control.
+        await _call(house, "set_entity_voice", entity_id=DEN, hidden=True)
+        assert bridge._offered()[0] == []
+        await bridge.async_choose_device(DEN, True)
+        assert scheduler.siri_added == [DEN] and scheduler.hidden_from_voice == [DEN]
         assert [device["entity_id"] for device in bridge._offered()[0]] == [DEN]

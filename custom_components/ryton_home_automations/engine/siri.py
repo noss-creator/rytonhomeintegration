@@ -85,7 +85,7 @@ def kind_of(entity_id: str) -> str | None:
     return _KINDS.get(entity_id.split(".", 1)[0])
 
 
-# The categories an owner chooses from for voice control, in the order shown.
+# The categories an owner chooses from for Siri, in the order shown.
 CATEGORIES = (
     ("lights", "Lights"),
     ("switches", "Switches"),
@@ -119,18 +119,28 @@ def is_chosen(
     categories: Iterable[str] | None,
     added: Iterable[str] = (),
     left_out: Iterable[str] = (),
+    hidden: Iterable[str] = (),
 ) -> bool:
-    """Whether an owner's choices have a device in voice control.
+    """Whether an owner's choices for Siri have a device offered to Apple's Home.
+
+    These choices are Siri's own, made because Apple's Home takes only 149
+    devices from one bridge, and they come before the home's setting that
+    hides a device from voice control (Nosson, 23 December 2026: "this is
+    siri specific and overrides the setting due to the 149 limit").
 
     ``categories`` are the categories ticked, or None where none was ever
     chosen: then every category is in, as every house starts (Nosson, 22
     December 2026: "everything should be on by default"). ``left_out`` are
-    the devices taken out of a ticked category, and ``added`` those put in
-    from a category that is not ticked (Nosson, 23 December 2026).
+    the devices taken out for Siri one by one and ``added`` those put in one
+    by one: either is the last word for its device. For any other device,
+    its category has to be ticked, and it is out where the home hides it
+    from voice control (``hidden``).
     """
     if entity_id in set(left_out):
         return False
-    return categories is None or category in set(categories) or entity_id in set(added)
+    if entity_id in set(added):
+        return True
+    return (categories is None or category in set(categories)) and entity_id not in set(hidden)
 
 
 def chosen(
@@ -138,11 +148,12 @@ def chosen(
     categories: Iterable[str] | None,
     added: Iterable[str] = (),
     left_out: Iterable[str] = (),
+    hidden: Iterable[str] = (),
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Of every device that could be offered, those chosen, and those left out for want of room."""
     kept = [
         dict(device) for device in devices
-        if is_chosen(device["entity_id"], category_of(device), categories, added, left_out)
+        if is_chosen(device["entity_id"], category_of(device), categories, added, left_out, hidden)
     ]
     return kept[:MAX_DEVICES], [device["entity_id"] for device in kept[MAX_DEVICES:]]
 
@@ -152,6 +163,7 @@ def choices(
     categories: Iterable[str] | None,
     added: Iterable[str] = (),
     left_out: Iterable[str] = (),
+    hidden: Iterable[str] = (),
 ) -> dict[str, Any]:
     """The owner's choices set out for the app: each category, then each device with whether it is in."""
     rows = [
@@ -160,7 +172,7 @@ def choices(
             "name": device.get("name") or device["entity_id"],
             "room": device.get("room_name") or "",
             "category": category_of(device),
-            "on": is_chosen(device["entity_id"], category_of(device), categories, added, left_out),
+            "on": is_chosen(device["entity_id"], category_of(device), categories, added, left_out, hidden),
         }
         for device in devices
     ]

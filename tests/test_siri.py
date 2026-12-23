@@ -439,8 +439,9 @@ def test_an_owner_chooses_categories_and_single_devices():
     assert ids(siri.chosen(every, ["lights"], ["cover.gate"])) == ["cover.gate", "light.yard"]
     # A ticked category with one device taken out.
     assert ids(siri.chosen(every, ["doors"], (), ["cover.garage"])) == ["cover.gate"]
-    # Taken out wins over added.
-    assert ids(siri.chosen(every, [], ["cover.gate"], ["cover.gate"])) == []
+    # Hidden from voice control by the home: out, unless Siri's own choice puts it in.
+    assert ids(siri.chosen(every, ["lights", "doors"], (), (), ["light.yard"])) == ["cover.gate", "cover.garage"]
+    assert "light.yard" in ids(siri.chosen(every, ["doors"], ["light.yard"], (), ["light.yard"]))
     told = siri.choices(every, ["doors", "sensors"], (), ["cover.garage"])
     by_id = {category["id"]: category for category in told["categories"]}
     assert by_id["doors"] == {"id": "doors", "name": "Gates and garage doors", "on": True, "devices": 2, "in": 1}

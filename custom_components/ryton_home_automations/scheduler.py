@@ -197,10 +197,12 @@ class Scheduler:
         self.hidden_in_app: dict[str, Any] = app_hidden.clean(None)
         # The entities an owner keeps out of voice control (Siri, and Google and Alexa later).
         self.hidden_from_voice: list[str] = []
-        # The categories ticked for voice control (None: never chosen, so all of
-        # them), and the devices put in from a category that is not ticked.
-        self.voice_categories: list[str] | None = None
-        self.voice_added: list[str] = []
+        # Siri's own choices, for Apple's limit of 149 devices: the categories
+        # ticked (None: never chosen, so all of them), and the devices put in
+        # or taken out one by one, which come before everything else.
+        self.siri_categories: list[str] | None = None
+        self.siri_added: list[str] = []
+        self.siri_left_out: list[str] = []
         self._cover_watch: CALLBACK_TYPE | None = None
         self._cover_timers: dict[str, CALLBACK_TYPE] = {}
         # Climate, which is no part of a day's list.
@@ -335,9 +337,10 @@ class Scheduler:
         self.hidden_in_app = app_hidden.clean(kept.get("hidden_in_app"))
         voice = kept.get("hidden_from_voice")
         self.hidden_from_voice = sorted({e for e in voice if isinstance(e, str)}) if isinstance(voice, list) else []
-        ticked, added = kept.get("voice_categories"), kept.get("voice_added")
-        self.voice_categories = sorted({c for c in ticked if isinstance(c, str)}) if isinstance(ticked, list) else None
-        self.voice_added = sorted({e for e in added if isinstance(e, str)}) if isinstance(added, list) else []
+        ticked, added, out = kept.get("siri_categories"), kept.get("siri_added"), kept.get("siri_left_out")
+        self.siri_categories = sorted({c for c in ticked if isinstance(c, str)}) if isinstance(ticked, list) else None
+        self.siri_added = sorted({e for e in added if isinstance(e, str)}) if isinstance(added, list) else []
+        self.siri_left_out = sorted({e for e in out if isinstance(e, str)}) if isinstance(out, list) else []
         self._watch_covers()
         await self.climate.async_load()
 
@@ -361,8 +364,9 @@ class Scheduler:
                 "keep_open": self.keep_open,
                 "hidden_in_app": self.hidden_in_app,
                 "hidden_from_voice": self.hidden_from_voice,
-                "voice_categories": self.voice_categories,
-                "voice_added": self.voice_added,
+                "siri_categories": self.siri_categories,
+                "siri_added": self.siri_added,
+                "siri_left_out": self.siri_left_out,
                 "changes": self.changes,
             }
         )
@@ -1750,22 +1754,35 @@ class Scheduler:
         await self._async_save_changes()
         self._lists_changed()
 
-    async def async_set_voice_choices(
-        self, categories: list[str] | None, added: list[str], left_out: list[str]
-    ) -> None:
-        """An owner's choice of what is in voice control (Nosson, 22 and 23 December 2026).
+    async def async_set_hidden_from_voice(self, entity_id: str, hidden: bool) -> None:
+        """Keep an entity out of voice control, or offer it again (Nosson, 22 December 2026).
 
-        The categories ticked (None: all of them, as every house starts), the
-        devices put in from a category that is not ticked, and those taken
-        out. It is for the whole home and has no end date. Nothing else
-        changes: the app still lists each device and the schedule still sets
-        it (rule 10).
+        Every device is offered to voice unless an owner hides it here. It is
+        for the whole home and every assistant, and has no end date. Nothing
+        else changes: the app still lists the device and the schedule still
+        sets it (rule 10).
         """
-        self.voice_categories = sorted(set(categories)) if categories is not None else None
-        self.voice_added = sorted(set(added))
-        self.hidden_from_voice = sorted(set(left_out))
+        kept = set(self.hidden_from_voice)
+        (kept.add if hidden else kept.discard)(entity_id)
+        self.hidden_from_voice = sorted(kept)
         await self._async_save_changes()
         self._lists_changed()
+
+    async def async_set_siri_choices(
+        self, categories: list[str] | None, added: list[str], left_out: list[str]
+    ) -> None:
+        """An owner's choice of what Siri gets (Nosson, 23 December 2026).
+
+        Siri's own, because Apple's Home takes only 149 devices from one
+        bridge: the categories ticked (None: all of them, as every house
+        starts), and the devices put in or taken out one by one, which come
+        before the home's setting that hides a device from voice control.
+        It has no end date.
+        """
+        self.siri_categories = sorted(set(categories)) if categories is not None else None
+        self.siri_added = sorted(set(added))
+        self.siri_left_out = sorted(set(left_out))
+        await self._async_save_changes()
 
     async def async_set_auto_close(self, on: bool) -> None:
         """The client's switch for the whole house. It has no end date.

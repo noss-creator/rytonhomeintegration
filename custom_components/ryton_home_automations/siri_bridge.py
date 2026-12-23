@@ -201,11 +201,13 @@ class SiriBridge:
         """The devices offered: of all that could be, those an owner's choices have in."""
         return siri.chosen(self._could_offer(), *self._choices())
 
-    def _choices(self) -> tuple[list[str] | None, list[str], list[str]]:
+    def _choices(self) -> tuple[list[str] | None, list[str], list[str], list[str]]:
+        """Siri's own choices, and then what the home hides from voice control."""
         scheduler = self.scheduler
         return (
-            getattr(scheduler, "voice_categories", None),
-            list(getattr(scheduler, "voice_added", None) or ()),
+            getattr(scheduler, "siri_categories", None),
+            list(getattr(scheduler, "siri_added", None) or ()),
+            list(getattr(scheduler, "siri_left_out", None) or ()),
             list(getattr(scheduler, "hidden_from_voice", None) or ()),
         )
 
@@ -230,26 +232,24 @@ class SiriBridge:
         return siri.offered(floors, left_out, classes, self._sensors(listed), limit=None)[0]
 
     async def async_choose_category(self, category: str, on: bool) -> dict[str, Any]:
-        """Tick a category for voice control, or untick it. The single devices chosen stay as they are."""
-        categories, added, left_out = self._choices()
+        """Tick a category for Siri, or untick it. The single devices chosen stay as they are."""
+        categories, added, left_out, _hidden = self._choices()
         ticked = {c for c, _name in siri.CATEGORIES} if categories is None else set(categories)
         (ticked.add if on else ticked.discard)(category)
-        await self.scheduler.async_set_voice_choices(sorted(ticked), added, left_out)
+        await self.scheduler.async_set_siri_choices(sorted(ticked), added, left_out)
         self._offer_soon()
         return self.status()
 
     async def async_choose_device(self, entity_id: str, on: bool) -> dict[str, Any]:
-        """Put one device in voice control, or take it out, whatever its category."""
-        categories, added, left_out = self._choices()
+        """Put one device in for Siri, or take it out, whatever its category and the home's own hiding."""
+        categories, added, left_out, hidden = self._choices()
         device = next((d for d in self._could_offer() if d["entity_id"] == entity_id), None)
         category = siri.category_of(device) if device else None
-        ticked = categories is None or category in categories
         added_now, out_now = set(added) - {entity_id}, set(left_out) - {entity_id}
-        if on and not ticked:
-            added_now.add(entity_id)
-        if not on and (ticked or device is None):
-            out_now.add(entity_id)
-        await self.scheduler.async_set_voice_choices(categories, sorted(added_now), sorted(out_now))
+        # Kept only where it differs from what the device would be without it.
+        if on != siri.is_chosen(entity_id, category, categories, (), (), hidden):
+            (added_now if on else out_now).add(entity_id)
+        await self.scheduler.async_set_siri_choices(categories, sorted(added_now), sorted(out_now))
         self._offer_soon()
         return self.status()
 
