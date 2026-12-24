@@ -300,11 +300,21 @@ def _away_on(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any
         return {"say": "Vacation mode is already on."}
     motzei = given.get("until") == "motzei"
     until = "until an hour after Shabbos or Yom Tov ends" if motzei else "with no end date"
+    run, running = "off", "with everything off"
+    if given.get("preset"):
+        # A preset the home has, by its id.
+        preset = next(
+            (one for one in view.get("presets") or () if isinstance(one, Mapping) and one.get("id") == given["preset"]),
+            None,
+        )
+        if preset is None:
+            return {"say": "Your home has no such away preset."}
+        run, running = str(preset["id"]), f"running {preset.get('name') or preset['id']}"
     return {
-        "confirm": f"Turn on vacation mode, with everything off, {until}?",
+        "confirm": f"Turn on vacation mode, {running}, {until}?",
         "service": "start_away",
-        "data": {"run": "off", "until": "motzei" if motzei else "none"},
-        "say": f"Vacation mode is on, {until}.",
+        "data": {"run": run, "until": "motzei" if motzei else "none"},
+        "say": f"Vacation mode is on, {running}, {until}." if run != "off" else f"Vacation mode is on, {until}.",
     }
 
 
@@ -420,6 +430,248 @@ def _warmer(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]
     return {"service": "set_climate", "data": {"button": new}, "say": said}
 
 
+def _listed(names: list[str], most: int = 6) -> str:
+    """"A, B and C", cut to what is easily heard, with how many more there are."""
+    more = len(names) - most
+    names = names[:most]
+    if more > 0:
+        return f"{', '.join(names)}, and {more} more"
+    if len(names) < 2:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _day_of(given: Mapping[str, Any], view: Mapping[str, Any], today: date) -> tuple[date, Mapping[str, Any] | None]:
+    which = today + timedelta(days=1) if given.get("day") == "tomorrow" else today
+    listed = next(
+        (day for day in view.get("days") or () if isinstance(day, Mapping) and day.get("date") == which.isoformat()),
+        None,
+    )
+    return which, listed
+
+
+def _schedule(given: Mapping[str, Any], view: Mapping[str, Any], today: date) -> dict[str, Any]:
+    """What runs today or tomorrow, and when; or only what is still to run today."""
+    which, listed = _day_of(given, view, today)
+    if listed is None:
+        return {"say": "Your home could not read that day's schedule."}
+    word = "tomorrow" if which != today else "today"
+    runs = [
+        one
+        for one in listed.get("automations") or ()
+        # A room's own time is part of its automation, which is said once.
+        if isinstance(one, Mapping) and not one.get("part_of") and clock(one.get("time"))
+    ]
+    if given.get("next"):
+        coming = [one for one in runs if not one.get("past")]
+        if not coming:
+            return {"say": "Nothing more is scheduled today."}
+        return {"say": f"Next is {coming[0].get('name')}, at {clock(coming[0]['time'])}."}
+    if not runs:
+        return {"say": f"Nothing is scheduled {word}."}
+    said = _listed([f"{one.get('name')} at {clock(one['time'])}" for one in runs], 8)
+    return {"say": f"{word.capitalize()}, {listed.get('day_name') or 'the schedule'}, runs {said}."}
+
+
+def _degrees(view: Mapping[str, Any], value: Any) -> str | None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    return f"{round(value)} degrees"
+
+
+def _climate(view: Mapping[str, Any], today: date) -> dict[str, Any]:
+    """Climate for the whole home: outdoors, fine tuning, warmer mornings, what is paused."""
+    climate = view.get("climate")
+    if not isinstance(climate, Mapping):
+        return {"say": "Your home does not run climate."}
+    parts = []
+    outdoor = _degrees(view, climate.get("outdoor"))
+    if outdoor:
+        parts.append(f"It is {outdoor} outdoors.")
+    client = climate.get("client") if isinstance(climate.get("client"), Mapping) else {}
+    button = client.get("house_button") if isinstance(client.get("house_button"), int) else 0
+    if button:
+        parts.append(f"Your home is set {abs(button)} degree{'' if abs(button) == 1 else 's'} {'cooler' if button < 0 else 'warmer'}.")
+    if client.get("wake_up"):
+        parts.append("Warmer mornings are on.")
+    devices = [one for one in climate.get("devices") or () if isinstance(one, Mapping)]
+    paused = [str(one.get("name")) for one in devices if one.get("state") in ("paused", "suspended")]
+    if paused:
+        parts.append(f"Paused: {_listed(paused)}.")
+    else:
+        parts.append("Nothing is paused.")
+    return {"say": " ".join(parts)}
+
+
+def _outdoor(view: Mapping[str, Any]) -> dict[str, Any]:
+    climate = view.get("climate")
+    outdoor = _degrees(view, climate.get("outdoor")) if isinstance(climate, Mapping) else None
+    if outdoor is None:
+        return {"say": "Your home has no outdoor temperature to read."}
+    return {"say": f"It is {outdoor} outdoors."}
+
+
+def _room_devices(view: Mapping[str, Any], room: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    climate = view.get("climate")
+    if not isinstance(climate, Mapping):
+        return []
+    return [one for one in climate.get("devices") or () if isinstance(one, Mapping) and one.get("room") == room["id"]]
+
+
+def _room_climate(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    """What climate has a room set to."""
+    room = _room(view, given.get("room"))
+    if room is None:
+        return {"say": "Your home has no such room."}
+    name = room.get("name") or room["id"]
+    devices = _room_devices(view, room)
+    if not devices:
+        return {"say": f"{name} has no climate."}
+    said = []
+    for one in devices[:3]:
+        if one.get("state") in ("paused", "suspended"):
+            said.append(f"{one.get('name')} is paused.")
+            continue
+        if one.get("state") == "away":
+            said.append(f"{one.get('name')} is on the away setting.")
+            continue
+        heat, cool = _degrees(view, one.get("heat")), _degrees(view, one.get("cool"))
+        if heat and cool:
+            said.append(f"{one.get('name')} heats to {heat} and cools to {cool}.")
+        elif heat or cool:
+            said.append(f"{one.get('name')} {'heats' if heat else 'cools'} to {heat or cool}.")
+        elif one.get("text"):
+            said.append(f"{one.get('name')}: {one['text']}.")
+    return {"say": " ".join(said) or f"{name} has nothing to say about its climate just now."}
+
+
+def _climate_pause(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    """Pause a room's climate devices until they are resumed, or resume them."""
+    room = _room(view, given.get("room"))
+    if room is None:
+        return {"say": "Your home has no such room."}
+    name = room.get("name") or room["id"]
+    devices = [one for one in _room_devices(view, room) if one.get("entity")]
+    if not devices:
+        return {"say": f"{name} has no climate."}
+    resume = bool(given.get("resume"))
+    held = [one for one in devices if one.get("state") in ("paused", "suspended")]
+    mine = held if resume else [one for one in devices if one.get("state") != "suspended"]
+    if not mine:
+        return {"say": f"Climate in {name} is {'not paused' if resume else 'already paused'}."}
+    calls = [
+        {"service": "resume_climate" if resume else "suspend_climate", "data": {"entity_id": one["entity"]}}
+        for one in mine
+    ]
+    return {
+        "before": calls[:-1],
+        **calls[-1],
+        "say": f"Climate in {name} is {'resumed' if resume else 'paused until you resume it'}.",
+    }
+
+
+def _wake_up(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    climate = view.get("climate")
+    if not isinstance(climate, Mapping):
+        return {"say": "Your home does not run climate."}
+    on = not given.get("off")
+    client = climate.get("client") if isinstance(climate.get("client"), Mapping) else {}
+    if bool(client.get("wake_up")) == on:
+        return {"say": f"Warmer mornings are already {'on' if on else 'off'}."}
+    return {"service": "set_climate", "data": {"wake_up": on}, "say": f"Warmer mornings are {'on' if on else 'off'}."}
+
+
+def _history(view: Mapping[str, Any], today: date) -> dict[str, Any]:
+    """The last thing that ran, and whether anything did not reach its state."""
+    lines = [one for one in view.get("history") or () if isinstance(one, Mapping) and one.get("name")]
+    if not lines:
+        return {"say": "Nothing has run yet."}
+    last = lines[0]
+    when = _when(last.get("at"), today)
+    said = f"The last to run was {last['name']}{f', {when}' if when else ''}."
+    failing = [str(name) for name in last.get("failing") or () if isinstance(name, str)]
+    if last.get("error"):
+        said += " It had a problem. Open Ryton Home to see it."
+    elif failing:
+        said += f" {len(failing)} device{'' if len(failing) == 1 else 's'} did not reach {'its' if len(failing) == 1 else 'their'} state: {_listed(failing, 4)}."
+    else:
+        said += " Everything was set."
+    return {"say": said}
+
+
+def _room_schedule(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    """A room's schedule: whether it is on, or switching it off (asked back first) or on, with no end."""
+    room = _room(view, given.get("room"))
+    if room is None:
+        return {"say": "Your home has no such room."}
+    name = room.get("name") or room["id"]
+    off = room["id"] in (view.get("rooms_off") or ())
+    to = given.get("to")
+    if to not in ("on", "off"):
+        return {"say": f"The schedule in {name} is {'off' if off else 'on'}."}
+    if (to == "off") == off:
+        return {"say": f"The schedule in {name} is already {to}."}
+    planned: dict[str, Any] = {
+        "service": "set_room_scheduling",
+        "data": {"room": room["id"], "scheduling": to},
+        "say": f"The schedule in {name} is {to}.",
+    }
+    if to == "off":
+        planned["confirm"] = f"Turn off the schedule in {name}, until you turn it back on?"
+    return planned
+
+
+def _sunday(given: Mapping[str, Any], view: Mapping[str, Any], today: date) -> dict[str, Any]:
+    """Run today or tomorrow as Sunday (on a Friday, Sunday's Morning), or go back. Asked back first."""
+    which, listed = _day_of(given, view, today)
+    if listed is None:
+        return {"say": "Your home could not read that day's schedule."}
+    word = "tomorrow" if which != today else "today"
+    mine = [
+        change
+        for change in view.get("changes") or ()
+        if isinstance(change, Mapping)
+        and change.get("kind") == "day_as"
+        and change.get("day") == "sunday"
+        and change.get("id")
+        and change.get("from") == which.isoformat() == change.get("until")
+    ]
+    if given.get("cancel"):
+        if not mine:
+            return {"say": f"{word.capitalize()} is not set to run as a holiday."}
+        return {"service": "remove_change", "data": {"id": mine[-1]["id"]}, "say": f"{word.capitalize()} is back to its usual schedule."}
+    if listed.get("as_sunday"):
+        return {"say": f"{word.capitalize()} already runs as a holiday."}
+    if not listed.get("can_be_sunday"):
+        return {"say": f"{word.capitalize()} is not a plain weekday, so it can't run as a holiday."}
+    what = "the late holiday morning" if which.weekday() == 4 else "the Sunday schedule"
+    return {
+        "confirm": f"Run {what} {word}?",
+        "service": "add_change",
+        "data": {"change": {"kind": "day_as", "day": "sunday", "from": which.isoformat(), "until": which.isoformat(), "days": "all"}},
+        "say": f"{word.capitalize()} will run {what}.",
+    }
+
+
+def _hagadol(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    """The Shabbos before Shabbos Hagadol run like Shabbos Hagadol, or back. Asked back first."""
+    week = view.get("before_hagadol")
+    if not isinstance(week, Mapping) or not week.get("from") or not week.get("shabbos"):
+        return {"say": "That is offered only in the week before the Shabbos before Shabbos Hagadol."}
+    if given.get("cancel"):
+        if not week.get("id"):
+            return {"say": "This Shabbos is a regular Shabbos."}
+        return {"service": "remove_change", "data": {"id": week["id"]}, "say": "This Shabbos is back to a regular Shabbos."}
+    if week.get("id"):
+        return {"say": "This Shabbos already runs like Shabbos Hagadol."}
+    return {
+        "confirm": "Run this Shabbos like Shabbos Hagadol?",
+        "service": "add_change",
+        "data": {"change": {"kind": "day_as", "day": "shabbos_hagadol", "from": week["from"], "until": week["shabbos"], "days": "all"}},
+        "say": "This Shabbos will run like Shabbos Hagadol.",
+    }
+
+
 # What can be asked, by name. A name that is not here is not understood.
 DOES = (
     "all_off",
@@ -435,6 +687,16 @@ DOES = (
     "day",
     "away",
     "changes",
+    "schedule",
+    "climate",
+    "outdoor",
+    "room_climate",
+    "climate_pause",
+    "wake_up",
+    "history",
+    "room_schedule",
+    "sunday",
+    "hagadol",
 )
 
 
@@ -472,6 +734,26 @@ def plan(do: Any, given: Mapping[str, Any], view: Mapping[str, Any], rest: Mappi
         return _away(view, today)
     if do == "changes":
         return _changes(view)
+    if do == "schedule":
+        return _schedule(given, view, today)
+    if do == "climate":
+        return _climate(view, today)
+    if do == "outdoor":
+        return _outdoor(view)
+    if do == "room_climate":
+        return _room_climate(given, view)
+    if do == "climate_pause":
+        return _climate_pause(given, view)
+    if do == "wake_up":
+        return _wake_up(given, view)
+    if do == "history":
+        return _history(view, today)
+    if do == "room_schedule":
+        return _room_schedule(given, view)
+    if do == "sunday":
+        return _sunday(given, view, today)
+    if do == "hagadol":
+        return _hagadol(given, view)
     return {"say": NOT_UNDERSTOOD}
 
 
@@ -494,6 +776,11 @@ def choices(view: Mapping[str, Any], today: date | None = None) -> dict[str, Any
             {"id": room["id"], "name": room.get("name") or room["id"]}
             for room in view.get("rooms") or ()
             if isinstance(room, Mapping) and room.get("id")
+        ],
+        "presets": [
+            {"id": preset["id"], "name": preset.get("name") or preset["id"]}
+            for preset in view.get("presets") or ()
+            if isinstance(preset, Mapping) and preset.get("id")
         ],
         "meals": [
             {

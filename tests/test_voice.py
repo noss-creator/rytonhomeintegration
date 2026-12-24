@@ -196,3 +196,131 @@ def test_a_degree_warmer_or_cooler_is_the_homes_fine_tuning():
     assert two["data"] == {"button": 0} and two["say"] == "Your home's fine tuning is back to 0."
     most = {**VIEW, "climate": {"button_most": 3, "client": {"house_button": 3}}}
     assert "service" not in plan("warmer", {}, most, REST)
+
+
+# --- more that can be asked (24 December 2026) --------------------------------
+
+MORE = {
+    **VIEW,
+    "days": [
+        {
+            "date": "2026-12-24",
+            "day_name": "Weekday",
+            "can_be_sunday": True,
+            "automations": [
+                {"id": "morning", "name": "Morning", "time": "07:00", "past": True},
+                {"id": "sunset", "name": "Sunset", "time": "16:38"},
+                {"id": "night#own:den", "name": "Night, Den", "time": "20:00", "part_of": "night"},
+                {"id": "night", "name": "Night", "time": "23:30"},
+            ],
+        },
+        {"date": "2026-12-25", "day_name": "Friday", "can_be_sunday": True, "automations": []},
+    ],
+    "presets": [{"id": "summer", "name": "Summer"}],
+    "rooms_off": ["kitchen"],
+    "before_hagadol": None,
+    "history": [
+        {"at": "2026-12-24T07:00+02:00", "name": "Morning", "failing": ["Den lamp", "Hall shade"]},
+        {"at": "2026-12-23T23:30+02:00", "name": "Night"},
+    ],
+    "climate": {
+        "outdoor": 41.4,
+        "client": {"house_button": -1, "wake_up": False},
+        "devices": [
+            {"entity": "climate.den", "name": "Den thermostat", "room": "den", "state": "in_use", "heat": 70, "cool": 76},
+            {"entity": "climate.den_ac", "name": "Den AC", "room": "den", "state": "paused"},
+        ],
+    },
+}
+
+
+def test_what_runs_today_and_what_is_next():
+    assert plan("schedule", {}, MORE, REST)["say"] == (
+        "Today, Weekday, runs Morning at 7:00 AM, Sunset at 4:38 PM and Night at 11:30 PM."
+    )
+    assert plan("schedule", {"next": True}, MORE, REST)["say"] == "Next is Sunset, at 4:38 PM."
+    assert plan("schedule", {"day": "tomorrow"}, MORE, REST)["say"] == "Nothing is scheduled tomorrow."
+    assert "service" not in plan("schedule", {}, MORE, REST)
+
+
+def test_climate_is_said_from_what_the_house_sends():
+    assert plan("outdoor", {}, MORE, REST)["say"] == "It is 41 degrees outdoors."
+    assert plan("outdoor", {}, VIEW, REST)["say"] == "Your home has no outdoor temperature to read."
+    assert plan("climate", {}, MORE, REST)["say"] == (
+        "It is 41 degrees outdoors. Your home is set 1 degree cooler. Paused: Den AC."
+    )
+    assert plan("room_climate", {"room": "den"}, MORE, REST)["say"] == (
+        "Den thermostat heats to 70 degrees and cools to 76 degrees. Den AC is paused."
+    )
+    assert plan("room_climate", {"room": "kitchen"}, MORE, REST)["say"] == "Kitchen has no climate."
+    assert plan("climate", {}, VIEW, REST)["say"] == "Your home does not run climate."
+
+
+def test_a_rooms_climate_is_paused_and_resumed_device_by_device():
+    pause = plan("climate_pause", {"room": "den"}, MORE, REST)
+    assert pause["before"] == [{"service": "suspend_climate", "data": {"entity_id": "climate.den"}}]
+    assert (pause["service"], pause["data"]) == ("suspend_climate", {"entity_id": "climate.den_ac"})
+    resume = plan("climate_pause", {"room": "den", "resume": True}, MORE, REST)
+    assert resume["before"] == [] and resume["data"] == {"entity_id": "climate.den_ac"}
+    assert resume["say"] == "Climate in Den is resumed."
+    assert "service" not in plan("climate_pause", {"room": "kitchen"}, MORE, REST)
+
+
+def test_warmer_mornings_on_and_off():
+    on = plan("wake_up", {}, MORE, REST)
+    assert (on["service"], on["data"], on["say"]) == ("set_climate", {"wake_up": True}, "Warmer mornings are on.")
+    assert plan("wake_up", {"off": True}, MORE, REST) == {"say": "Warmer mornings are already off."}
+
+
+def test_the_last_to_run_and_what_did_not_reach_its_state():
+    assert plan("history", {}, MORE, REST)["say"] == (
+        "The last to run was Morning, today at 7:00 AM. 2 devices did not reach their state: Den lamp and Hall shade."
+    )
+    assert plan("history", {}, VIEW, REST)["say"] == "Nothing has run yet."
+
+
+def test_a_rooms_schedule_goes_off_only_after_a_yes():
+    assert plan("room_schedule", {"room": "den"}, MORE, REST) == {"say": "The schedule in Den is on."}
+    off = plan("room_schedule", {"room": "den", "to": "off"}, MORE, REST)
+    assert off["confirm"] == "Turn off the schedule in Den, until you turn it back on?"
+    assert (off["service"], off["data"]) == ("set_room_scheduling", {"room": "den", "scheduling": "off"})
+    on = plan("room_schedule", {"room": "kitchen", "to": "on"}, MORE, REST)
+    assert "confirm" not in on and on["data"] == {"room": "kitchen", "scheduling": "on"}
+    assert plan("room_schedule", {"room": "kitchen", "to": "off"}, MORE, REST) == {
+        "say": "The schedule in Kitchen is already off."
+    }
+
+
+def test_a_weekday_run_as_sunday_and_a_fridays_holiday_morning():
+    today = plan("sunday", {}, MORE, REST)
+    assert today["confirm"] == "Run the Sunday schedule today?"
+    assert today["data"]["change"] == {
+        "kind": "day_as", "day": "sunday", "from": "2026-12-24", "until": "2026-12-24", "days": "all",
+    }
+    assert plan("sunday", {"day": "tomorrow"}, MORE, REST)["confirm"] == "Run the late holiday morning tomorrow?"
+    assert plan("sunday", {"cancel": True}, MORE, REST) == {"say": "Today is not set to run as a holiday."}
+    chosen = {**MORE, "changes": [{"id": "s1", "kind": "day_as", "day": "sunday", "from": "2026-12-24", "until": "2026-12-24"}]}
+    back = plan("sunday", {"cancel": True}, chosen, REST)
+    assert (back["service"], back["data"]) == ("remove_change", {"id": "s1"})
+    # A day that is not a plain weekday is not offered.
+    assert "service" not in plan("sunday", {}, VIEW, REST)
+
+
+def test_the_shabbos_before_shabbos_hagadol_only_in_its_week():
+    assert "service" not in plan("hagadol", {}, MORE, REST)
+    week = {**MORE, "before_hagadol": {"from": "2027-04-04", "shabbos": "2027-04-10", "id": None}}
+    chosen = plan("hagadol", {}, week, REST)
+    assert chosen["confirm"] == "Run this Shabbos like Shabbos Hagadol?"
+    assert chosen["data"]["change"] == {
+        "kind": "day_as", "day": "shabbos_hagadol", "from": "2027-04-04", "until": "2027-04-10", "days": "all",
+    }
+    done = {**week, "before_hagadol": {**week["before_hagadol"], "id": "h1"}}
+    assert plan("hagadol", {"cancel": True}, done, REST)["data"] == {"id": "h1"}
+
+
+def test_vacation_mode_can_run_a_preset_the_home_has():
+    summer = plan("away_on", {"preset": "summer"}, MORE, REST)
+    assert summer["confirm"] == "Turn on vacation mode, running Summer, with no end date?"
+    assert summer["data"] == {"run": "summer", "until": "none"}
+    assert plan("away_on", {"preset": "winter"}, MORE, REST) == {"say": "Your home has no such away preset."}
+    assert choices(MORE)["presets"] == [{"id": "summer", "name": "Summer"}]
