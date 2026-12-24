@@ -287,8 +287,155 @@ def _changes(view: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _time(text: Any) -> str | None:
+    """"16:05" where that is what was given, else nothing."""
+    if not isinstance(text, str) or clock(text) is None or len(text) < 5 or text[2] != ":":
+        return None
+    return text[:5]
+
+
+def _away_on(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    """Vacation mode on, everything off: with no end, or until Shabbos or Yom Tov is over. Asked back first."""
+    if view.get("away"):
+        return {"say": "Vacation mode is already on."}
+    motzei = given.get("until") == "motzei"
+    until = "until an hour after Shabbos or Yom Tov ends" if motzei else "with no end date"
+    return {
+        "confirm": f"Turn on vacation mode, with everything off, {until}?",
+        "service": "start_away",
+        "data": {"run": "off", "until": "motzei" if motzei else "none"},
+        "say": f"Vacation mode is on, {until}.",
+    }
+
+
+def _late_seuda(given: Mapping[str, Any], view: Mapping[str, Any], today: date) -> dict[str, Any]:
+    """A night party or a day party for one coming meal, until the time given."""
+    at = _time(given.get("at"))
+    if at is None:
+        return {"say": "Say what time it should run until."}
+    meals = [meal for meal in view.get("meals") or () if isinstance(meal, Mapping)]
+    wanted = [meal for meal in meals if meal.get("meal") == (given.get("meal") or "night")]
+    if given.get("date"):
+        wanted = [meal for meal in wanted if meal.get("date") == given["date"]]
+    if not wanted:
+        return {"say": "That meal is not coming up in the next week."}
+    meal = wanted[0]
+    kind = {"night": "simcha", "day": "day_party"}.get(str(meal.get("meal")))
+    if kind is None:
+        return {"say": "A late seuda is for a night meal or a day meal."}
+    if not view.get("simcha_rooms" if kind == "simcha" else "day_party_rooms"):
+        return {"say": "Your home has no party rooms set up for that."}
+    name = str(meal.get("name") or meal.get("meal"))
+    said = name if name.lower().startswith("friday") else f"{name}, {day_words(meal.get('date'), today)}"
+    # One already on for that date gives way to the new time.
+    before = [
+        {"service": "remove_change", "data": {"id": change["id"]}}
+        for change in view.get("changes") or ()
+        if isinstance(change, Mapping)
+        and change.get("kind") == kind
+        and change.get("id")
+        and str(change.get("from")) <= str(meal["date"]) <= str(change.get("until"))
+        and change.get("from") == change.get("until")
+    ]
+    return {
+        "before": before,
+        "service": "add_change",
+        "data": {
+            "change": {"kind": kind, "at": at, "from": meal["date"], "until": meal["date"], "days": "all"}
+        },
+        "say": f"Late seuda for {said}, until {clock(at)}.",
+    }
+
+
+def _early_shabbos(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    """Shabbos early this week at the time given, or back to a regular week."""
+    shabbos = view.get("shabbos")
+    if not isinstance(shabbos, Mapping) or not shabbos.get("date"):
+        return {"say": "Your home could not read this week's Shabbos just now."}
+    friday = str(shabbos["date"])
+    mine = [
+        change
+        for change in view.get("changes") or ()
+        if isinstance(change, Mapping)
+        and change.get("kind") == "shabbos"
+        and change.get("id")
+        and str(change.get("from")) <= friday <= str(change.get("until"))
+    ]
+    before = [{"service": "remove_change", "data": {"id": change["id"]}} for change in mine]
+    last = mine[-1] if mine else None
+    early = bool(shabbos.get("early")) if last is None else last.get("week") == "early"
+    if given.get("cancel"):
+        if not early:
+            return {"say": "Shabbos is not early this week."}
+        said = "Shabbos is back to its regular time this week."
+        if shabbos.get("early"):
+            # Early by the home's own rules: a regular week is a change of its own.
+            return {
+                "before": before,
+                "service": "add_change",
+                "data": {"change": {"kind": "shabbos", "week": "late", "from": friday, "until": friday, "days": "all"}},
+                "say": said,
+            }
+        return {"before": before[:-1], **before[-1], "say": said}
+    at = _time(given.get("at"))
+    if at is None:
+        return {"say": "Say what time Shabbos should start."}
+    lighting = str(shabbos.get("candle_lighting") or "")
+    lighting = lighting.split("T", 1)[1][:5] if "T" in lighting else lighting[:5]
+    if lighting and at >= lighting:
+        return {"say": f"Candle lighting this week is at {clock(lighting)}. An early Shabbos has to start before that."}
+    return {
+        "before": before,
+        "service": "add_change",
+        "data": {
+            "change": {
+                "kind": "shabbos",
+                "week": "early",
+                "start": {"kind": "clock", "at": at},
+                "from": friday,
+                "until": friday,
+                "days": "all",
+            }
+        },
+        "say": f"Shabbos will start at {clock(at)} this week.",
+    }
+
+
+def _warmer(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    """The whole home's fine tuning, a degree warmer or cooler."""
+    climate = view.get("climate")
+    if not isinstance(climate, Mapping):
+        return {"say": "Your home does not run climate."}
+    step = -1 if given.get("step") == "cooler" else 1
+    most = climate.get("button_most") if isinstance(climate.get("button_most"), int) else 3
+    client = climate.get("client") if isinstance(climate.get("client"), Mapping) else {}
+    now = client.get("house_button") if isinstance(client.get("house_button"), int) else 0
+    new = now + step
+    if abs(new) > most:
+        return {"say": f"Your home is already {most} degrees {'cooler' if step < 0 else 'warmer'}, the most it goes."}
+    if new == 0:
+        said = "Your home's fine tuning is back to 0."
+    else:
+        said = f"Your home is set {abs(new)} degree{'' if abs(new) == 1 else 's'} {'cooler' if new < 0 else 'warmer'}."
+    return {"service": "set_climate", "data": {"button": new}, "say": said}
+
+
 # What can be asked, by name. A name that is not here is not understood.
-DOES = ("all_off", "cancel_all_off", "end_away", "meal", "candle_lighting", "zman", "day", "away", "changes")
+DOES = (
+    "all_off",
+    "cancel_all_off",
+    "end_away",
+    "away_on",
+    "meal",
+    "late_seuda",
+    "early_shabbos",
+    "warmer",
+    "candle_lighting",
+    "zman",
+    "day",
+    "away",
+    "changes",
+)
 
 
 def plan(do: Any, given: Mapping[str, Any], view: Mapping[str, Any], rest: Mapping[str, Any]) -> dict[str, Any]:
@@ -307,6 +454,14 @@ def plan(do: Any, given: Mapping[str, Any], view: Mapping[str, Any], rest: Mappi
         return _end_away(view)
     if do == "meal":
         return _meal(given, view, today)
+    if do == "away_on":
+        return _away_on(given, view)
+    if do == "late_seuda":
+        return _late_seuda(given, view, today)
+    if do == "early_shabbos":
+        return _early_shabbos(given, view)
+    if do == "warmer":
+        return _warmer(given, view)
     if do == "candle_lighting":
         return _candle_lighting(view, rest, today)
     if do == "zman":

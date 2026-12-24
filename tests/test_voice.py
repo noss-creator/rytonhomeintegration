@@ -131,3 +131,68 @@ def test_the_phone_is_given_the_rooms_and_meals_to_offer_by_name():
         "date": "2026-12-25", "meal": "night", "name": "Friday night", "day": "tomorrow", "out": False,
     }
     assert found["meals"][1]["out"] is True
+
+
+def test_vacation_mode_on_is_said_back_first():
+    one = plan("away_on", {}, VIEW, REST)
+    assert one["confirm"] == "Turn on vacation mode, with everything off, with no end date?"
+    assert one["service"] == "start_away" and one["data"] == {"run": "off", "until": "none"}
+    two = plan("away_on", {"until": "motzei"}, VIEW, REST)
+    assert two["data"] == {"run": "off", "until": "motzei"}
+    assert "Shabbos or Yom Tov ends" in two["confirm"]
+    on = {**VIEW, "away": {"name": "Everything off", "by": "client"}}
+    assert plan("away_on", {}, on, REST) == {"say": "Vacation mode is already on."}
+
+
+def test_a_late_seuda_is_a_party_for_that_meal():
+    view = {**VIEW, "simcha_rooms": ["den"], "day_party_rooms": []}
+    one = plan("late_seuda", {"date": "2026-12-25", "meal": "night", "at": "01:00"}, view, REST)
+    assert one["service"] == "add_change"
+    assert one["data"]["change"] == {
+        "kind": "simcha", "at": "01:00", "from": "2026-12-25", "until": "2026-12-25", "days": "all",
+    }
+    assert one["say"] == "Late seuda for Friday night, until 1:00 AM."
+    assert one["before"] == []
+    # One already on that night gives way.
+    had = {**view, "changes": [{"id": "p1", "kind": "simcha", "from": "2026-12-25", "until": "2026-12-25"}]}
+    two = plan("late_seuda", {"meal": "night", "at": "00:30"}, had, REST)
+    assert two["before"] == [{"service": "remove_change", "data": {"id": "p1"}}]
+    # No party rooms, no time, no such meal.
+    assert "no party rooms" in plan("late_seuda", {"meal": "day", "at": "15:00"}, view, REST)["say"]
+    assert "service" not in plan("late_seuda", {"meal": "night"}, view, REST)
+    assert "service" not in plan("late_seuda", {"meal": "night", "date": "2027-01-01", "at": "01:00"}, view, REST)
+
+
+def test_early_shabbos_and_back():
+    one = plan("early_shabbos", {"at": "15:30"}, VIEW, REST)
+    assert one["data"]["change"] == {
+        "kind": "shabbos", "week": "early", "start": {"kind": "clock", "at": "15:30"},
+        "from": "2026-12-25", "until": "2026-12-25", "days": "all",
+    }
+    assert one["say"] == "Shabbos will start at 3:30 PM this week."
+    # Not at or after candle lighting.
+    assert "service" not in plan("early_shabbos", {"at": "16:14"}, VIEW, REST)
+    assert plan("early_shabbos", {"cancel": "1"}, VIEW, REST) == {"say": "Shabbos is not early this week."}
+    # Early by the client's change: removing it is going back.
+    mine = {**VIEW, "changes": [{"id": "e1", "kind": "shabbos", "week": "early", "from": "2026-12-25", "until": "2026-12-25"}]}
+    back = plan("early_shabbos", {"cancel": "1"}, mine, REST)
+    assert back["service"] == "remove_change" and back["data"] == {"id": "e1"} and back["before"] == []
+    # A new time takes the old one's place.
+    again = plan("early_shabbos", {"at": "15:00"}, mine, REST)
+    assert again["before"] == [{"service": "remove_change", "data": {"id": "e1"}}]
+    # Early by the home's own rules: a regular week is a change of its own.
+    house = {**VIEW, "shabbos": {**VIEW["shabbos"], "early": True}}
+    late = plan("early_shabbos", {"cancel": "1"}, house, REST)
+    assert late["service"] == "add_change" and late["data"]["change"]["week"] == "late"
+
+
+def test_a_degree_warmer_or_cooler_is_the_homes_fine_tuning():
+    assert plan("warmer", {}, VIEW, REST) == {"say": "Your home does not run climate."}
+    view = {**VIEW, "climate": {"button_most": 3, "client": {"house_button": 1}}}
+    one = plan("warmer", {}, view, REST)
+    assert one["service"] == "set_climate" and one["data"] == {"button": 2}
+    assert one["say"] == "Your home is set 2 degrees warmer."
+    two = plan("warmer", {"step": "cooler"}, view, REST)
+    assert two["data"] == {"button": 0} and two["say"] == "Your home's fine tuning is back to 0."
+    most = {**VIEW, "climate": {"button_most": 3, "client": {"house_button": 3}}}
+    assert "service" not in plan("warmer", {}, most, REST)

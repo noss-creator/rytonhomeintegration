@@ -89,7 +89,20 @@ async def async_voice(hass: HomeAssistant, user_id: str | None, do: Any, given: 
     service = planned.get("service")
     if not service:
         return {"ok": True, "say": planned["say"]}
+    # What is said back first is done only once the person said yes.
+    if planned.get("confirm") and not given.get("confirmed"):
+        return {"ok": True, "confirm": True, "say": planned["confirm"]}
     try:
+        # What gives way first, as a change this one takes the place of.
+        for first in planned.get("before") or ():
+            await hass.services.async_call(
+                DOMAIN,
+                first["service"],
+                first.get("data") or {},
+                blocking=True,
+                return_response=True,
+                context=Context(user_id=user_id),
+            )
         answer = await hass.services.async_call(
             DOMAIN,
             service,

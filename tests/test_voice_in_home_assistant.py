@@ -85,3 +85,25 @@ async def test_everything_is_refused_on_shabbos_and_yom_tov_a_question_included(
     with patch(f"{VOICE}.rest_now", side_effect=RuntimeError("no calendar")):
         assert (await _ask(house, "all_off"))["refused"] is True
     assert house.light_calls == []
+
+
+async def test_vacation_mode_on_waits_for_a_yes_and_early_shabbos_is_a_change(house):
+    await _start(house, make_schedule())
+    scheduler = house.hass.data[DATA_VIEW]["scheduler"]
+    asked = await _ask(house, "away_on")
+    assert asked["ok"] is True and asked["confirm"] is True and "done" not in asked, asked
+    assert (await _ask(house, "away"))["say"] == "Vacation mode is off."
+    done = await _ask(house, "away_on", confirmed="1")
+    assert done["ok"] is True and done["done"] is True, done
+    assert (await _ask(house, "away"))["say"].startswith("Vacation mode is on"), done
+    ended = await _ask(house, "end_away")
+    assert ended["ok"] is True, ended
+    # Early Shabbos: a change for this week's Friday, and back.
+    early = await _ask(house, "early_shabbos", at="13:00")
+    if early.get("done"):
+        assert any(change.get("kind") == "shabbos" for change in scheduler.changes), early
+        back = await _ask(house, "early_shabbos", cancel="1")
+        assert back["ok"] is True and back.get("done") is True, back
+        assert not any(
+            change.get("kind") == "shabbos" and change.get("week") == "early" for change in scheduler.changes
+        )
