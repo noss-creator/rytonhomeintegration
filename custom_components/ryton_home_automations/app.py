@@ -1181,6 +1181,50 @@ class AppAccount:
                     return True
         return False
 
+    # --- the PIN for opening a gate or garage door by voice ----------------------
+    #
+    # Google asks for it and our server passes on what was said; it is kept
+    # here, scrambled as a password is, and checked here, so the server keeps
+    # none (Nosson, 22 December 2026: "With a PIN"). One PIN for the home, an
+    # owner's to set.
+
+    @property
+    def voice_pin_set(self) -> bool:
+        return isinstance(self._kept.get("voice_pin"), dict)
+
+    async def async_set_voice_pin(self, user_id: str | None, pin: Any) -> bool:
+        """An owner sets the home's PIN, or with none takes it away."""
+        self._owner_of(user_id)
+        if pin is None:
+            self._kept.pop("voice_pin", None)
+        else:
+            clean = assistants.clean_pin(pin)
+            if clean is None:
+                raise AccountError("bad_pin", "A PIN is 4 to 8 digits.")
+            self._kept["voice_pin"] = await self.hass.async_add_executor_job(scramble, clean)
+        self._pin_wrong = []
+        await self._store.async_save(self._kept)
+        return self.voice_pin_set
+
+    async def async_check_voice_pin(self, pin: Any) -> str:
+        """``ok``, or why not: ``pin_unset``, ``pin_needed``, ``pin_locked`` or ``pin_wrong``."""
+        kept = self._kept.get("voice_pin")
+        if not isinstance(kept, dict):
+            return "pin_unset"
+        now = time.time()
+        wrong = [at for at in getattr(self, "_pin_wrong", []) if now - at < assistants.PIN_LOCK_SECONDS]
+        self._pin_wrong = wrong
+        if len(wrong) >= assistants.PIN_TRIES:
+            return "pin_locked"
+        if pin is None or pin == "":
+            return "pin_needed"
+        clean = assistants.clean_pin(pin)
+        if clean is not None and await self.hass.async_add_executor_job(matches, clean, kept):
+            self._pin_wrong = []
+            return "ok"
+        wrong.append(now)
+        return "pin_locked" if len(wrong) >= assistants.PIN_TRIES else "pin_wrong"
+
     async def _async_end_links(self, person: dict[str, Any]) -> None:
         """Someone who is no longer an owner has no link."""
         for token in self._links(await self._async_user(person)):
@@ -1856,10 +1900,12 @@ async def ws_app_siri(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/app/voice_links",
-        vol.Optional("action", default="list"): vol.In(("list", "link", "remove")),
+        vol.Optional("action", default="list"): vol.In(("list", "link", "remove", "set_pin", "clear_pin")),
         # For "link": google or alexa. For "remove": the link's id.
         vol.Optional("service"): str,
         vol.Optional("link"): str,
+        # For "set_pin": the PIN said before a gate or garage door is opened by voice.
+        vol.Optional("pin"): str,
     }
 )
 @websocket_api.async_response
@@ -1877,7 +1923,12 @@ async def ws_app_voice_links(
             return await account.async_link_from_app(user_id, msg.get("service"))
         if msg["action"] == "remove":
             await account.async_remove_link(user_id, msg.get("link"))
-        return {"links": await account.async_links(user_id)}
+        if msg["action"] == "set_pin":
+            await account.async_set_voice_pin(user_id, msg.get("pin") or "")
+        if msg["action"] == "clear_pin":
+            await account.async_set_voice_pin(user_id, None)
+        # Whether a PIN is set is said; the PIN itself cannot be read back.
+        return {"links": await account.async_links(user_id), "pin": account.voice_pin_set}
 
     await _owner_errand(hass, connection, msg, errand)
 

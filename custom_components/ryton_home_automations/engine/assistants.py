@@ -87,7 +87,41 @@ def described(device: Mapping[str, Any]) -> dict[str, Any]:
         )
     elif kind == siri.TEMPERATURE:
         out["unit"] = "F" if device.get("fahrenheit") else "C"
+    elif kind == siri.DOOR:
+        # This house itself refuses opening one without the home's PIN: the
+        # server offers a gate or garage door only from a house that says so.
+        out["guarded"] = True
     return out
+
+
+# A spoken PIN is 4 to 8 digits.
+PIN_TRIES = 5
+PIN_LOCK_SECONDS = 15 * 60
+
+
+def clean_pin(pin: Any) -> str | None:
+    """A PIN as it is kept and compared: 4 to 8 digits, or None."""
+    if isinstance(pin, int) and not isinstance(pin, bool):
+        pin = str(pin)
+    if not isinstance(pin, str):
+        return None
+    pin = pin.strip()
+    return pin if pin.isdigit() and 4 <= len(pin) <= 8 else None
+
+
+def opening(device: Mapping[str, Any], command: Mapping[str, Any]) -> bool:
+    """Whether a command opens a gate or a garage door: that is never done for the asking."""
+    return device.get("kind") == siri.DOOR and command.get("do") == "open"
+
+
+def may_open_with_pin(service: str | None) -> bool:
+    """Whether an assistant can open a gate or garage door with the home's PIN.
+
+    Google asks for the PIN and passes it on (Nosson, 22 December 2026: "With
+    a PIN"). Alexa's voice PIN is Amazon's own, in its app, and is not ours
+    to check: until that is built, Alexa opens none.
+    """
+    return service == GOOGLE
 
 
 def _number(value: Any) -> float | None:
@@ -151,7 +185,10 @@ def stands(device: Mapping[str, Any], state: str | None, attributes: Mapping[str
 
 
 def asked(
-    device: Mapping[str, Any], command: Mapping[str, Any], attributes: Mapping[str, Any] | None = None
+    device: Mapping[str, Any],
+    command: Mapping[str, Any],
+    attributes: Mapping[str, Any] | None = None,
+    may_open: bool = False,
 ) -> dict[str, Any] | None:
     """The setting a command asks the house for, as an automation's, or None where it cannot be done.
 
@@ -163,8 +200,9 @@ def asked(
 
     A dimmable light switched on with no level comes on at 100%, as from the
     app; dimmed to nothing, it is switched off. A shade that only opens and
-    closes goes to the nearer end. A gate or a garage door is opened and
-    closed. A sensor is set to nothing.
+    closes goes to the nearer end. A gate or a garage door is closed; it is
+    opened only with ``may_open``, which the house gives once the home's PIN
+    was said. A sensor is set to nothing.
     """
     kind = device.get("kind")
     do = command.get("do")
@@ -196,7 +234,7 @@ def asked(
         return None
     if kind == siri.DOOR:
         if do == "open":
-            return {"state": "open"}
+            return {"state": "open"} if may_open else None
         if do == "close":
             return {"state": "closed"}
         return None
@@ -225,6 +263,11 @@ def asked(
 __all__ = [
     "ALEXA",
     "GARAGE",
+    "PIN_LOCK_SECONDS",
+    "PIN_TRIES",
+    "clean_pin",
+    "may_open_with_pin",
+    "opening",
     "GATE",
     "GOOGLE",
     "LABELS",

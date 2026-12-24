@@ -207,3 +207,42 @@ async def test_linking_on_the_servers_page_is_by_a_code_emailed_to_an_owner(
     assert await admin(hass, "app_remove_link", {"link": status["links"][0]["id"]}) == {"removed": True}
     assert (await admin(hass, "app_status"))["links"] == []
     assert await admin(hass, "app_remove_link", {"link": "no such link"}) == {"removed": False}
+
+
+async def test_an_owner_sets_the_pin_for_opening_a_gate_and_the_house_checks_it(
+    paired, hass_client_no_auth, hass_ws_client, two_lights
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await _start(paired, make_schedule())
+    phone = await first_phone(hass, client)
+    await hass.async_block_till_done()
+    account = hass.data[f"{DOMAIN}_app"]
+    socket = await hass_ws_client(hass, phone["access_token"])
+
+    async def ask(number, **more):
+        await socket.send_json({"id": number, "type": f"{DOMAIN}/app/voice_links", **more})
+        return await socket.receive_json()
+
+    # With no PIN nothing is opened, whatever is said.
+    assert (await ask(1))["result"]["pin"] is False
+    assert await account.async_check_voice_pin("4821") == "pin_unset"
+    # A PIN is 4 to 8 digits.
+    refused = await ask(2, action="set_pin", pin="12")
+    assert refused["success"] is False and refused["error"]["code"] == "bad_pin"
+    assert (await ask(3, action="set_pin", pin="4821"))["result"]["pin"] is True
+    # It is kept scrambled: it cannot be read back.
+    assert "4821" not in str(account._kept["voice_pin"])
+    assert await account.async_check_voice_pin(None) == "pin_needed"
+    assert await account.async_check_voice_pin("0000") == "pin_wrong"
+    assert await account.async_check_voice_pin("4821") == "ok"
+    # Five wrong ones in a row and none is taken for a while, the right one included.
+    for _ in range(4):
+        assert await account.async_check_voice_pin("1111") == "pin_wrong"
+    assert await account.async_check_voice_pin("1111") == "pin_locked"
+    assert await account.async_check_voice_pin("4821") == "pin_locked"
+    # Setting it anew, as an owner does in the app, opens it again; taking it away ends opening.
+    assert (await ask(4, action="set_pin", pin="9753"))["result"]["pin"] is True
+    assert await account.async_check_voice_pin("9753") == "ok"
+    assert (await ask(5, action="clear_pin"))["result"]["pin"] is False
+    assert await account.async_check_voice_pin("9753") == "pin_unset"

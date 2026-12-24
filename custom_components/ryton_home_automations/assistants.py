@@ -105,7 +105,19 @@ async def async_assistant(hass: HomeAssistant, service: str, data: dict[str, Any
         if state is None or state.state == "unavailable":
             result["result"] = "offline"
             continue
-        action = assistants.asked(device, command, state.attributes)
+        may_open = False
+        if assistants.opening(device, command):
+            # A gate or garage door is opened only with the home's PIN, checked here.
+            account = hass.data.get(f"{DOMAIN}_app")
+            if account is None or not assistants.may_open_with_pin(service):
+                result["result"] = "cannot"
+                continue
+            checked = await account.async_check_voice_pin(command.get("pin"))
+            if checked != "ok":
+                result["result"] = checked
+                continue
+            may_open = True
+        action = assistants.asked(device, command, state.attributes, may_open)
         if action is None:
             result["result"] = "cannot"
             continue
