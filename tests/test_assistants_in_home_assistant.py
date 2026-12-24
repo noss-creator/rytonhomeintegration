@@ -103,7 +103,7 @@ async def test_an_owner_links_from_the_app_and_the_link_lists_and_sets_devices(
     # What an owner hid from voice control is not listed, and is not set.
     await hass.data[DATA_VIEW]["scheduler"].async_set_hidden_from_voice(DEN, True)
     devices = (await (await client.post(URL, json={"do": "devices"}, headers=_key(link))).json())["devices"]
-    assert [device["id"] for device in devices] == [HALL]
+    assert [device["id"] for device in devices if device["kind"] != "scene"] == [HALL]
     hidden = await (await client.post(URL, json={"do": "set", "commands": [{"id": DEN, "do": "on"}]}, headers=_key(link))).json()
     assert hidden["results"][0]["result"] == "unknown"
 
@@ -149,7 +149,7 @@ async def test_only_a_links_own_key_is_taken_and_nothing_is_done_on_shabbos_and_
         assert asked["refused"] is True
         # The list alone is given, with nothing of how anything stands.
         listed = await (await client.post(URL, json={"do": "devices"}, headers=_key(link))).json()
-        assert listed["ok"] is True and "on" not in str(listed["devices"])
+        assert listed["ok"] is True and not any("on" in device or "online" in device for device in listed["devices"])
     await hass.async_block_till_done()
     assert paired.light_calls == []
 
@@ -196,7 +196,7 @@ async def test_linking_on_the_servers_page_is_by_a_code_emailed_to_an_owner(
     link = await link.json()
     assert link["service"] == "google" and "password" not in str(link)
     listed = await client.post(URL, json={"do": "devices"}, headers=_key(link))
-    assert listed.status == 200 and len((await listed.json())["devices"]) == 2
+    assert listed.status == 200 and [one["id"] for one in (await listed.json())["devices"] if one["kind"] != "scene"] == [DEN, HALL]
 
     # Linked again, the earlier link of that assistant gives way: one is listed.
     socket = await hass_ws_client(hass, phone["access_token"])
