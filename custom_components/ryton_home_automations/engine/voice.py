@@ -294,12 +294,38 @@ def _time(text: Any) -> str | None:
     return text[:5]
 
 
-def _away_on(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
-    """Vacation mode on, everything off: with no end, or until Shabbos or Yom Tov is over. Asked back first."""
-    if view.get("away"):
-        return {"say": "Vacation mode is already on."}
+def _date(text: Any) -> date:
+    """A full date as 2027-01-05, and nothing looser: a week or a month is no date."""
+    text = str(text)
+    if len(text) != 10 or text[4] != "-" or text[7] != "-":
+        raise ValueError(text)
+    return date.fromisoformat(text)
+
+
+def _away_on(given: Mapping[str, Any], view: Mapping[str, Any], today: date | None = None) -> dict[str, Any]:
+    """Vacation mode on: with no end, until Shabbos or Yom Tov is over, or for dates. Asked back first."""
     motzei = given.get("until") == "motzei"
     until = "until an hour after Shabbos or Yom Tov ends" if motzei else "with no end date"
+    end: str = "motzei" if motzei else "none"
+    start: date | None = None
+    today = today or date.today()
+    if given.get("until") not in (None, "", "motzei", "none") or given.get("from"):
+        # A Short Vacation: through a date, from now or from a later date's day rollover.
+        try:
+            last = _date(given.get("until"))
+            start = _date(given["from"]) if given.get("from") else None
+        except ValueError:
+            return {"say": "Say the date vacation mode ends, as in: until January fifth."}
+        if start is not None and start <= today:
+            start = None
+        if last < (start or today):
+            return {"say": "That end date has already passed."}
+        end = last.isoformat()
+        until = f"through {day_words(last, today)}"
+        if start is not None:
+            until = f"from {day_words(start, today)} {until}"
+    if start is None and view.get("away"):
+        return {"say": "Vacation mode is already on."}
     run, running = "off", "with everything off"
     if given.get("preset"):
         # A preset the home has, by its id.
@@ -310,10 +336,17 @@ def _away_on(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any
         if preset is None:
             return {"say": "Your home has no such away preset."}
         run, running = str(preset["id"]), f"running {preset.get('name') or preset['id']}"
+    if start is not None:
+        return {
+            "confirm": f"Plan a vacation, {running}, {until}?",
+            "service": "start_away",
+            "data": {"run": run, "from": start.isoformat(), "until": end},
+            "say": f"A vacation is planned, {until}.",
+        }
     return {
         "confirm": f"Turn on vacation mode, {running}, {until}?",
         "service": "start_away",
-        "data": {"run": run, "until": "motzei" if motzei else "none"},
+        "data": {"run": run, "until": end},
         "say": f"Vacation mode is on, {running}, {until}." if run != "off" else f"Vacation mode is on, {until}.",
     }
 
@@ -428,6 +461,38 @@ def _warmer(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]
     else:
         said = f"Your home is set {abs(new)} degree{'' if abs(new) == 1 else 's'} {'cooler' if new < 0 else 'warmer'}."
     return {"service": "set_climate", "data": {"button": new}, "say": said}
+
+
+# The climate presets from coolest to warmest, as the app lists them.
+_PRESET_STEPS = ("extra_cool", "cooler", "standard", "warmer", "extra_warm")
+
+
+def _presets(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    """The whole home's heating and cooling presets, one step warmer or cooler (Q12)."""
+    climate = view.get("climate")
+    if not isinstance(climate, Mapping):
+        return {"say": "Your home does not run climate."}
+    step = -1 if given.get("step") == "cooler" else 1
+    word = "cooler" if step < 0 else "warmer"
+    client = climate.get("client") if isinstance(climate.get("client"), Mapping) else {}
+    set_up = (climate.get("set_up") or {}).get("house") if isinstance(climate.get("set_up"), Mapping) else None
+    set_up = set_up if isinstance(set_up, Mapping) else {}
+    names = {one.get("id"): one.get("name") for one in climate.get("presets") or () if isinstance(one, Mapping)}
+    data: dict[str, Any] = {}
+    for which in ("heat", "cool"):
+        now = client.get(f"house_{which}") or set_up.get(which) or "standard"
+        if now not in _PRESET_STEPS:
+            return {"say": "Your home's presets were set up by your installer. Open Ryton Home to change them."}
+        at = _PRESET_STEPS.index(now) + step
+        if 0 <= at < len(_PRESET_STEPS):
+            data[f"{which}_preset"] = _PRESET_STEPS[at]
+    if not data:
+        return {"say": f"Your home is already on its {'coolest' if step < 0 else 'warmest'} presets."}
+    said = " and ".join(
+        f"{'heating' if key == 'heat_preset' else 'cooling'} on {names.get(value) or value.replace('_', ' ')}"
+        for key, value in data.items()
+    )
+    return {"service": "set_climate", "data": data, "say": f"Your home is {word}: {said}."}
 
 
 def _listed(names: list[str], most: int = 6) -> str:
@@ -697,6 +762,7 @@ DOES = (
     "room_schedule",
     "sunday",
     "hagadol",
+    "presets",
 )
 
 
@@ -717,7 +783,9 @@ def plan(do: Any, given: Mapping[str, Any], view: Mapping[str, Any], rest: Mappi
     if do == "meal":
         return _meal(given, view, today)
     if do == "away_on":
-        return _away_on(given, view)
+        return _away_on(given, view, today)
+    if do == "presets":
+        return _presets(given, view)
     if do == "late_seuda":
         return _late_seuda(given, view, today)
     if do == "early_shabbos":
