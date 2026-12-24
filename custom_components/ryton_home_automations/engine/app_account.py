@@ -307,6 +307,16 @@ class Door:
         """
         return secrets.token_urlsafe(24)
 
+    def still_waiting(self, name: Any, purpose: str, now: float) -> bool:
+        """Whether a code of this purpose is still waited for under this name, untried."""
+        held = self._waiting.get(name) if isinstance(name, str) else None
+        return (
+            held is not None
+            and held["purpose"] == purpose
+            and now < held["until"]
+            and held["tries"] == 0
+        )
+
     def forget_challenge(self, name: str) -> None:
         """Stop waiting, where the email could not be sent."""
         self._waiting.pop(name, None)

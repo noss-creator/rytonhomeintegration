@@ -96,6 +96,8 @@ API = "/api/ryton_home_app"
 
 # The longest the emailed code can be left out for.
 NO_CODE_MAX_DAYS = 90
+# A linking page asking again this soon is answered with the code already emailed.
+LINK_AGAIN_SECONDS = 60
 
 # What a refused request is answered with.
 _STATUS = {
@@ -151,6 +153,8 @@ class AppAccount:
         self._tickets: dict[str, dict[str, Any]] = {}
         # Whose code a challenge waits for (signing in, a new password, joining), by person id.
         self._whose: dict[str, str] = {}
+        # The last code emailed for linking an assistant: (person, service) -> (challenge, when).
+        self._link_asked: dict[tuple[str, str], tuple[str, float]] = {}
         # A password nobody has, so that a wrong email takes as long to refuse as a wrong password.
         self._no_password: dict[str, Any] | None = None
 
@@ -882,9 +886,18 @@ class AppAccount:
                 )
                 return
             await self._async_put_people()
-            await self._syncer.async_call_website(
-                "automations_send_app_code", code=code, purpose=purpose, send_to=send_to
-            )
+            try:
+                await self._syncer.async_call_website(
+                    "automations_send_app_code", code=code, purpose=purpose, send_to=send_to
+                )
+            except WebsiteRefused as err:
+                # A website from before migration 0021 has no words for linking an
+                # assistant: the sign-in email carries the code there.
+                if not purpose.startswith("link_") or "bad purpose" not in str(err):
+                    raise
+                await self._syncer.async_call_website(
+                    "automations_send_app_code", code=code, purpose="sign_in", send_to=send_to
+                )
         except WebsiteError as err:
             _LOGGER.warning("The app's email could not be sent: %s", err)
             raise failed from err
@@ -1101,16 +1114,29 @@ class AppAccount:
             raise AccountError("not_here", "This email has no account at this home.")
         if person.get("role") != people.OWNER:
             raise AccountError("not_owner", "Only an owner of this home can link it.")
-        # The code is a link's own: it signs no phone in. The email is the sign-in
-        # one, until the website has words of its own for linking.
+        # Asked again within a minute, as when the page's button is pressed twice:
+        # the code already emailed is the one waited for, and no second email goes out.
+        asked = self._link_asked.get((person["id"], service))
+        if (
+            asked is not None
+            and now - asked[1] < LINK_AGAIN_SECONDS
+            and self._door.still_waiting(asked[0], "link", now)
+        ):
+            return {"challenge": asked[0], "minutes": CODE_SECONDS // 60}
+        # The code is a link's own: it signs no phone in. Its email names the assistant.
         challenge, code = self._door.new_challenge("link", service, now)
         assert code is not None
+        # Kept before the email is asked for, so that a second press that comes
+        # while it is being sent finds it.
+        self._whose[challenge] = person["id"]
+        self._link_asked[(person["id"], service)] = (challenge, now)
         try:
-            await self._async_email(code, "sign_in", send_to=person["email"])
+            await self._async_email(code, f"link_{service}", send_to=person["email"])
         except AccountError:
             self._door.forget_challenge(challenge)
+            self._whose.pop(challenge, None)
+            self._link_asked.pop((person["id"], service), None)
             raise
-        self._whose[challenge] = person["id"]
         return {"challenge": challenge, "minutes": CODE_SECONDS // 60}
 
     async def async_link_code(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:

@@ -173,7 +173,14 @@ async def test_linking_on_the_servers_page_is_by_a_code_emailed_to_an_owner(
     assert started.status == 200, await started.text()
     emailed = calls_to(aioclient_mock, "automations_send_app_code")[-1]
     assert emailed["send_to"] == EMAIL and len(emailed["code"]) == 6
+    # The email says which assistant the code is for.
+    assert emailed["purpose"] == "link_google"
     challenge = (await started.json())["challenge"]
+    # The page's button pressed twice: the same code is waited for, and one email went out.
+    sent = len(calls_to(aioclient_mock, "automations_send_app_code"))
+    twice = await client.post(f"{API}/link", json={"email": EMAIL, "service": "google"})
+    assert (await twice.json())["challenge"] == challenge
+    assert len(calls_to(aioclient_mock, "automations_send_app_code")) == sent
     # The code of a link does not sign a phone in.
     as_phone = await client.post(f"{API}/sign_in/code", json={"challenge": challenge, "code": emailed["code"]})
     assert as_phone.status != 200
