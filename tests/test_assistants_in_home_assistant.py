@@ -202,3 +202,8 @@ async def test_linking_on_the_servers_page_is_by_a_code_emailed_to_an_owner(
     status = await admin(hass, "app_status")
     assert [one["service"] for one in status["links"]] == ["google"]
     assert (await client.post(URL, json={"do": "devices"}, headers=_key(link))).status == 401
+
+    # The administrator ends a link from the setup form page.
+    assert await admin(hass, "app_remove_link", {"link": status["links"][0]["id"]}) == {"removed": True}
+    assert (await admin(hass, "app_status"))["links"] == []
+    assert await admin(hass, "app_remove_link", {"link": "no such link"}) == {"removed": False}

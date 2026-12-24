@@ -3359,6 +3359,8 @@ class RytonSetupForm extends HTMLElement {
         return this._appDo(() => this._appService('siri_turn_on'))
       case 'siri-off':
         return this._appDo(() => this._appService('siri_turn_off', { forget: false }))
+      case 'remove-link':
+        return this._appDo(() => this._appService('app_remove_link', { link: id }, false))
       case 'siri-forget':
         return this._appDo(() => this._appService('siri_turn_off', { forget: true }))
       case 'code-back':
@@ -3566,6 +3568,28 @@ class RytonSetupForm extends HTMLElement {
       </section>`
   }
 
+  /** Google Home and Alexa: the links owners made, each ended here (an owner does it in the app). */
+  _linksCard() {
+    const app = this._app
+    // A house from before the links sends none, and has nothing to show.
+    if (!app || !Array.isArray(app.links)) return ''
+    const names = { google: 'Google Home', alexa: 'Alexa' }
+    const lines = app.links.map((link) => {
+      const name = names[link.service] || link.name || 'An assistant'
+      const used = link.last_used ? `last used ${esc(this._when(link.last_used))}` : 'not used yet'
+      return `
+        <div class="line" style="cursor: default;">
+          <span><strong>${esc(name)}</strong><br><span class="muted">Linked by ${esc(link.email || 'an owner')} ${esc(this._when(link.added))} · ${used}</span></span>
+          ${this._asking('remove-link', link.id, 'Remove', `Remove this link? ${name} can no longer control this home until an owner links it again.`, 'Yes, remove', 'remove-link')}
+        </div>`
+    })
+    return `<section class="card">
+        <h2>Google Home and Alexa</h2>
+        ${lines.length ? lines.join('') : '<p>Not linked. An owner links this home in the Google Home app or the Alexa app, with a code the house emails them.</p>'}
+        <p class="muted">Every command is refused from candle lighting until havdalah. Unlocking and disarming are never done by voice.</p>
+      </section>`
+  }
+
   /** Siri: the house's own bridge for Apple's Home app, with its pairing code. */
   _siriCard() {
     const siri = this._siri
@@ -3630,6 +3654,7 @@ class RytonSetupForm extends HTMLElement {
         </section>
         ${this._appCard()}
         ${this._siriCard()}
+        ${this._linksCard()}
       </main>`
     const button = this.shadowRoot.querySelector('ha-menu-button')
     if (button) {

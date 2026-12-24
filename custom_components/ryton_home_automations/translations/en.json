@@ -369,6 +369,16 @@
         }
       }
     },
+    "app_remove_link": {
+      "name": "Ryton Home app: remove a voice link",
+      "description": "For administrators. Ends one link to Google Assistant or Alexa.",
+      "fields": {
+        "link": {
+          "name": "Link",
+          "description": "The link's id, from the status."
+        }
+      }
+    },
     "app_remove_account": {
       "name": "Ryton Home app: remove the account",
       "description": "For administrators. Removes the app's account. Every phone is signed out."

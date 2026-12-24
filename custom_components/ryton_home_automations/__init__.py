@@ -92,6 +92,7 @@ SERVICE_APP_STATUS = "app_status"
 SERVICE_APP_SETUP_CODE = "app_setup_code"
 SERVICE_APP_SIGN_OUT_PHONE = "app_sign_out_phone"
 SERVICE_APP_REMOVE_ACCOUNT = "app_remove_account"
+SERVICE_APP_REMOVE_LINK = "app_remove_link"
 SERVICE_APP_SKIP_CODE = "app_skip_code"
 SERVICE_APP_ADD_PERSON = "app_add_person"
 SERVICE_APP_REMOVE_PERSON = "app_remove_person"
@@ -103,6 +104,7 @@ APP_SERVICES = (
     SERVICE_APP_SETUP_CODE,
     SERVICE_APP_SIGN_OUT_PHONE,
     SERVICE_APP_REMOVE_ACCOUNT,
+    SERVICE_APP_REMOVE_LINK,
     SERVICE_APP_SKIP_CODE,
     SERVICE_APP_ADD_PERSON,
     SERVICE_APP_REMOVE_PERSON,
@@ -780,6 +782,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await require_admin(call)
         return {"signed_out": await app_account.async_sign_out_phone(call.data["phone"])}
 
+    async def handle_app_remove_link(call: ServiceCall) -> ServiceResponse:
+        """End one link to Google Assistant or Alexa (the administrator; an owner does it in the app)."""
+        await require_admin(call)
+        return {"removed": await app_account.async_remove_link(None, call.data["link"])}
+
     async def handle_app_remove_account(call: ServiceCall) -> ServiceResponse:
         """Remove the app's account. Every phone is signed out."""
         await require_admin(call)
@@ -835,6 +842,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             SupportsResponse.OPTIONAL,
         ),
         (SERVICE_APP_REMOVE_ACCOUNT, handle_app_remove_account, None, SupportsResponse.OPTIONAL),
+        (
+            SERVICE_APP_REMOVE_LINK,
+            handle_app_remove_link,
+            vol.Schema({vol.Required("link"): cv.string}),
+            SupportsResponse.OPTIONAL,
+        ),
         (SERVICE_APP_ADD_PERSON, handle_app_add_person, APP_ADD_PERSON_SCHEMA, SupportsResponse.OPTIONAL),
         (
             SERVICE_APP_REMOVE_PERSON,

@@ -1190,6 +1190,7 @@ async def test_only_an_administrator_sets_the_account_up(paired, hass_client_no_
             ("app_setup_code", {}),
             ("app_sign_out_phone", {"phone": "x"}),
             ("app_remove_account", {}),
+            ("app_remove_link", {"link": "x"}),
             ("app_skip_code", {"days": 60}),
         ):
             with pytest.raises(Unauthorized):

@@ -384,6 +384,13 @@ app_sign_out_phone:
       selector:
         text:
 
+app_remove_link:
+  fields:
+    link:
+      required: true
+      selector:
+        text:
+
 app_remove_account:
 
 app_add_person:
