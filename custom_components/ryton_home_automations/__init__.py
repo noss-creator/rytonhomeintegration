@@ -322,7 +322,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # What our voice server asks for Google Assistant and Alexa, with an owner's link.
     async_setup_assistants(hass)
     # And the house tells that server when a device changes; never waited for (rule 2).
-    async_setup_assistant_reports(hass, scheduler, app_account)
+    await async_setup_assistant_reports(hass, scheduler, app_account)
     # The app's notifications: each phone's reminders are fixed from the lists already there.
     notifier = await async_setup_notifier(hass, scheduler, str(integration.version))
     await notifier.async_fix(scheduler.last_calendar)

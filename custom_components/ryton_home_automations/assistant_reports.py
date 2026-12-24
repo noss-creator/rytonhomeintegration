@@ -11,7 +11,8 @@ the server hold (rule 6). Nothing of the server is here but its address
 (rule 1). Sending is never waited for, and nothing depends on it (rule 2):
 with no internet the house runs as always and Google asks when it needs to.
 From candle lighting until havdalah nothing is sent of how a device stands.
-A home with no link sends nothing at all.
+A home with no link sends nothing at all, and listens and waits for nothing:
+its timers and its listener are there only while a link is.
 """
 
 from __future__ import annotations
@@ -54,10 +55,24 @@ class AssistantReports:
         self._stops: list[Any] = []
         self._tasks: set[asyncio.Task[Any]] = set()
 
-    def start(self) -> None:
-        self._stops.append(self.hass.bus.async_listen(EVENT_STATE_CHANGED, self._changed_state))
-        self._stops.append(async_track_time_interval(self.hass, self._look_at_list, LIST_EVERY))
-        self._stops.append(async_call_later(self.hass, FIRST_LIST_SECONDS, self._look_at_list))
+    async def async_refresh(self, soon: bool = False) -> None:
+        """Listen while the home has a link, and not otherwise. Called at the start and when a link is made."""
+        try:
+            linked = bool(await self._account.async_link_keys())
+        except Exception:  # noqa: BLE001 - a report is never worth a problem in the house
+            _LOGGER.debug("The links could not be read for the voice server", exc_info=True)
+            return
+        if not linked:
+            self.stop()
+            return
+        if not self._stops:
+            self._stops.append(self.hass.bus.async_listen(EVENT_STATE_CHANGED, self._changed_state))
+            self._stops.append(async_track_time_interval(self.hass, self._look_at_list, LIST_EVERY))
+            # After a start the list is looked at once the house has settled; after a linking, at once.
+            if soon:
+                self._run(self._async_list())
+            else:
+                self._stops.append(async_call_later(self.hass, FIRST_LIST_SECONDS, self._look_at_list))
 
     def stop(self) -> None:
         for stop in self._stops:
@@ -66,7 +81,13 @@ class AssistantReports:
         if self._gathering is not None:
             self._gathering()
             self._gathering = None
-        for task in self._tasks:
+        self._ids = set()
+        self._changed = set()
+        self._listed = None
+
+    def forget(self) -> None:
+        self.stop()
+        for task in list(self._tasks):
             task.cancel()
 
     def _devices(self) -> list[dict[str, Any]]:
@@ -109,9 +130,8 @@ class AssistantReports:
     async def _async_list(self) -> None:
         try:
             if not await self._account.async_link_keys():
-                # With no link nothing is listened for: every change is passed over at once.
-                self._ids = set()
-                self._listed = None
+                # The last link was ended: nothing more is listened or waited for.
+                self.stop()
                 return
             listed = assistants.list_mark(self._devices())
         except Exception:  # noqa: BLE001 - a report is never worth a problem in the house
@@ -149,14 +169,14 @@ class AssistantReports:
             _LOGGER.debug("A report did not reach the voice server", exc_info=True)
 
 
-def async_setup_assistant_reports(hass: HomeAssistant, scheduler: Any, account: Any) -> AssistantReports:
+async def async_setup_assistant_reports(hass: HomeAssistant, scheduler: Any, account: Any) -> AssistantReports:
     reports = AssistantReports(hass, scheduler, account)
     hass.data[DATA_REPORTS] = reports
-    reports.start()
+    await reports.async_refresh()
     return reports
 
 
 def async_forget_assistant_reports(hass: HomeAssistant) -> None:
     reports = hass.data.pop(DATA_REPORTS, None)
     if reports is not None:
-        reports.stop()
+        reports.forget()

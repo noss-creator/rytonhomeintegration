@@ -313,13 +313,15 @@ async def test_the_house_tells_the_server_which_devices_changed_signed_with_the_
         # With no link the house tells the server nothing, and listens for nothing.
         await reports._async_list()
         await reports._async_send(ids=[DEN])
-        assert sent == [] and reports._ids == set()
+        assert sent == [] and reports._ids == set() and reports._stops == []
 
         socket = await hass_ws_client(hass, phone["access_token"])
         await _linked(hass, socket, "google")
+        await hass.async_block_till_done(wait_background_tasks=True)
         [(service, key)] = await account.async_link_keys()
         assert service == "google"
-        # The list is told once, and again only when it changes.
+        # Once linked the house listens, and the list is told once: again only when it changes.
+        assert reports._stops
         await reports._async_list()
         await reports._async_list()
         assert len(sent) == 1
@@ -347,3 +349,4 @@ async def test_the_house_tells_the_server_which_devices_changed_signed_with_the_
 
     with patch.object(assistant_reports, "async_get_clientsession", broken):
         await reports._async_send(ids=[DEN])
+    reports.forget()

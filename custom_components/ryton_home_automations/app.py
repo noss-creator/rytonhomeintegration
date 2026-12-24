@@ -1080,6 +1080,10 @@ class AppAccount:
             except Exception:  # noqa: BLE001 - the link is made all the same
                 _LOGGER.debug("The link's expiry could not be turned off", exc_info=True)
         _LOGGER.info("%s was linked to this home by %s", assistants.NAMES[service], person.get("email"))
+        # From now on the house tells the voice server when a device changes.
+        reports = self.hass.data.get(f"{DOMAIN}_assistant_reports")
+        if reports is not None:
+            await reports.async_refresh(soon=True)
         return {
             "refresh_token": token.token,
             "access_token": self.hass.auth.async_create_access_token(token, remote_ip),
