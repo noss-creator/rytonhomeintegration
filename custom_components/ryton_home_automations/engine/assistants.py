@@ -94,6 +94,52 @@ def described(device: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+# What is not a device, offered to an assistant as a scene (VOICE_PLAN.md, step 10):
+# "turn on All off", and where it can be undone, "turn off All off". Each is one of
+# the house's spoken requests (engine/voice.py), so it is done exactly as when said
+# to the app's shortcuts. Only what is done at once is here: what is said back
+# first, as vacation mode on, cannot be a scene, since a scene asks nothing back.
+SCENE = "scene"
+SCENES: dict[str, dict[str, Any]] = {
+    "ryton:all_off": {"name": "All off", "on": ("all_off", {}), "off": ("cancel_all_off", {})},
+    "ryton:lights_off": {
+        "name": "All lights off",
+        "on": ("all_off", {"only": "lights"}),
+        "off": ("cancel_all_off", {"only": "lights"}),
+    },
+    "ryton:shades_closed": {
+        "name": "All shades closed",
+        "on": ("all_off", {"only": "shades"}),
+        "off": ("cancel_all_off", {"only": "shades"}),
+    },
+    "ryton:warmer_mornings": {
+        "name": "Warmer mornings",
+        "on": ("wake_up", {}),
+        "off": ("wake_up", {"off": True}),
+        "climate": True,
+    },
+}
+
+
+def scenes(climate: bool) -> list[dict[str, Any]]:
+    """The scenes as the server is told of them; climate's only in a home that runs climate."""
+    return [
+        {"id": scene_id, "name": scene["name"], "room": "", "kind": SCENE, "reversible": "off" in scene}
+        for scene_id, scene in SCENES.items()
+        if climate or not scene.get("climate")
+    ]
+
+
+def scene_asked(scene_id: Any, command: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """The spoken request a scene's command stands for, or None."""
+    scene = SCENES.get(scene_id) if isinstance(scene_id, str) else None
+    which = {"activate": "on", "deactivate": "off"}.get(str(command.get("do")))
+    if scene is None or which is None or which not in scene:
+        return None
+    do, given = scene[which]
+    return do, dict(given)
+
+
 # A spoken PIN is 4 to 8 digits.
 PIN_TRIES = 5
 PIN_LOCK_SECONDS = 15 * 60
@@ -264,6 +310,10 @@ def asked(
 __all__ = [
     "ALEXA",
     "GARAGE",
+    "SCENE",
+    "SCENES",
+    "scene_asked",
+    "scenes",
     "PIN_LOCK_SECONDS",
     "PIN_TRIES",
     "clean_pin",

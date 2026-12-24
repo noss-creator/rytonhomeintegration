@@ -150,3 +150,23 @@ def test_a_thermostat_is_given_a_mode_a_temperature_or_a_range_in_its_own_unit()
 def test_only_google_and_alexa_are_assistants_of_ours():
     assert clean_service("google") == "google" and clean_service("alexa") == "alexa"
     assert clean_service("siri") is None and clean_service(None) is None
+
+
+def test_what_is_not_a_device_is_offered_as_a_scene():
+    from engine.assistants import SCENES, scene_asked, scenes
+    from engine.voice import DOES
+
+    offered_scenes = {scene["id"]: scene for scene in scenes(climate=False)}
+    assert set(offered_scenes) == {"ryton:all_off", "ryton:lights_off", "ryton:shades_closed"}
+    assert offered_scenes["ryton:all_off"] == {
+        "id": "ryton:all_off", "name": "All off", "room": "", "kind": "scene", "reversible": True,
+    }
+    # Warmer mornings only in a home that runs climate.
+    assert "ryton:warmer_mornings" in {scene["id"] for scene in scenes(climate=True)}
+    assert scene_asked("ryton:lights_off", {"do": "activate"}) == ("all_off", {"only": "lights"})
+    assert scene_asked("ryton:lights_off", {"do": "deactivate"}) == ("cancel_all_off", {"only": "lights"})
+    assert scene_asked("ryton:warmer_mornings", {"do": "deactivate"}) == ("wake_up", {"off": True})
+    assert scene_asked("ryton:all_off", {"do": "on"}) is None
+    assert scene_asked("ryton:vacation", {"do": "activate"}) is None
+    # Every scene is one of the house's spoken requests.
+    assert all(scene[which][0] in DOES for scene in SCENES.values() for which in ("on", "off") if which in scene)

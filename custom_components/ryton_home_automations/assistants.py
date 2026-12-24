@@ -59,7 +59,19 @@ def _stands(hass: HomeAssistant, device: dict[str, Any]) -> dict[str, Any]:
     return assistants.stands(device, state.state if state else None, state.attributes if state else {})
 
 
-async def async_assistant(hass: HomeAssistant, service: str, data: dict[str, Any]) -> dict[str, Any]:
+def _scenes(scheduler: Any) -> list[dict[str, Any]]:
+    """The scenes offered; climate's only in a home that runs climate."""
+    climate = getattr(scheduler, "climate", None)
+    try:
+        runs = climate is not None and climate.shown() is not None
+    except Exception:  # noqa: BLE001 - a scene left out is better than no list
+        runs = False
+    return assistants.scenes(bool(runs))
+
+
+async def async_assistant(
+    hass: HomeAssistant, service: str, data: dict[str, Any], user_id: str | None = None
+) -> dict[str, Any]:
     """Answer one request of the server's for an assistant.
 
     ``do`` is ``devices`` (the list, each as described), ``states`` (how
@@ -73,20 +85,27 @@ async def async_assistant(hass: HomeAssistant, service: str, data: dict[str, Any
     do = data.get("do")
     devices = _devices(hass, scheduler)
     if do == "devices":
-        return {"ok": True, "devices": [assistants.described(device) for device in devices]}
+        return {"ok": True, "devices": [assistants.described(device) for device in devices] + _scenes(scheduler)}
     if do not in ("states", "set"):
         return {"ok": False, "why": "not_understood"}
     if await async_is_refused(hass, scheduler):
         return {"ok": False, "refused": True, "why": "shabbos"}
     by_id = {device["entity_id"]: device for device in devices}
+    scene_ids = {scene["id"] for scene in _scenes(scheduler)}
     if do == "states":
         ids = data.get("ids")
         wanted = [one for one in ids if isinstance(one, str)] if isinstance(ids, list) else list(by_id)
-        # One that is not offered, or no longer, is told so, and not how it stands.
-        return {
-            "ok": True,
-            "states": {one: _stands(hass, by_id[one]) if one in by_id else {"online": False, "unknown": True} for one in wanted},
-        }
+
+        def stands(one: str) -> dict[str, Any]:
+            if one in by_id:
+                return _stands(hass, by_id[one])
+            # A scene is there or not: it has nothing to say of how it stands.
+            if one in scene_ids:
+                return {"online": True}
+            # One that is not offered, or no longer, is told so, and not how it stands.
+            return {"online": False, "unknown": True}
+
+        return {"ok": True, "states": {one: stands(one) for one in wanted}}
     commands = data.get("commands")
     if not isinstance(commands, list) or not commands or len(commands) > MOST:
         return {"ok": False, "why": "not_understood"}
@@ -97,6 +116,19 @@ async def async_assistant(hass: HomeAssistant, service: str, data: dict[str, Any
         entity_id = command.get("id") if isinstance(command, dict) else None
         result: dict[str, Any] = {"id": entity_id}
         results.append(result)
+        if entity_id in scene_ids:
+            # A scene is one of the house's spoken requests, done as when said to the app.
+            wanted = assistants.scene_asked(entity_id, command)
+            if wanted is None:
+                result["result"] = "cannot"
+                continue
+            from .voice import async_voice
+
+            answer = await async_voice(hass, user_id, wanted[0], wanted[1])
+            result["result"] = "done" if answer.get("ok") else "failed"
+            if answer.get("ok"):
+                result["state"] = {"online": True}
+            continue
         device = by_id.get(entity_id) if isinstance(entity_id, str) else None
         if device is None:
             result["result"] = "unknown"
@@ -164,7 +196,7 @@ class _AssistantView(HomeAssistantView):
             data = None
         if not isinstance(data, dict):
             return self.json({"ok": False, "why": "not_understood"}, status_code=400)
-        answer = await async_assistant(hass, service, data)
+        answer = await async_assistant(hass, service, data, user.id)
         return self.json(answer, headers={"Cache-Control": "no-store"})
 
 

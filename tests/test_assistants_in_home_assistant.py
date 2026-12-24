@@ -80,7 +80,9 @@ async def test_an_owner_links_from_the_app_and_the_link_lists_and_sets_devices(
     listed = await client.post(URL, json={"do": "devices"}, headers=_key(link))
     assert listed.status == 200, await listed.text()
     devices = (await listed.json())["devices"]
-    assert [device["id"] for device in devices] == [DEN, HALL]
+    # The devices, then what is not a device, as scenes; no climate here, so no warmer mornings.
+    assert [device["id"] for device in devices] == [DEN, HALL, "ryton:all_off", "ryton:lights_off", "ryton:shades_closed"]
+    assert devices[2] == {"id": "ryton:all_off", "name": "All off", "room": "", "kind": "scene", "reversible": True}
     assert devices[0] == {"id": DEN, "name": "Den lights", "room": "Den", "kind": "light", "dims": True}
 
     states = await (await client.post(URL, json={"do": "states", "ids": [DEN, "light.nowhere"]}, headers=_key(link))).json()
@@ -246,3 +248,31 @@ async def test_an_owner_sets_the_pin_for_opening_a_gate_and_the_house_checks_it(
     assert await account.async_check_voice_pin("9753") == "ok"
     assert (await ask(5, action="clear_pin"))["result"]["pin"] is False
     assert await account.async_check_voice_pin("9753") == "pin_unset"
+
+
+async def test_a_scene_is_done_as_the_spoken_request_it_stands_for(
+    paired, hass_client_no_auth, hass_ws_client, two_lights
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await _start(paired, make_schedule())
+    phone = await first_phone(hass, client)
+    await hass.async_block_till_done()
+    socket = await hass_ws_client(hass, phone["access_token"])
+    link = await _linked(hass, socket, "google")
+
+    async def scene(do, scene_id="ryton:lights_off"):
+        made = await client.post(URL, json={"do": "set", "commands": [{"id": scene_id, "do": do}]}, headers=_key(link))
+        return (await made.json())["results"][0]
+
+    assert (await scene("activate"))["result"] == "done"
+    await hass.async_block_till_done()
+    # All lights off holds the lights for a while, as from the app.
+    scheduler = hass.data[f"{DOMAIN}_view"]["scheduler"]
+    assert any(change.get("kind") == "hold" for change in scheduler.changes)
+    assert (await scene("deactivate"))["result"] == "done"
+    # What a scene cannot do, and a scene the house does not have.
+    assert (await scene("on"))["result"] == "cannot"
+    assert (await scene("activate", "ryton:vacation"))["result"] == "unknown"
+    states = await (await client.post(URL, json={"do": "states", "ids": ["ryton:all_off"]}, headers=_key(link))).json()
+    assert states["states"]["ryton:all_off"] == {"online": True}
