@@ -276,3 +276,74 @@ async def test_a_scene_is_done_as_the_spoken_request_it_stands_for(
     assert (await scene("activate", "ryton:vacation"))["result"] == "unknown"
     states = await (await client.post(URL, json={"do": "states", "ids": ["ryton:all_off"]}, headers=_key(link))).json()
     assert states["states"]["ryton:all_off"] == {"online": True}
+
+
+async def test_the_house_tells_the_server_which_devices_changed_signed_with_the_links_key(
+    paired, hass_client_no_auth, hass_ws_client, two_lights
+):
+    import json
+
+    from custom_components.ryton_home_automations import assistant_reports
+    from custom_components.ryton_home_automations.engine import assistants as engine
+
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await _start(paired, make_schedule())
+    phone = await first_phone(hass, client)
+    await hass.async_block_till_done()
+    reports = hass.data[assistant_reports.DATA_REPORTS]
+    account = hass.data[f"{DOMAIN}_app"]
+    sent = []
+
+    class _Answer:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+    class _Session:
+        def post(self, url, data=None, headers=None):
+            sent.append((url, data.decode(), headers["X-Ryton-Signature"]))
+            return _Answer()
+
+    with patch.object(assistant_reports, "async_get_clientsession", lambda _hass: _Session()):
+        # With no link the house tells the server nothing, and listens for nothing.
+        await reports._async_list()
+        await reports._async_send(ids=[DEN])
+        assert sent == [] and reports._ids == set()
+
+        socket = await hass_ws_client(hass, phone["access_token"])
+        await _linked(hass, socket, "google")
+        [(service, key)] = await account.async_link_keys()
+        assert service == "google"
+        # The list is told once, and again only when it changes.
+        await reports._async_list()
+        await reports._async_list()
+        assert len(sent) == 1
+        url, text, signature = sent[0]
+        assert url == "https://voice.rytonho.me/report"
+        assert json.loads(text) == {"house_id": account.house_id, "service": "google", "at": json.loads(text)["at"], "list": True}
+        assert signature == engine.signature(key, text)
+        assert reports._ids == {DEN, HALL}
+
+        # A device that changed is named, and nothing of how it stands is sent.
+        await reports._async_send(ids=[DEN])
+        assert json.loads(sent[1][1])["ids"] == [DEN] and "on" not in json.loads(sent[1][1])
+        assert sent[1][2] == engine.signature(key, sent[1][1])
+
+        # On Shabbos and Yom Tov nothing is sent of a device.
+        now = dt_util.now()
+        resting = {"resting": True, "until": now + timedelta(hours=20), "starts": None, "zmanim": [], "kind": "shabbos"}
+        with patch("custom_components.ryton_home_automations.voice.rest_now", return_value=resting):
+            await reports._async_send(ids=[DEN])
+        assert len(sent) == 2
+
+    # A server that cannot be reached is no problem in the house (rule 2).
+    def broken(_hass):
+        raise OSError("no internet")
+
+    with patch.object(assistant_reports, "async_get_clientsession", broken):
+        await reports._async_send(ids=[DEN])

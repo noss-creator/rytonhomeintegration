@@ -12,8 +12,8 @@ reading included. The list of devices alone is still given then, with
 nothing of how they stand, so that linking or a refresh of the list on a
 Friday night does not leave the assistant with no devices after Shabbos.
 
-Nothing of the server is here (rule 1), and the house calls nothing: it
-only answers.
+Nothing of the server is here (rule 1). Here the house only answers; that
+a device changed it tells the server in ``assistant_reports.py``.
 """
 
 from __future__ import annotations

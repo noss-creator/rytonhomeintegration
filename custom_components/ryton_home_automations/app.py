@@ -1170,6 +1170,18 @@ class AppAccount:
         self._owner_of(user_id)
         return await self._async_links_shown()
 
+    async def async_link_keys(self) -> list[tuple[str, str]]:
+        """Each link's assistant and own key, for signing what the house tells the server."""
+        keys: list[tuple[str, str]] = []
+        for person in people.people(self._kept):
+            if person.get("role") != people.OWNER:
+                continue
+            for token in self._links(await self._async_user(person)):
+                service = assistants.clean_service((token.client_id or "").removeprefix(VOICE_CLIENT_ID))
+                if service:
+                    keys.append((service, token.token))
+        return keys
+
     async def async_remove_link(self, by: str | None, link_id: Any) -> bool:
         """End a link: an owner (``by``), or the administrator (None)."""
         if by is not None:

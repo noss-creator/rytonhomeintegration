@@ -331,3 +331,39 @@ __all__ = [
     "offered",
     "stands",
 ]
+
+
+# --- telling the server that something changed ---------------------------------
+#
+# The house says only which devices changed, or that the list did, signed with
+# the link's own key. How they stand is then asked of the house itself.
+
+REPORT_MOST = 200
+
+
+def report_text(house_id: str, service: str, at_ms: int, ids: list[str] | None = None, listed: bool = False) -> str:
+    """The message for the server: exactly the text that is signed and sent."""
+    import json
+
+    body: dict[str, Any] = {"house_id": house_id, "service": service, "at": int(at_ms)}
+    if listed:
+        body["list"] = True
+    else:
+        body["ids"] = list(ids or [])[:REPORT_MOST]
+    return json.dumps(body, separators=(",", ":"))
+
+
+def signature(key: str, text: str) -> str:
+    """The message's signature with the link's own key (HMAC-SHA256, in hex)."""
+    import hashlib
+    import hmac
+
+    return hmac.new(key.encode(), text.encode(), hashlib.sha256).hexdigest()
+
+
+def list_mark(described_devices: list[dict[str, Any]]) -> str:
+    """A mark that changes when the list of devices, or how one is described, does."""
+    import hashlib
+    import json
+
+    return hashlib.sha256(json.dumps(described_devices, sort_keys=True, default=str).encode()).hexdigest()

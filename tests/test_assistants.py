@@ -170,3 +170,24 @@ def test_what_is_not_a_device_is_offered_as_a_scene():
     assert scene_asked("ryton:vacation", {"do": "activate"}) is None
     # Every scene is one of the house's spoken requests.
     assert all(scene[which][0] in DOES for scene in SCENES.values() for which in ("on", "off") if which in scene)
+
+
+def test_what_the_house_tells_the_server_is_signed_with_the_links_own_key():
+    import hashlib
+    import hmac
+    import json
+
+    from engine import assistants as engine
+
+    text = engine.report_text("house-one", "google", 1798106400000, ids=["light.den", "cover.den"])
+    assert json.loads(text) == {"house_id": "house-one", "service": "google", "at": 1798106400000, "ids": ["light.den", "cover.den"]}
+    assert engine.signature("the-links-own-key", text) == hmac.new(b"the-links-own-key", text.encode(), hashlib.sha256).hexdigest()
+    assert engine.signature("another-key", text) != engine.signature("the-links-own-key", text)
+    # That the list changed says nothing of which devices.
+    assert json.loads(engine.report_text("house-one", "alexa", 5, listed=True)) == {"house_id": "house-one", "service": "alexa", "at": 5, "list": True}
+    # No more than two hundred devices in one message.
+    assert len(json.loads(engine.report_text("h", "google", 5, ids=[f"light.{n}" for n in range(500)]))["ids"]) == 200
+    # The list's mark changes with a name, and not with the order of a device's own fields.
+    one = [{"id": "light.den", "name": "Den", "kind": "light"}]
+    assert engine.list_mark(one) == engine.list_mark([{"kind": "light", "name": "Den", "id": "light.den"}])
+    assert engine.list_mark(one) != engine.list_mark([{"id": "light.den", "name": "Den lights", "kind": "light"}])

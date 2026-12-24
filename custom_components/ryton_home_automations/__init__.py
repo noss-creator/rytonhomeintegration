@@ -50,6 +50,7 @@ from .notifier import async_forget_notifier, async_setup_notifier
 from .siri_bridge import DATA_SIRI, SiriBridge
 from .view import async_remove_view, async_setup_view
 from .assistants import async_setup_assistants
+from .assistant_reports import async_forget_assistant_reports, async_setup_assistant_reports
 from .voice import async_setup_voice
 
 PLATFORMS = [Platform.CALENDAR, Platform.SCENE, Platform.SENSOR]
@@ -320,6 +321,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async_setup_voice(hass)
     # What our voice server asks for Google Assistant and Alexa, with an owner's link.
     async_setup_assistants(hass)
+    # And the house tells that server when a device changes; never waited for (rule 2).
+    async_setup_assistant_reports(hass, scheduler, app_account)
     # The app's notifications: each phone's reminders are fixed from the lists already there.
     notifier = await async_setup_notifier(hass, scheduler, str(integration.version))
     await notifier.async_fix(scheduler.last_calendar)
@@ -964,6 +967,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async_remove_view(hass)
     async_remove_app(hass)
     async_forget_notifier(hass)
+    async_forget_assistant_reports(hass)
     siri_bridge = hass.data.pop(DATA_SIRI, None)
     if siri_bridge is not None:
         await siri_bridge.async_stop()
