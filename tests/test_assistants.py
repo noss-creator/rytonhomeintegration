@@ -116,14 +116,16 @@ def test_a_command_becomes_the_setting_the_app_would_make():
     assert asked(shade, {"do": "position", "value": 30}) == {"position": 30}
     assert asked({**shade, "position": False}, {"do": "position", "value": 30}) == {"state": "closed"}
     # A gate and a garage door are closed for the asking (Nosson: "yes garage doors as well"),
-    # and opened only once the house has checked the home's PIN.
+    # and a gate is opened only once the house has checked the home's PIN.
     assert asked(_one("cover.gate"), {"do": "open"}) is None
     assert asked(_one("cover.gate"), {"do": "open"}, None, True) == {"state": "open"}
-    assert asked(_one("cover.garage"), {"do": "open"}, None, True) == {"state": "open"}
+    # A garage door is never opened by voice (Nosson: "Open gate only").
+    assert asked(_one("cover.garage"), {"do": "open"}, None, True) is None
     assert asked(_one("cover.garage"), {"do": "close"}) == {"state": "closed"}
     assert opening(_one("cover.gate"), {"do": "open"}) and not opening(_one("cover.gate"), {"do": "close"})
     assert not opening(_one("cover.den_shade"), {"do": "open"})
-    assert may_open_with_pin("google") and not may_open_with_pin("alexa")
+    assert may_open_with_pin("google", _one("cover.gate")) and not may_open_with_pin("alexa", _one("cover.gate"))
+    assert not may_open_with_pin("google", _one("cover.garage"))
     assert described(_one("cover.gate"))["guarded"] is True and "guarded" not in described(_one("light.den"))
     assert clean_pin(" 4821 ") == "4821" and clean_pin(4821) == "4821"
     assert clean_pin("123") is None and clean_pin("123456789") is None and clean_pin("12a4") is None

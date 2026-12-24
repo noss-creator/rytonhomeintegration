@@ -114,14 +114,15 @@ def opening(device: Mapping[str, Any], command: Mapping[str, Any]) -> bool:
     return device.get("kind") == siri.DOOR and command.get("do") == "open"
 
 
-def may_open_with_pin(service: str | None) -> bool:
-    """Whether an assistant can open a gate or garage door with the home's PIN.
+def may_open_with_pin(service: str | None, device: Mapping[str, Any]) -> bool:
+    """Whether an assistant can open this one with the home's PIN: a gate, on Google.
 
+    A garage door is never opened by voice (Nosson: "Open gate only").
     Google asks for the PIN and passes it on (Nosson, 22 December 2026: "With
     a PIN"). Alexa's voice PIN is Amazon's own, in its app, and is not ours
     to check: until that is built, Alexa opens none.
     """
-    return service == GOOGLE
+    return service == GOOGLE and kind_of(device) == GATE
 
 
 def _number(value: Any) -> float | None:
@@ -200,9 +201,9 @@ def asked(
 
     A dimmable light switched on with no level comes on at 100%, as from the
     app; dimmed to nothing, it is switched off. A shade that only opens and
-    closes goes to the nearer end. A gate or a garage door is closed; it is
-    opened only with ``may_open``, which the house gives once the home's PIN
-    was said. A sensor is set to nothing.
+    closes goes to the nearer end. A gate or a garage door is closed; a gate
+    is opened only with ``may_open``, which the house gives once the home's
+    PIN was said, and a garage door never. A sensor is set to nothing.
     """
     kind = device.get("kind")
     do = command.get("do")
@@ -234,7 +235,7 @@ def asked(
         return None
     if kind == siri.DOOR:
         if do == "open":
-            return {"state": "open"} if may_open else None
+            return {"state": "open"} if may_open and kind_of(device) == GATE else None
         if do == "close":
             return {"state": "closed"}
         return None

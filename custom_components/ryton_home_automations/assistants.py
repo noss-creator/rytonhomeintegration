@@ -107,9 +107,9 @@ async def async_assistant(hass: HomeAssistant, service: str, data: dict[str, Any
             continue
         may_open = False
         if assistants.opening(device, command):
-            # A gate or garage door is opened only with the home's PIN, checked here.
+            # A gate is opened only with the home's PIN, checked here; a garage door never.
             account = hass.data.get(f"{DOMAIN}_app")
-            if account is None or not assistants.may_open_with_pin(service):
+            if account is None or not assistants.may_open_with_pin(service, device):
                 result["result"] = "cannot"
                 continue
             checked = await account.async_check_voice_pin(command.get("pin"))
