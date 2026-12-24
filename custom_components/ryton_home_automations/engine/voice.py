@@ -1,0 +1,358 @@
+"""What the house does with something asked by voice, and the words it answers.
+
+A voice assistant (a Siri Shortcut in the app; later Alexa's "ask Ryton
+Home") sends the house one thing to do or one question, by its name. This
+module decides, from what the house already sends the app, which of the
+house's own services that is and what is said back. It works nothing out of
+its own: every time and every kind of day is the house's word (rules 3 and
+5), read from the view.
+
+The words are the house's, so they can be mended with a release of the
+integration and are the same for every assistant.
+
+``plan`` answers one of:
+
+- ``{"say": "..."}``: a question, or something that cannot be done.
+- ``{"say": "...", "service": name, "data": {...}}``: the service to run
+  first; ``say_none`` is said in place of ``say`` where the service's answer
+  says nothing was there to end.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import date, timedelta
+from typing import Any
+
+# How long "All off" holds when asked by voice: the app's own starting choice.
+ALL_OFF_HOURS = 6
+
+# Said for every command from candle lighting until havdalah (Nosson, 22
+# December 2026: the house refuses everything, a reading included).
+REFUSED = "That can't be done right now."
+NOT_UNDERSTOOD = "Ryton Home didn't understand that."
+NOT_READY = "Your home has no schedule yet."
+
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Shabbos", "Sunday")
+
+# The zmanim that can be asked for by name, as the Shabbos screen lists them.
+ZMAN_NAMES = {
+    "alos": "Alos",
+    "netz": "Netz",
+    "sof_zman_shema_mga": "Sof zman Shema, Magen Avraham,",
+    "sof_zman_shema_gra": "Sof zman Shema, Gra,",
+    "sof_zman_tefilla_mga": "Sof zman Tefilla, Magen Avraham,",
+    "sof_zman_tefilla_gra": "Sof zman Tefilla, Gra,",
+    "chatzos": "Chatzos",
+    "mincha_gedola": "Mincha gedola",
+    "mincha_ketana": "Mincha ketana",
+    "plag": "Plag",
+    "candle_lighting": "Candle lighting",
+    "shkia": "Shkia",
+    "tzeis": "Tzeis",
+    "havdalah": "Havdalah",
+    "chatzos_night": "Chatzos of the night",
+}
+
+ONLY_WORDS = {None: "All off", "lights": "All lights off", "shades": "All shades closed"}
+
+
+def clock(text: Any) -> str | None:
+    """"4:23 PM" from "16:23", "16:23:10" or a date and time as the house sends it."""
+    if not isinstance(text, str):
+        return None
+    part = text.split("T", 1)[1] if "T" in text else text
+    try:
+        hour, minute = int(part[0:2]), int(part[3:5])
+    except (ValueError, IndexError):
+        return None
+    if not (0 <= hour < 24 and 0 <= minute < 60):
+        return None
+    return f"{hour % 12 or 12}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
+
+
+def day_words(day: Any, today: date) -> str | None:
+    """"today", "tomorrow", "Friday" or "Friday, January 8" for a date as the house sends it."""
+    try:
+        found = day if isinstance(day, date) else date.fromisoformat(str(day)[:10])
+    except ValueError:
+        return None
+    ahead = (found - today).days
+    if ahead == 0:
+        return "today"
+    if ahead == 1:
+        return "tomorrow"
+    name = WEEKDAYS[found.weekday()]
+    if 1 < ahead < 7:
+        return name
+    return f"{name}, {found.strftime('%B')} {found.day}"
+
+
+def _when(moment: Any, today: date) -> str | None:
+    """"today at 4:23 PM" for a date and time as the house sends it."""
+    at, day = clock(moment), day_words(moment, today)
+    return f"{day} at {at}" if at and day else None
+
+
+def _room(view: Mapping[str, Any], room: Any) -> Mapping[str, Any] | None:
+    return next(
+        (one for one in view.get("rooms") or () if isinstance(one, Mapping) and one.get("id") == room),
+        None,
+    )
+
+
+def _all_off(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    only = given.get("only") if given.get("only") in ("lights", "shades") else None
+    data: dict[str, Any] = {"minutes": ALL_OFF_HOURS * 60}
+    where = ""
+    if given.get("room"):
+        room = _room(view, given["room"])
+        if room is None:
+            return {"say": "Your home has no such room."}
+        data["rooms"] = [room["id"]]
+        where = f" in {room.get('name') or room['id']}"
+    if only:
+        data["only"] = only
+    return {
+        "service": "all_off",
+        "data": data,
+        "say": f"{ONLY_WORDS[only]}{where}, for {ALL_OFF_HOURS} hours.",
+    }
+
+
+def _cancel_all_off(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    only = given.get("only") if given.get("only") in ("lights", "shades") else None
+    data: dict[str, Any] = {}
+    where = ""
+    if given.get("room"):
+        room = _room(view, given["room"])
+        if room is None:
+            return {"say": "Your home has no such room."}
+        data["rooms"] = [room["id"]]
+        where = f" in {room.get('name') or room['id']}"
+    if only:
+        data["only"] = only
+    return {
+        "service": "cancel_all_off",
+        "data": data,
+        "say": f"{ONLY_WORDS[only]}{where} is cancelled.",
+        "say_none": f"{ONLY_WORDS[only]}{where} was not on.",
+    }
+
+
+def _end_away(view: Mapping[str, Any]) -> dict[str, Any]:
+    away = view.get("away")
+    if isinstance(away, Mapping) and away.get("by") == "dates":
+        # The house's own yearly dates are the installer's, not a choice to end.
+        return {"say": "Vacation mode is on by your home's yearly dates, and can't be ended by voice."}
+    if not away and not view.get("away_planned"):
+        return {"say": "Vacation mode is not on."}
+    return {
+        "service": "end_away",
+        "data": {},
+        "say": "Vacation mode is ended. Your home is going back to its schedule.",
+        "say_none": "Vacation mode is not on.",
+    }
+
+
+def _meal(given: Mapping[str, Any], view: Mapping[str, Any], today: date) -> dict[str, Any]:
+    """Away for a meal, or home for it again. The meals are those the house lists."""
+    meals = [meal for meal in view.get("meals") or () if isinstance(meal, Mapping)]
+    wanted = [meal for meal in meals if meal.get("meal") == given.get("meal")]
+    if given.get("date"):
+        wanted = [meal for meal in wanted if meal.get("date") == given["date"]]
+    if not wanted:
+        return {"say": "That meal is not coming up in the next week."}
+    meal = wanted[0]
+    name = str(meal.get("name") or meal.get("meal"))
+    # "Friday night" already says its day.
+    said = name if name.lower().startswith("friday") else f"{name}, {day_words(meal.get('date'), today)}"
+    if given.get("home"):
+        if not meal.get("out"):
+            return {"say": f"You are not marked away for {said}."}
+        return {
+            "service": "remove_change",
+            "data": {"id": meal["out"]},
+            "say": f"You are marked home for {said}.",
+        }
+    if meal.get("out"):
+        return {"say": f"You are already marked away for {said}."}
+    return {
+        "service": "add_change",
+        "data": {
+            "change": {
+                "kind": "meal_out",
+                "meal": meal["meal"],
+                "from": meal["date"],
+                "until": meal["date"],
+                "days": "all",
+            }
+        },
+        "say": f"You are marked away for {said}.",
+    }
+
+
+def _candle_lighting(view: Mapping[str, Any], rest: Mapping[str, Any], today: date) -> dict[str, Any]:
+    starts = clock(rest.get("starts"))
+    shabbos = view.get("shabbos")
+    early = ""
+    if isinstance(shabbos, Mapping) and shabbos.get("early") and clock(shabbos.get("start")):
+        on = day_words(shabbos.get("date"), today)
+        early = f" Shabbos starts early {'today' if on == 'today' else 'this week'}, at {clock(shabbos['start'])}."
+    if starts:
+        return {"say": f"Candle lighting is today at {starts}.{early}"}
+    if isinstance(shabbos, Mapping) and clock(shabbos.get("candle_lighting")):
+        on = day_words(shabbos.get("date"), today)
+        day = "today" if on == "today" else "this Friday"
+        return {"say": f"Candle lighting {day} is at {clock(shabbos['candle_lighting'])}.{early}"}
+    return {"say": "Your home could not read candle lighting just now."}
+
+
+def _zman(given: Mapping[str, Any], rest: Mapping[str, Any], today: date) -> dict[str, Any]:
+    key = given.get("zman")
+    if key not in ZMAN_NAMES:
+        return {"say": NOT_UNDERSTOOD}
+    listed = [zman for zman in rest.get("zmanim") or () if isinstance(zman, Mapping) and zman.get("key") == key]
+    # Today's first; where today has none still listed, the next one there is.
+    mine = next((zman for zman in listed if zman.get("date") == today.isoformat()), listed[0] if listed else None)
+    at = clock(mine.get("at")) if mine else None
+    if at is None:
+        return {"say": f"{ZMAN_NAMES[key].rstrip(',')} is not among today's zmanim."}
+    day = day_words(mine.get("date"), today) or "today"
+    # Netz is the one zman shown to the second.
+    seconds = ""
+    if key == "netz" and isinstance(mine.get("at"), str) and len(mine["at"]) >= 8 and mine["at"][6:8] != "00":
+        seconds = f" and {int(mine['at'][6:8])} seconds"
+    return {"say": f"{ZMAN_NAMES[key]} {day} is at {at}{seconds}."}
+
+
+def _day(given: Mapping[str, Any], view: Mapping[str, Any], today: date) -> dict[str, Any]:
+    """What kind of day today or tomorrow is, as the house has it, and the week's parsha."""
+    which = today + timedelta(days=1) if given.get("day") == "tomorrow" else today
+    listed = next(
+        (
+            day
+            for day in view.get("days") or ()
+            if isinstance(day, Mapping) and day.get("date") == which.isoformat()
+        ),
+        None,
+    )
+    if listed is None or not listed.get("day_name"):
+        return {"say": "Your home could not say what kind of day that is."}
+    word = "Tomorrow" if which != today else "Today"
+    said = f"{word} is {listed['day_name']}."
+    also = [name for name in listed.get("also") or () if isinstance(name, str)]
+    if also:
+        said += f" It is also {' and '.join(also)}."
+    saturday = which + timedelta(days=(5 - which.weekday()) % 7)
+    parsha = (view.get("parshas") or {}).get(saturday.isoformat())
+    if parsha:
+        said += f" This Shabbos is Parshas {parsha}."
+    return {"say": said}
+
+
+def _away(view: Mapping[str, Any], today: date) -> dict[str, Any]:
+    away, planned = view.get("away"), view.get("away_planned")
+    if isinstance(away, Mapping):
+        said = f"Vacation mode is on, running {away.get('name')}"
+        if away.get("no_end"):
+            said += ", with no end date."
+        elif _when(away.get("ends_at"), today):
+            said += f", until {_when(away['ends_at'], today)}."
+        else:
+            said += "."
+        home = view.get("away_home")
+        if isinstance(home, Mapping) and not home.get("on") and _when(home.get("starts_at"), today):
+            said += f" You are home from {_when(home['starts_at'], today)}."
+        return {"say": said}
+    home = view.get("away_home")
+    if isinstance(home, Mapping) and home.get("on"):
+        back = _when(home.get("ends_at"), today)
+        return {"say": f"You are home for now. Vacation mode will be back {back}." if back else "You are home for now."}
+    if isinstance(planned, Mapping) and _when(planned.get("starts_at"), today):
+        return {
+            "say": f"Vacation mode is off. A vacation is planned from {_when(planned['starts_at'], today)},"
+            f" running {planned.get('name')}."
+        }
+    return {"say": "Vacation mode is off."}
+
+
+def _changes(view: Mapping[str, Any]) -> dict[str, Any]:
+    count = len([change for change in view.get("changes") or () if isinstance(change, Mapping)])
+    if count == 0:
+        return {"say": "No schedule changes are in place."}
+    return {
+        "say": f"{count} schedule change{' is' if count == 1 else 's are'} in place."
+        " Open Ryton Home to see them."
+    }
+
+
+# What can be asked, by name. A name that is not here is not understood.
+DOES = ("all_off", "cancel_all_off", "end_away", "meal", "candle_lighting", "zman", "day", "away", "changes")
+
+
+def plan(do: Any, given: Mapping[str, Any], view: Mapping[str, Any], rest: Mapping[str, Any]) -> dict[str, Any]:
+    """What to do for ``do`` with what was ``given``, from the house's ``view`` and ``rest``."""
+    if not view.get("ready"):
+        return {"say": NOT_READY}
+    try:
+        today = date.fromisoformat(str(view.get("today")))
+    except ValueError:
+        return {"say": NOT_READY}
+    if do == "all_off":
+        return _all_off(given, view)
+    if do == "cancel_all_off":
+        return _cancel_all_off(given, view)
+    if do == "end_away":
+        return _end_away(view)
+    if do == "meal":
+        return _meal(given, view, today)
+    if do == "candle_lighting":
+        return _candle_lighting(view, rest, today)
+    if do == "zman":
+        return _zman(given, rest, today)
+    if do == "day":
+        return _day(given, view, today)
+    if do == "away":
+        return _away(view, today)
+    if do == "changes":
+        return _changes(view)
+    return {"say": NOT_UNDERSTOOD}
+
+
+def said_after(planned: Mapping[str, Any], answer: Any) -> str:
+    """The words once the service has run: ``say_none`` where it found nothing to end."""
+    nothing = isinstance(answer, Mapping) and (
+        answer.get("ended") in (0, False) or answer.get("removed") is False
+    )
+    return str(planned["say_none"] if nothing and planned.get("say_none") else planned["say"])
+
+
+def choices(view: Mapping[str, Any], today: date | None = None) -> dict[str, Any]:
+    """What a phone needs to offer by name: the rooms and the coming meals."""
+    try:
+        today = today or date.fromisoformat(str(view.get("today")))
+    except ValueError:
+        return {"rooms": [], "meals": []}
+    return {
+        "rooms": [
+            {"id": room["id"], "name": room.get("name") or room["id"]}
+            for room in view.get("rooms") or ()
+            if isinstance(room, Mapping) and room.get("id")
+        ],
+        "meals": [
+            {
+                "date": meal.get("date"),
+                "meal": meal.get("meal"),
+                "name": meal.get("name"),
+                "day": day_words(meal.get("date"), today),
+                "out": bool(meal.get("out")),
+            }
+            for meal in view.get("meals") or ()
+            if isinstance(meal, Mapping)
+        ],
+    }
+
+
+__all__ = ["DOES", "REFUSED", "choices", "clock", "day_words", "plan", "said_after"]
+
