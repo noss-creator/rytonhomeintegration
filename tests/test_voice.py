@@ -54,12 +54,12 @@ def test_a_time_is_said_on_a_12_hour_clock():
 def test_all_off_is_the_houses_own_service_for_six_hours():
     assert plan("all_off", {}, VIEW, REST) == {
         "service": "all_off",
-        "data": {"minutes": 360},
-        "say": "All off, for 6 hours.",
+        "data": {"minutes": 240},
+        "say": "All off, for 4 hours.",
     }
     one = plan("all_off", {"room": "den", "only": "lights"}, VIEW, REST)
-    assert one["data"] == {"minutes": 360, "rooms": ["den"], "only": "lights"}
-    assert one["say"] == "All lights off in Den, for 6 hours."
+    assert one["data"] == {"minutes": 240, "rooms": ["den"], "only": "lights"}
+    assert one["say"] == "All lights off in Den, for 4 hours."
     assert "service" not in plan("all_off", {"room": "attic"}, VIEW, REST)
 
 

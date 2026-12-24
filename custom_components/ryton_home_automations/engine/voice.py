@@ -24,8 +24,8 @@ from collections.abc import Mapping
 from datetime import date, timedelta
 from typing import Any
 
-# How long "All off" holds when asked by voice: the app's own starting choice.
-ALL_OFF_HOURS = 6
+# How long "All off" holds when asked by voice (Nosson, 24 December 2026: 4 hours).
+ALL_OFF_HOURS = 4
 
 # Said for every command from candle lighting until havdalah (Nosson, 22
 # December 2026: the house refuses everything, a reading included).

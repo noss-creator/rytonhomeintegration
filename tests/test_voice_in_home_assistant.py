@@ -47,7 +47,7 @@ async def test_all_off_by_voice_is_the_houses_own_all_off_and_is_cancelled_by_vo
     await _start(house, make_schedule())
     answer = await _ask(house, "all_off", room="den")
     assert answer["ok"] is True and answer["done"] is True, answer
-    assert answer["say"].startswith("All off in ") and answer["say"].endswith("for 6 hours.")
+    assert answer["say"].startswith("All off in ") and answer["say"].endswith("for 4 hours.")
     assert (DEN, "turn_off") in house.light_calls
     assert any(change.get("by") == "all_off" for change in house.hass.data[DATA_VIEW]["scheduler"].changes)
     again = await _ask(house, "cancel_all_off", room="den")
