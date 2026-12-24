@@ -68,8 +68,11 @@ async def test_an_owner_links_from_the_app_and_the_link_lists_and_sets_devices(
 ):
     hass = paired.hass
     client = await hass_client_no_auth()
-    phone = await first_phone(hass, client)
+    # The clock is moved first: a key given before it would have run out.
     await _start(paired, make_schedule())
+    phone = await first_phone(hass, client)
+    await hass.async_block_till_done()
+    paired.light_calls.clear()
     socket = await hass_ws_client(hass, phone["access_token"])
     link = await _linked(hass, socket)
     assert link["service"] == "alexa" and link["refresh_token"] != phone["refresh_token"]
@@ -121,8 +124,11 @@ async def test_only_a_links_own_key_is_taken_and_nothing_is_done_on_shabbos_and_
 ):
     hass = paired.hass
     client = await hass_client_no_auth()
-    phone = await first_phone(hass, client)
+    # The clock is moved first: a key given before it would have run out.
     await _start(paired, make_schedule())
+    phone = await first_phone(hass, client)
+    await hass.async_block_till_done()
+    paired.light_calls.clear()
     # A phone's key is no link's, and no key at all is turned away by Home Assistant.
     assert (await client.post(URL, json={"do": "devices"}, headers=_key(phone))).status == 403
     assert (await client.post(URL, json={"do": "devices"})).status == 401
@@ -151,8 +157,11 @@ async def test_linking_on_the_servers_page_is_by_a_code_emailed_to_an_owner(
 ):
     hass = paired.hass
     client = await hass_client_no_auth()
-    phone = await first_phone(hass, client)
+    # The clock is moved first: a key given before it would have run out.
     await _start(paired, make_schedule())
+    phone = await first_phone(hass, client)
+    await hass.async_block_till_done()
+    paired.light_calls.clear()
     # An email with no account here is told so, and nothing is emailed.
     before = len(calls_to(aioclient_mock, "automations_send_app_code"))
     nobody = await client.post(f"{API}/link", json={"email": "someone@example.com", "service": "google"})
