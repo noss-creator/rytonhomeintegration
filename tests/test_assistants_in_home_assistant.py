@@ -1,0 +1,188 @@
+"""Google Assistant and Alexa, in a real Home Assistant core: an owner's link, and what it may do.
+
+Our voice server is stood in for by the test itself: it holds the link's
+key and asks the house as the server would.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from unittest.mock import patch
+
+import pytest
+
+pytest.importorskip("pytest_homeassistant_custom_component.common")
+
+from homeassistant.util import dt as dt_util  # noqa: E402
+
+from custom_components.ryton_home_automations.app import API  # noqa: E402
+from custom_components.ryton_home_automations.assistants import URL  # noqa: E402
+from custom_components.ryton_home_automations.const import DOMAIN  # noqa: E402
+from custom_components.ryton_home_automations.siri_bridge import SiriBridge  # noqa: E402
+from custom_components.ryton_home_automations.view import DATA_VIEW  # noqa: E402
+
+from .test_app_in_home_assistant import (  # noqa: E402, F401
+    EMAIL,
+    admin,
+    calls_to,
+    first_phone,
+    paired,
+)
+from .test_away_in_home_assistant import DEN, HALL, _start  # noqa: E402
+from .test_day_list import make_schedule  # noqa: E402
+from .test_time_travel import (  # noqa: E402, F401
+    START,
+    _enable_custom_integrations,
+    _instant_waits,
+    house,
+    local,
+)
+
+VOICE = "custom_components.ryton_home_automations.assistants"
+DEVICES = [
+    {"entity_id": DEN, "room": "den", "room_name": "Den", "name": "Den lights", "kind": "light", "dimmable": True},
+    {"entity_id": HALL, "room": "hall", "room_name": "Hall", "name": "Hall light", "kind": "light", "dimmable": False},
+]
+
+
+@pytest.fixture
+def two_lights():
+    """The test's two lights as what the house could offer: its made-up house lists no rooms."""
+    with patch.object(SiriBridge, "could_offer", lambda self: [dict(device) for device in DEVICES]):
+        yield
+
+
+async def _linked(hass, socket, service="alexa", number=1):
+    await socket.send_json({"id": number, "type": f"{DOMAIN}/app/voice_links", "action": "link", "service": service})
+    answer = await socket.receive_json()
+    assert answer["success"] is True, answer
+    return answer["result"]
+
+
+def _key(tokens):
+    return {"Authorization": f"Bearer {tokens['access_token']}"}
+
+
+async def test_an_owner_links_from_the_app_and_the_link_lists_and_sets_devices(
+    paired, hass_client_no_auth, hass_ws_client, two_lights
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    phone = await first_phone(hass, client)
+    await _start(paired, make_schedule())
+    socket = await hass_ws_client(hass, phone["access_token"])
+    link = await _linked(hass, socket)
+    assert link["service"] == "alexa" and link["refresh_token"] != phone["refresh_token"]
+
+    listed = await client.post(URL, json={"do": "devices"}, headers=_key(link))
+    assert listed.status == 200, await listed.text()
+    devices = (await listed.json())["devices"]
+    assert [device["id"] for device in devices] == [DEN, HALL]
+    assert devices[0] == {"id": DEN, "name": "Den lights", "room": "Den", "kind": "light", "dims": True}
+
+    states = await (await client.post(URL, json={"do": "states", "ids": [DEN, "light.nowhere"]}, headers=_key(link))).json()
+    assert states["states"][DEN]["on"] is True and states["states"]["light.nowhere"]["unknown"] is True
+
+    made = await client.post(
+        URL,
+        json={"do": "set", "commands": [{"id": DEN, "do": "off"}, {"id": "light.nowhere", "do": "off"}, {"id": HALL, "do": "open"}]},
+        headers=_key(link),
+    )
+    results = (await made.json())["results"]
+    await hass.async_block_till_done()
+    assert [one["result"] for one in results] == ["done", "unknown", "cannot"], results
+    assert (DEN, "turn_off") in paired.light_calls and (HALL, "turn_off") not in paired.light_calls
+    history = hass.data[DATA_VIEW]["scheduler"].history
+    assert history[-1]["name"].startswith("Set by voice (Alexa)")
+
+    # What an owner hid from voice control is not listed, and is not set.
+    await hass.data[DATA_VIEW]["scheduler"].async_set_hidden_from_voice(DEN, True)
+    devices = (await (await client.post(URL, json={"do": "devices"}, headers=_key(link))).json())["devices"]
+    assert [device["id"] for device in devices] == [HALL]
+    hidden = await (await client.post(URL, json={"do": "set", "commands": [{"id": DEN, "do": "on"}]}, headers=_key(link))).json()
+    assert hidden["results"][0]["result"] == "unknown"
+
+    # The owner and the administrator see the link, and ending it turns its key away.
+    await socket.send_json({"id": 5, "type": f"{DOMAIN}/app/voice_links"})
+    links = (await socket.receive_json())["result"]["links"]
+    assert [(one["service"], one["email"]) for one in links] == [("alexa", EMAIL)]
+    status = await admin(hass, "app_status")
+    assert [one["name"] for one in status["links"]] == ["Alexa"]
+    # A link is no phone.
+    assert [one["name"] for one in status["phones"]] == ["Tatty's phone"]
+    await socket.send_json({"id": 6, "type": f"{DOMAIN}/app/voice_links", "action": "remove", "link": links[0]["id"]})
+    assert (await socket.receive_json())["result"]["links"] == []
+    gone = await client.post(URL, json={"do": "devices"}, headers=_key(link))
+    assert gone.status == 401
+
+
+async def test_only_a_links_own_key_is_taken_and_nothing_is_done_on_shabbos_and_yom_tov(
+    paired, hass_client_no_auth, hass_ws_client, two_lights
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    phone = await first_phone(hass, client)
+    await _start(paired, make_schedule())
+    # A phone's key is no link's, and no key at all is turned away by Home Assistant.
+    assert (await client.post(URL, json={"do": "devices"}, headers=_key(phone))).status == 403
+    assert (await client.post(URL, json={"do": "devices"})).status == 401
+    # The link's key opens this address and is given nothing else of the app's.
+    socket = await hass_ws_client(hass, phone["access_token"])
+    link = await _linked(hass, socket, "google")
+    assert link["client_id"].endswith("/google")
+
+    now = dt_util.now()
+    resting = {"resting": True, "until": now + timedelta(hours=20), "starts": None, "zmanim": [], "kind": "shabbos"}
+    with patch("custom_components.ryton_home_automations.voice.rest_now", return_value=resting):
+        refused = await (await client.post(URL, json={"do": "set", "commands": [{"id": DEN, "do": "off"}]}, headers=_key(link))).json()
+        assert refused == {"ok": False, "refused": True, "why": "shabbos"}
+        # How a device stands is not said either: a question is refused too.
+        asked = await (await client.post(URL, json={"do": "states"}, headers=_key(link))).json()
+        assert asked["refused"] is True
+        # The list alone is given, with nothing of how anything stands.
+        listed = await (await client.post(URL, json={"do": "devices"}, headers=_key(link))).json()
+        assert listed["ok"] is True and "on" not in str(listed["devices"])
+    await hass.async_block_till_done()
+    assert paired.light_calls == []
+
+
+async def test_linking_on_the_servers_page_is_by_a_code_emailed_to_an_owner(
+    paired, hass_client_no_auth, hass_ws_client, aioclient_mock, two_lights
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    phone = await first_phone(hass, client)
+    await _start(paired, make_schedule())
+    # An email with no account here is told so, and nothing is emailed.
+    before = len(calls_to(aioclient_mock, "automations_send_app_code"))
+    nobody = await client.post(f"{API}/link", json={"email": "someone@example.com", "service": "google"})
+    assert nobody.status != 200 and len(calls_to(aioclient_mock, "automations_send_app_code")) == before
+    # Siri is no assistant of the server's.
+    assert (await client.post(f"{API}/link", json={"email": EMAIL, "service": "siri"})).status != 200
+
+    started = await client.post(f"{API}/link", json={"email": EMAIL, "service": "google"})
+    assert started.status == 200, await started.text()
+    emailed = calls_to(aioclient_mock, "automations_send_app_code")[-1]
+    assert emailed["send_to"] == EMAIL and len(emailed["code"]) == 6
+    challenge = (await started.json())["challenge"]
+    # The code of a link does not sign a phone in.
+    as_phone = await client.post(f"{API}/sign_in/code", json={"challenge": challenge, "code": emailed["code"]})
+    assert as_phone.status != 200
+
+    started = await client.post(f"{API}/link", json={"email": EMAIL, "service": "google"})
+    emailed = calls_to(aioclient_mock, "automations_send_app_code")[-1]
+    link = await client.post(
+        f"{API}/link/code", json={"challenge": (await started.json())["challenge"], "code": emailed["code"]}
+    )
+    assert link.status == 200, await link.text()
+    link = await link.json()
+    assert link["service"] == "google" and "password" not in str(link)
+    listed = await client.post(URL, json={"do": "devices"}, headers=_key(link))
+    assert listed.status == 200 and len((await listed.json())["devices"]) == 2
+
+    # Linked again, the earlier link of that assistant gives way: one is listed.
+    socket = await hass_ws_client(hass, phone["access_token"])
+    await _linked(hass, socket, "google")
+    status = await admin(hass, "app_status")
+    assert [one["service"] for one in status["links"]] == ["google"]
+    assert (await client.post(URL, json={"do": "devices"}, headers=_key(link))).status == 401

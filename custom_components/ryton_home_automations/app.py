@@ -68,6 +68,7 @@ from .engine.app_account import (
     show_setup_code,
 )
 from .engine import app_people as people
+from .engine import assistants
 from .website import WebsiteError, WebsiteRefused
 
 _LOGGER = logging.getLogger(__name__)
@@ -86,6 +87,10 @@ APP_CLIENT_ID = "https://rytonhome.com/app"
 UNUSED_PHONE_DAYS = 270
 # How a phone's token is named, so the administrator can tell the phones apart.
 PHONE_PREFIX = "Ryton Home app: "
+# A link an owner made for Google Assistant or Alexa is an entry of that owner, beside their
+# phones, with a name of its own: the assistant's name follows.
+VOICE_CLIENT_ID = "https://voice.rytonho.me/"
+LINK_PREFIX = "Ryton Home voice: "
 
 API = "/api/ryton_home_app"
 
@@ -968,6 +973,8 @@ class AppAccount:
             "email": owner.get("email") if owner else None,
             "phones": all_phones,
             "people": shown_people,
+            # Google Assistant and Alexa, as owners linked them.
+            "links": await self._async_links_shown(),
             "house_id": self.house_id,
             "name": self.name,
             "home": self.home,
@@ -1008,6 +1015,150 @@ class AppAccount:
                     self.hass.auth.async_remove_refresh_token(token)
                     return True
         return False
+
+    # --- links: Google Assistant and Alexa, an owner's (Nosson, 22 December 2026) ----
+    #
+    # A link is the key our voice server holds for one owner of this home: an
+    # entry of that owner in Home Assistant, as a phone is, good for this home
+    # only (rule 6). Only an owner links. It is made from the app, which is
+    # signed in already, or on the server's page with a code emailed to the
+    # owner; no password passes through the server.
+
+    @staticmethod
+    def _links(user: User | None) -> list[RefreshToken]:
+        if user is None:
+            return []
+        return sorted(
+            (token for token in user.refresh_tokens.values() if (token.client_id or "").startswith(VOICE_CLIENT_ID)),
+            key=lambda token: token.created_at,
+        )
+
+    def link_of(self, user_id: str | None, token_id: str | None) -> str | None:
+        """The assistant a request's key is a link of, where it is an owner's link; else None."""
+        person = people.by_user(self._kept, user_id)
+        if person is None or person.get("role") != people.OWNER or not token_id:
+            return None
+        token = self.hass.auth.async_get_refresh_token(token_id)
+        if token is None or not (token.client_id or "").startswith(VOICE_CLIENT_ID):
+            return None
+        return assistants.clean_service(token.client_id.removeprefix(VOICE_CLIENT_ID))
+
+    async def _async_link(self, person: dict[str, Any], service: str, remote_ip: str | None) -> dict[str, Any]:
+        """Make an owner's link for one assistant. An earlier one of theirs for it gives way."""
+        user = await self._async_user(person, create=True)
+        assert user is not None
+        client_id = f"{VOICE_CLIENT_ID}{service}"
+        for token in self._links(user):
+            if token.client_id == client_id:
+                self.hass.auth.async_remove_refresh_token(token)
+        token = await self.hass.auth.async_create_refresh_token(
+            user,
+            client_id=client_id,
+            client_name=f"{LINK_PREFIX}{assistants.NAMES[service]}",
+            token_type=TOKEN_TYPE_NORMAL,
+        )
+        # A link is used whenever someone speaks, which may be seldom: it does not run out.
+        set_expiry = getattr(self.hass.auth, "async_set_expiry", None)
+        if set_expiry is not None:
+            try:
+                answer = set_expiry(token, enable_expiry=False)
+                if asyncio.iscoroutine(answer):
+                    await answer
+            except Exception:  # noqa: BLE001 - the link is made all the same
+                _LOGGER.debug("The link's expiry could not be turned off", exc_info=True)
+        _LOGGER.info("%s was linked to this home by %s", assistants.NAMES[service], person.get("email"))
+        return {
+            "refresh_token": token.token,
+            "access_token": self.hass.auth.async_create_access_token(token, remote_ip),
+            "expires_in": int(token.access_token_expiration.total_seconds()),
+            "client_id": client_id,
+            "link": token.id,
+            "service": service,
+            "house_id": self.house_id,
+            "name": self.name,
+            "home": self.home,
+            "outside": self.outside,
+        }
+
+    @staticmethod
+    def _service(service: Any) -> str:
+        found = assistants.clean_service(service)
+        if found is None:
+            raise AccountError("bad_request", "That assistant is not one this home can be linked to.")
+        return found
+
+    async def async_link_from_app(self, user_id: str | None, service: Any) -> dict[str, Any]:
+        """An owner, signed in on a phone, links an assistant: the key the app hands to our server."""
+        return await self._async_link(self._owner_of(user_id), self._service(service), None)
+
+    async def async_link(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
+        """Linking on the server's page, first step: an owner's email. A code is emailed to it."""
+        now = time.time()
+        self._door.check_not_locked(now)
+        service = self._service(data.get("service"))
+        person = people.by_email(self._kept, clean_email(data.get("email")))
+        if person is None or not person.get("password"):
+            raise AccountError("not_here", "This email has no account at this home.")
+        if person.get("role") != people.OWNER:
+            raise AccountError("not_owner", "Only an owner of this home can link it.")
+        # The code is a link's own: it signs no phone in. The email is the sign-in
+        # one, until the website has words of its own for linking.
+        challenge, code = self._door.new_challenge("link", service, now)
+        assert code is not None
+        try:
+            await self._async_email(code, "sign_in", send_to=person["email"])
+        except AccountError:
+            self._door.forget_challenge(challenge)
+            raise
+        self._whose[challenge] = person["id"]
+        return {"challenge": challenge, "minutes": CODE_SECONDS // 60}
+
+    async def async_link_code(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
+        """Linking on the server's page, second step: the emailed code makes the link."""
+        challenge = data.get("challenge")
+        service = assistants.clean_service(self._door.answer(challenge, data.get("code"), "link", time.time()))
+        person = self._person_for(challenge)
+        if service is None or person.get("role") != people.OWNER:
+            raise _wrong()
+        return await self._async_link(person, service, remote_ip)
+
+    async def _async_links_shown(self, only: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        shown = []
+        for person in people.people(self._kept):
+            if only is not None and person["id"] != only["id"]:
+                continue
+            for token in self._links(await self._async_user(person)):
+                service = assistants.clean_service((token.client_id or "").removeprefix(VOICE_CLIENT_ID))
+                shown.append({
+                    "id": token.id,
+                    "service": service,
+                    "name": assistants.NAMES.get(service or "", "An assistant"),
+                    "email": person.get("email"),
+                    "added": token.created_at.isoformat(),
+                    "last_used": token.last_used_at.isoformat() if token.last_used_at else None,
+                })
+        return shown
+
+    async def async_links(self, user_id: str | None) -> list[dict[str, Any]]:
+        """Every link of this home, for an owner to see."""
+        self._owner_of(user_id)
+        return await self._async_links_shown()
+
+    async def async_remove_link(self, by: str | None, link_id: Any) -> bool:
+        """End a link: an owner (``by``), or the administrator (None)."""
+        if by is not None:
+            self._owner_of(by)
+        for person in people.people(self._kept):
+            for token in self._links(await self._async_user(person)):
+                if token.id == link_id:
+                    self.hass.auth.async_remove_refresh_token(token)
+                    return True
+        return False
+
+    async def _async_end_links(self, person: dict[str, Any]) -> None:
+        """Someone who is no longer an owner has no link."""
+        for token in self._links(await self._async_user(person)):
+            self.hass.auth.async_remove_refresh_token(token)
 
     # --- people: added and removed by an owner, or the administrator -------------
 
@@ -1090,6 +1241,8 @@ class AppAccount:
             raise AccountError("bad_request", "That person is not at this home.")
         people.set_role(self._kept, person, role)
         await self._store.async_save(self._kept)
+        if person.get("role") != people.OWNER:
+            await self._async_end_links(person)
 
     # --- a signed-in phone's own login ------------------------------------------------
 
@@ -1325,6 +1478,18 @@ class _JoinView(_StepView):
     url = f"{API}/join"
     name = "api:ryton_home_app:join"
     step = "async_join"
+
+
+class _LinkView(_StepView):
+    url = f"{API}/link"
+    name = "api:ryton_home_app:link"
+    step = "async_link"
+
+
+class _LinkCodeView(_StepView):
+    url = f"{API}/link/code"
+    name = "api:ryton_home_app:link:code"
+    step = "async_link_code"
 
 
 class _JoinCodeView(_StepView):
@@ -1662,6 +1827,35 @@ async def ws_app_siri(
     await _owner_errand(hass, connection, msg, errand)
 
 
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/app/voice_links",
+        vol.Optional("action", default="list"): vol.In(("list", "link", "remove")),
+        # For "link": google or alexa. For "remove": the link's id.
+        vol.Optional("service"): str,
+        vol.Optional("link"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_app_voice_links(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """An owner lists the home's links to Google Assistant and Alexa, makes one, or ends one.
+
+    Making one answers with the key for our voice server, which the app hands
+    over at once and does not keep.
+    """
+
+    async def errand(account: AppAccount, user_id: str | None) -> Any:
+        if msg["action"] == "link":
+            return await account.async_link_from_app(user_id, msg.get("service"))
+        if msg["action"] == "remove":
+            await account.async_remove_link(user_id, msg.get("link"))
+        return {"links": await account.async_links(user_id)}
+
+    await _owner_errand(hass, connection, msg, errand)
+
+
 @callback
 def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
     """Offer the app's addresses. They are added once and find the account when called."""
@@ -1680,6 +1874,7 @@ def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
     websocket_api.async_register_command(hass, ws_app_change_email)
     websocket_api.async_register_command(hass, ws_app_set_role)
     websocket_api.async_register_command(hass, ws_app_siri)
+    websocket_api.async_register_command(hass, ws_app_voice_links)
     # A Home Assistant with no web server, as in some tests, has nothing to add them to.
     if hass.http is None or hass.data.get(f"{DATA_APP}_views"):
         return
@@ -1697,6 +1892,8 @@ def async_setup_app(hass: HomeAssistant, account: AppAccount) -> None:
         _ResetProofView,
         _JoinView,
         _JoinCodeView,
+        _LinkView,
+        _LinkCodeView,
     ):
         hass.http.register_view(view())
     hass.data[f"{DATA_APP}_views"] = True

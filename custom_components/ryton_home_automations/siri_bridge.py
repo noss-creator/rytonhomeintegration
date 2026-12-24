@@ -243,6 +243,10 @@ class SiriBridge:
                         classes[entity_id] = state.attributes.get("device_class") if state else None
         return siri.offered(floors, left_out, classes, self._sensors(listed), limit=None)[0]
 
+    def could_offer(self) -> list[dict[str, Any]]:
+        """Every device the house could offer to voice, for Google Assistant and Alexa too."""
+        return self._could_offer()
+
     async def async_choose_category(self, category: str, on: bool) -> dict[str, Any]:
         """Tick a category for Siri, or untick it. The single devices chosen stay as they are."""
         categories, added, left_out, _hidden = self._choices()

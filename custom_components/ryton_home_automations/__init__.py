@@ -49,6 +49,7 @@ from .sync import Syncer
 from .notifier import async_forget_notifier, async_setup_notifier
 from .siri_bridge import DATA_SIRI, SiriBridge
 from .view import async_remove_view, async_setup_view
+from .assistants import async_setup_assistants
 from .voice import async_setup_voice
 
 PLATFORMS = [Platform.CALENDAR, Platform.SCENE, Platform.SENSOR]
@@ -315,6 +316,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async_setup_app(hass, app_account)
     # What is asked by voice: a Siri Shortcut in the app.
     async_setup_voice(hass)
+    # What our voice server asks for Google Assistant and Alexa, with an owner's link.
+    async_setup_assistants(hass)
     # The app's notifications: each phone's reminders are fixed from the lists already there.
     notifier = await async_setup_notifier(hass, scheduler, str(integration.version))
     await notifier.async_fix(scheduler.last_calendar)

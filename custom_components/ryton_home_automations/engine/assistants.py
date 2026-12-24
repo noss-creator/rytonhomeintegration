@@ -1,0 +1,239 @@
+"""What the house lists and does for Google Assistant and Alexa.
+
+Those two reach the house through a server of ours, which holds a link an
+owner made (Nosson, 22 December 2026). The house tells it, in one plain
+shape that either assistant can be given, which devices the link may
+control and how each stands, and takes a command for one in the same shape.
+The server turns that into Google's or Amazon's own words; the house knows
+nothing of theirs, and nothing of the server is here (rule 1).
+
+Offered is what the house offers to Apple's Home (``engine/siri.py``): the
+lights, switches, shades, thermostats, gates and garage doors, and the
+sensors, less what an owner hid from voice control. Siri's own choices,
+made for Apple's limit of 149, do not apply here.
+
+Nothing here talks to Home Assistant. Temperatures are in the thermostat's
+or the sensor's own unit, which each device names.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from . import siri
+
+GOOGLE = "google"
+ALEXA = "alexa"
+SERVICES = (GOOGLE, ALEXA)
+
+# How History names a command by voice.
+LABELS = {GOOGLE: "Set by voice (Google)", ALEXA: "Set by voice (Alexa)"}
+NAMES = {GOOGLE: "Google Assistant", ALEXA: "Alexa"}
+
+GATE = "gate"
+GARAGE = "garage"
+
+# The sensors that say whether something is so, and not a number.
+_DETECTS = frozenset(
+    {siri.CONTACT, siri.MOTION, siri.OCCUPANCY, siri.SMOKE, siri.LEAK, siri.CARBON_MONOXIDE}
+)
+
+
+def clean_service(service: Any) -> str | None:
+    """The assistant named, or None where it is not one of ours."""
+    return service if service in SERVICES else None
+
+
+def offered(devices: Iterable[Mapping[str, Any]], hidden_from_voice: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """The devices a link may control, of all the house could offer to voice.
+
+    ``devices`` are as ``siri.offered`` gives them with no limit. What an
+    owner hid from voice control is left out.
+    """
+    hidden = set(hidden_from_voice)
+    return [dict(device) for device in devices if device.get("entity_id") not in hidden]
+
+
+def kind_of(device: Mapping[str, Any]) -> str:
+    """A device's kind as the server is told it: a door is a gate or a garage door."""
+    if device.get("kind") == siri.DOOR:
+        return GARAGE if device.get("door") == "garage" else GATE
+    return str(device.get("kind"))
+
+
+def described(device: Mapping[str, Any]) -> dict[str, Any]:
+    """One device as the server is told of it: its name, its room, its kind and what it can do."""
+    kind = device.get("kind")
+    out: dict[str, Any] = {
+        "id": device["entity_id"],
+        "name": device.get("name") or device["entity_id"],
+        "room": device.get("room_name") or "",
+        "kind": kind_of(device),
+    }
+    if kind == siri.LIGHT:
+        out["dims"] = bool(device.get("dimmable"))
+    elif kind == siri.SHADE:
+        out["position"] = bool(device.get("position"))
+    elif kind == siri.THERMOSTAT:
+        out.update(
+            modes=list(device["modes"].values()),
+            single=bool(device.get("single")),
+            range=bool(device.get("range")),
+            unit="F" if device.get("fahrenheit") else "C",
+            low=device["low"],
+            high=device["high"],
+            step=device.get("step", 1),
+        )
+    elif kind == siri.TEMPERATURE:
+        out["unit"] = "F" if device.get("fahrenheit") else "C"
+    return out
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if value == value and value not in (float("inf"), float("-inf")) else None
+
+
+def stands(device: Mapping[str, Any], state: str | None, attributes: Mapping[str, Any]) -> dict[str, Any]:
+    """How a device stands now, in the same plain shape.
+
+    ``online`` is whether it answers at all. A light or switch: ``on``, and a
+    dimmable light's ``brightness`` from 0 to 100. A shade: ``position`` (100
+    is open) and ``moving``. A gate or garage door: ``open`` and ``moving``.
+    A thermostat: ``mode``, what it is ``doing``, the room's ``temperature``
+    and its ``target`` or ``low`` and ``high``. A sensor: ``detected`` or its
+    ``reading``.
+    """
+    kind = device.get("kind")
+    out: dict[str, Any] = {"online": siri.is_reachable(state, device)}
+    if not out["online"]:
+        return out
+    if kind in (siri.LIGHT, siri.SWITCH):
+        out["on"] = state == "on"
+        if kind == siri.LIGHT and device.get("dimmable"):
+            level = _number(attributes.get("brightness"))
+            if out["on"] and level is not None:
+                out["brightness"] = max(1, min(100, round(level * 100 / 255)))
+            elif not out["on"]:
+                out["brightness"] = 0
+    elif kind == siri.SHADE:
+        place = _number(attributes.get("current_position"))
+        if place is None:
+            place = 0 if state == "closed" else 100 if state == "open" else 50
+        out["position"] = int(max(0, min(100, round(place))))
+        out["moving"] = state if state in ("opening", "closing") else None
+    elif kind == siri.DOOR:
+        out["open"] = state in ("open", "opening")
+        out["moving"] = state if state in ("opening", "closing") else None
+    elif kind == siri.THERMOSTAT:
+        out["mode"] = state
+        action = attributes.get("hvac_action")
+        out["doing"] = {"heating": "heating", "preheating": "heating", "cooling": "cooling"}.get(action, "idle")
+        for key, name in (
+            ("current_temperature", "temperature"),
+            ("temperature", "target"),
+            ("target_temp_low", "low"),
+            ("target_temp_high", "high"),
+        ):
+            value = _number(attributes.get(key))
+            if value is not None:
+                out[name] = value
+    elif kind in _DETECTS:
+        out["detected"] = state == "on"
+    elif kind in siri.SENSOR_KINDS:
+        try:
+            out["reading"] = float(state)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            out["online"] = False
+    return out
+
+
+def asked(
+    device: Mapping[str, Any], command: Mapping[str, Any], attributes: Mapping[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """The setting a command asks the house for, as an automation's, or None where it cannot be done.
+
+    ``command`` is ``do`` with what goes with it: ``on`` and ``off``;
+    ``brightness`` with ``value`` from 0 to 100; ``open`` and ``close``;
+    ``position`` with ``value`` (100 is open); ``mode`` with ``value``;
+    ``temperature`` with ``value``; ``range`` with ``low`` and ``high``. A
+    thermostat's mode can come with a temperature in one command.
+
+    A dimmable light switched on with no level comes on at 100%, as from the
+    app; dimmed to nothing, it is switched off. A shade that only opens and
+    closes goes to the nearer end. A gate or a garage door is opened and
+    closed. A sensor is set to nothing.
+    """
+    kind = device.get("kind")
+    do = command.get("do")
+    value = _number(command.get("value"))
+    if kind in (siri.LIGHT, siri.SWITCH):
+        dims = kind == siri.LIGHT and bool(device.get("dimmable"))
+        if do == "off":
+            return {"state": "off"}
+        if do == "on":
+            return {"state": "on", "brightness_pct": 100} if dims else {"state": "on"}
+        if do == "brightness" and dims and value is not None:
+            if value <= 0:
+                return {"state": "off"}
+            return {"state": "on", "brightness_pct": int(min(100, round(value)))}
+        return None
+    if kind == siri.SHADE:
+        if do == "open":
+            return {"state": "open"}
+        if do == "close":
+            return {"state": "closed"}
+        if do == "position" and value is not None:
+            if value >= 100:
+                return {"state": "open"}
+            if value <= 0:
+                return {"state": "closed"}
+            if device.get("position"):
+                return {"position": int(round(value))}
+            return {"state": "open" if value >= 50 else "closed"}
+        return None
+    if kind == siri.DOOR:
+        if do == "open":
+            return {"state": "open"}
+        if do == "close":
+            return {"state": "closed"}
+        return None
+    if kind == siri.THERMOSTAT:
+        mode = command.get("mode") if do != "mode" else command.get("value")
+        if mode is not None and mode not in device["modes"].values():
+            return None
+        if do not in ("mode", "temperature", "range"):
+            return None
+        low, high = device["low"], device["high"]
+
+        def within(number: float | None) -> float | None:
+            return None if number is None else max(low, min(high, number))
+
+        return siri.thermostat_commands(
+            device,
+            mode,
+            within(value) if do == "temperature" else within(_number(command.get("temperature"))),
+            within(_number(command.get("low"))),
+            within(_number(command.get("high"))),
+            attributes or {},
+        )
+    return None
+
+
+__all__ = [
+    "ALEXA",
+    "GARAGE",
+    "GATE",
+    "GOOGLE",
+    "LABELS",
+    "NAMES",
+    "SERVICES",
+    "asked",
+    "clean_service",
+    "described",
+    "kind_of",
+    "offered",
+    "stands",
+]

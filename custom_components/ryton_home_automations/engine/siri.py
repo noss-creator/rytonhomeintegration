@@ -433,7 +433,7 @@ def _door(entity: Mapping[str, Any], device_class: Any) -> dict[str, Any] | None
         return None
     if device_class not in ("gate", "garage"):
         return None
-    return {"kind": DOOR}
+    return {"kind": DOOR, "door": device_class}
 
 
 def _thermostat(entity: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -626,31 +626,37 @@ def _shade_asked(device: Mapping[str, Any], written: Mapping[str, Any]) -> dict[
     return {"state": "open" if place >= 50 else "closed"}
 
 
-def _thermostat_asked(
-    device: Mapping[str, Any], written: Mapping[str, Any], attributes: Mapping[str, Any]
+def thermostat_commands(
+    device: Mapping[str, Any],
+    mode: str | None,
+    target: Any,
+    low: Any,
+    high: Any,
+    attributes: Mapping[str, Any],
 ) -> dict[str, Any] | None:
+    """A thermostat's setting, as its own commands, from a mode and temperatures in its own unit.
+
+    ``mode`` is Home Assistant's name of it, or None where none was said.
+    The two ends of a range go together: the one not said stays as the
+    thermostat has it. None where nothing can be set.
+    """
     commands: list[dict[str, Any]] = []
     unit = f" {device['unit']}" if device.get("unit") else ""
-    mode = device["modes"].get(written.get("TargetHeatingCoolingState"))
     if mode is not None:
         commands.append({
             "key": "hvac_mode", "service": "set_hvac_mode", "data": {"hvac_mode": mode},
             "says": f"Mode: {mode.replace('_', ' ').capitalize()}",
             "expect": {"states": [mode]},
         })
-    target = written.get("TargetTemperature")
     if _is_number(target) and device.get("single") and mode != "heat_cool":
-        value = from_celsius(device, target)
         commands.append({
-            "key": "temperature", "service": "set_temperature", "data": {"temperature": value},
-            "says": f"Target temperature: {value}{unit}",
-            "expect": {"attribute": "temperature", "value": value, "tolerance": 0.5},
+            "key": "temperature", "service": "set_temperature", "data": {"temperature": target},
+            "says": f"Target temperature: {target}{unit}",
+            "expect": {"attribute": "temperature", "value": target, "tolerance": 0.5},
         })
-    low, high = written.get("HeatingThresholdTemperature"), written.get("CoolingThresholdTemperature")
     if device.get("range") and (_is_number(low) or _is_number(high)):
-        # The two go together: the one not said stays as the thermostat has it.
-        low = from_celsius(device, low) if _is_number(low) else attributes.get("target_temp_low")
-        high = from_celsius(device, high) if _is_number(high) else attributes.get("target_temp_high")
+        low = low if _is_number(low) else attributes.get("target_temp_low")
+        high = high if _is_number(high) else attributes.get("target_temp_high")
         if _is_number(low) and _is_number(high) and low <= high:
             commands.append({
                 "key": "temperature_range", "service": "set_temperature",
@@ -662,6 +668,22 @@ def _thermostat_asked(
                 ]},
             })
     return {"set": commands} if commands else None
+
+
+def _thermostat_asked(
+    device: Mapping[str, Any], written: Mapping[str, Any], attributes: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    def ours(value: Any) -> Any:
+        return from_celsius(device, value) if _is_number(value) else None
+
+    return thermostat_commands(
+        device,
+        device["modes"].get(written.get("TargetHeatingCoolingState")),
+        ours(written.get("TargetTemperature")),
+        ours(written.get("HeatingThresholdTemperature")),
+        ours(written.get("CoolingThresholdTemperature")),
+        attributes,
+    )
 
 
 def asked(
