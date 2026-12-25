@@ -664,8 +664,27 @@ def _history(view: Mapping[str, Any], today: date) -> dict[str, Any]:
     return {"say": said}
 
 
-def _room_schedule(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
-    """A room's schedule: whether it is on, or switching it off (asked back first) or on, with no end."""
+def _span(given: Mapping[str, Any], today: date) -> tuple[date, date] | str | None:
+    """The first and last date said, a sentence where they cannot be used, or nothing where none was said."""
+    if not given.get("from") and not given.get("until"):
+        return None
+    try:
+        last = _date(given.get("until") or given.get("from"))
+        first = _date(given["from"]) if given.get("from") else today
+    except ValueError:
+        return "Say the dates in full, as in: from Monday until January fifth."
+    if first < today or last < first:
+        return "Those dates are already past."
+    if (last - today).days > 366:
+        return "That is more than a year away."
+    return first, last
+
+
+def _room_schedule(given: Mapping[str, Any], view: Mapping[str, Any], today: date) -> dict[str, Any]:
+    """A room's schedule: whether it is on, or switching it off or on, with no end or for dates.
+
+    Off, and anything for dates, is asked back first.
+    """
     room = _room(view, given.get("room"))
     if room is None:
         return {"say": "Your home has no such room."}
@@ -674,6 +693,31 @@ def _room_schedule(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[st
     to = given.get("to")
     if to not in ("on", "off"):
         return {"say": f"The schedule in {name} is {'off' if off else 'on'}."}
+    span = _span(given, today)
+    if isinstance(span, str):
+        return {"say": span}
+    if span is not None:
+        first, last = span
+        dates = (
+            day_words(first, today)
+            if first == last
+            else f"from {day_words(first, today)} through {day_words(last, today)}"
+        )
+        return {
+            "service": "add_change",
+            "data": {
+                "change": {
+                    "kind": "room_switch",
+                    "room": room["id"],
+                    "scheduling": to,
+                    "from": first.isoformat(),
+                    "until": last.isoformat(),
+                    "days": "all",
+                }
+            },
+            "say": f"The schedule in {name} is {to}, {dates}.",
+            "confirm": f"Turn {to} the schedule in {name}, {dates}?",
+        }
     if (to == "off") == off:
         return {"say": f"The schedule in {name} is already {to}."}
     planned: dict[str, Any] = {
@@ -684,6 +728,147 @@ def _room_schedule(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[st
     if to == "off":
         planned["confirm"] = f"Turn off the schedule in {name}, until you turn it back on?"
     return planned
+
+
+def _length(minutes: int) -> str:
+    """"an hour and a half" is not tried for: "1 hour 30 minutes"."""
+    hours, rest = divmod(int(minutes), 60)
+    parts = []
+    if hours:
+        parts.append(f"{hours} hour{'' if hours == 1 else 's'}")
+    if rest:
+        parts.append(f"{rest} minute{'' if rest == 1 else 's'}")
+    return " ".join(parts) or "0 minutes"
+
+
+def _room_night(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    """A room's night-time: how it stands, earlier or later than the home's Night, at a time, or with the home.
+
+    It has no end, as in the app, and the words say so.
+    """
+    room = _room(view, given.get("room"))
+    if room is None:
+        return {"say": "Your home has no such room."}
+    name = room.get("name") or room["id"]
+    nights = view.get("room_night") if isinstance(view.get("room_night"), Mapping) else {}
+    now = nights.get(room["id"]) if isinstance(nights.get(room["id"]), Mapping) else None
+
+    def stands(one: Mapping[str, Any] | None) -> str:
+        if not one:
+            return f"{name} follows your home's Night."
+        if one.get("at"):
+            return f"{name} goes to night at {clock(str(one['at']))}."
+        way = "later" if one.get("mode") == "adult" else "earlier"
+        return f"{name} goes to night {_length(one.get('minutes') or 0)} {way} than your home's Night."
+
+    if given.get("with_home"):
+        if not now:
+            return {"say": f"{name} already follows your home's Night."}
+        return {"service": "set_room_night", "data": {"room": room["id"]}, "say": stands(None)}
+    at = _time(given.get("at"))
+    way = given.get("way") if given.get("way") in ("earlier", "later") else None
+    if at is None and way is None:
+        return {"say": stands(now)}
+    if at is not None:
+        # As the app has it: a clock time after midnight and before the day rollover is later, any other earlier.
+        rollover = _time(view.get("rollover")) or "04:00"
+        made: dict[str, Any] = {"mode": "adult" if at < rollover else "child", "at": at}
+    else:
+        try:
+            minutes = int(given.get("minutes"))
+        except (TypeError, ValueError):
+            return {"say": "Say how much earlier or later, as: an hour later."}
+        if not 1 <= minutes <= 720:
+            return {"say": "That can be up to 12 hours."}
+        made = {"mode": "adult" if way == "later" else "child", "minutes": minutes}
+    return {
+        "service": "set_room_night",
+        "data": {"room": room["id"], **made},
+        "say": f"{stands(made)} It stays so until you change it.",
+    }
+
+
+def _party(given: Mapping[str, Any], view: Mapping[str, Any], today: date) -> dict[str, Any]:
+    """A night party on a date of its own, until the time given. Asked back first: it has a date."""
+    if not view.get("simcha_rooms"):
+        return {"say": "Your home has no party rooms set up."}
+    at = _time(given.get("at"))
+    if at is None:
+        return {"say": "Say what time it should run until, as: a party tonight until one."}
+    try:
+        day = _date(given["date"]) if given.get("date") else today
+    except ValueError:
+        return {"say": "Say which night, as: a party on Tuesday until one."}
+    if day < today or (day - today).days > 366:
+        return {"say": "That night is already past." if day < today else "That is more than a year away."}
+    when = "tonight" if day == today else f"{day_words(day, today)} night"
+    before = [
+        {"service": "remove_change", "data": {"id": change["id"]}}
+        for change in view.get("changes") or ()
+        if isinstance(change, Mapping)
+        and change.get("kind") == "simcha"
+        and change.get("id")
+        and change.get("from") == change.get("until") == day.isoformat()
+    ]
+    return {
+        "before": before,
+        "service": "add_change",
+        "data": {
+            "change": {"kind": "simcha", "at": at, "from": day.isoformat(), "until": day.isoformat(), "days": "all"}
+        },
+        "say": f"Party mode is on for {when}, until {clock(at)}.",
+        "confirm": f"A night party {when}, until {clock(at)}?",
+    }
+
+
+def _words(text: Any) -> set[str]:
+    kept = "".join(letter if letter.isalnum() else " " for letter in str(text or "").lower())
+    return {word for word in kept.split() if word not in ("the", "my", "our")}
+
+
+def _keep_open(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep a gate or garage door that closes by itself open, or let it close by itself again."""
+    closing = view.get("auto_close") if isinstance(view.get("auto_close"), Mapping) else {}
+    covers = [
+        cover for cover in closing.get("covers") or () if isinstance(cover, Mapping) and cover.get("entity")
+    ]
+    if not covers:
+        return {"say": "Your home has no gate or door that closes by itself."}
+    wanted = _words(given.get("name"))
+    found = [cover for cover in covers if wanted and wanted <= _words(cover.get("name"))] if wanted else covers
+    if not found and wanted:
+        found = [cover for cover in covers if wanted & _words(cover.get("name"))]
+    if len(found) != 1:
+        names = _listed([str(cover.get("name") or cover["entity"]) for cover in covers])
+        return {"say": f"Say which one: {names}."}
+    cover = found[0]
+    name = str(cover.get("name") or cover["entity"])
+    if given.get("end"):
+        if not cover.get("keep_open"):
+            return {"say": f"{name} is not being kept open."}
+        return {
+            "service": "end_keep_open",
+            "data": {"entity_id": cover["entity"]},
+            "say": f"{name} closes by itself again.",
+        }
+    if not closing.get("on"):
+        return {"say": "Close after opening is switched off for your home, so nothing closes by itself."}
+    data: dict[str, Any] = {"entity_id": cover["entity"]}
+    until = _time(given.get("until"))
+    how = "until it is closed"
+    if until is not None:
+        data["until"] = until
+        how = f"until {clock(until)}"
+    elif given.get("minutes") is not None:
+        try:
+            minutes = int(given["minutes"])
+        except (TypeError, ValueError):
+            return {"say": "Say for how long, as: for an hour."}
+        if not 1 <= minutes <= 1440:
+            return {"say": "That can be up to a day."}
+        data["minutes"] = minutes
+        how = f"for {_length(minutes)}"
+    return {"service": "keep_open", "data": data, "say": f"{name} will be kept open {how}. This does not open it."}
 
 
 def _sunday(given: Mapping[str, Any], view: Mapping[str, Any], today: date) -> dict[str, Any]:
@@ -763,6 +948,9 @@ DOES = (
     "sunday",
     "hagadol",
     "presets",
+    "room_night",
+    "party",
+    "keep_open",
 )
 
 
@@ -817,7 +1005,13 @@ def plan(do: Any, given: Mapping[str, Any], view: Mapping[str, Any], rest: Mappi
     if do == "history":
         return _history(view, today)
     if do == "room_schedule":
-        return _room_schedule(given, view)
+        return _room_schedule(given, view, today)
+    if do == "room_night":
+        return _room_night(given, view)
+    if do == "party":
+        return _party(given, view, today)
+    if do == "keep_open":
+        return _keep_open(given, view)
     if do == "sunday":
         return _sunday(given, view, today)
     if do == "hagadol":

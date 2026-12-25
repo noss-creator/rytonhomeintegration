@@ -364,3 +364,78 @@ def test_warmer_and_cooler_move_the_homes_presets_a_step():
     assert plan("presets", {}, one, REST)["data"] == {"cool_preset": "extra_warm"}
     custom = {**home, "climate": {**climate, "set_up": {"house": {"heat": "custom", "cool": "standard"}, "rooms": {}}}}
     assert "service" not in plan("presets", {}, custom, REST)
+
+
+def test_a_rooms_schedule_for_dates_is_a_change_asked_back_first():
+    asked = plan("room_schedule", {"room": "den", "to": "off", "from": "2026-12-28", "until": "2027-01-03"}, VIEW, REST)
+    assert asked["confirm"] == "Turn off the schedule in Den, from Monday through Sunday, January 3?"
+    assert asked["service"] == "add_change"
+    assert asked["data"]["change"] == {
+        "kind": "room_switch", "room": "den", "scheduling": "off",
+        "from": "2026-12-28", "until": "2027-01-03", "days": "all",
+    }
+    # Only an end said: from today.
+    one = plan("room_schedule", {"room": "den", "to": "off", "until": "2026-12-24"}, VIEW, REST)
+    assert one["data"]["change"]["from"] == "2026-12-24" and "today" in one["confirm"]
+    assert plan("room_schedule", {"room": "den", "to": "off", "until": "2026-12-01"}, VIEW, REST) == {
+        "say": "Those dates are already past."
+    }
+    assert "in full" in plan("room_schedule", {"room": "den", "to": "off", "until": "2027-W02"}, VIEW, REST)["say"]
+
+
+def test_a_rooms_night_time_earlier_later_at_a_time_and_back():
+    view = {**VIEW, "rollover": "04:00", "room_night": {"kitchen": {"mode": "child", "minutes": 90}}}
+    assert plan("room_night", {"room": "den"}, view, REST) == {"say": "Den follows your home's Night."}
+    assert plan("room_night", {"room": "kitchen"}, view, REST) == {
+        "say": "Kitchen goes to night 1 hour 30 minutes earlier than your home's Night."
+    }
+    later = plan("room_night", {"room": "den", "way": "later", "minutes": 60}, view, REST)
+    assert later["service"] == "set_room_night"
+    assert later["data"] == {"room": "den", "mode": "adult", "minutes": 60}
+    assert later["say"] == "Den goes to night 1 hour later than your home's Night. It stays so until you change it."
+    assert "confirm" not in later
+    assert plan("room_night", {"room": "den", "at": "21:00"}, view, REST)["data"] == {"room": "den", "mode": "child", "at": "21:00"}
+    assert plan("room_night", {"room": "den", "at": "01:00"}, view, REST)["data"] == {"room": "den", "mode": "adult", "at": "01:00"}
+    assert plan("room_night", {"room": "kitchen", "with_home": True}, view, REST) == {
+        "service": "set_room_night", "data": {"room": "kitchen"}, "say": "Kitchen follows your home's Night.",
+    }
+    assert plan("room_night", {"room": "den", "with_home": True}, view, REST) == {"say": "Den already follows your home's Night."}
+    assert plan("room_night", {"room": "den", "way": "later"}, view, REST)["say"].startswith("Say how much")
+    assert plan("room_night", {"room": "attic"}, view, REST) == {"say": "Your home has no such room."}
+
+
+def test_a_night_party_on_a_date_is_asked_back_and_takes_the_place_of_one_that_night():
+    assert plan("party", {"at": "01:00"}, VIEW, REST) == {"say": "Your home has no party rooms set up."}
+    view = {**VIEW, "simcha_rooms": ["den"], "changes": [
+        {"id": "p1", "kind": "simcha", "from": "2026-12-29", "until": "2026-12-29"},
+        {"id": "p2", "kind": "simcha", "from": "2026-12-28", "until": "2026-12-30"},
+    ]}
+    asked = plan("party", {"date": "2026-12-29", "at": "01:00"}, view, REST)
+    assert asked["confirm"] == "A night party Tuesday night, until 1:00 AM?"
+    assert asked["before"] == [{"service": "remove_change", "data": {"id": "p1"}}]
+    assert asked["data"]["change"] == {"kind": "simcha", "at": "01:00", "from": "2026-12-29", "until": "2026-12-29", "days": "all"}
+    assert plan("party", {"at": "00:30"}, view, REST)["say"] == "Party mode is on for tonight, until 12:30 AM."
+    assert plan("party", {}, view, REST)["say"].startswith("Say what time")
+    assert plan("party", {"date": "2026-12-01", "at": "01:00"}, view, REST) == {"say": "That night is already past."}
+
+
+def test_keeping_a_gate_open_and_letting_it_close_by_itself_again():
+    assert plan("keep_open", {}, VIEW, REST) == {"say": "Your home has no gate or door that closes by itself."}
+    covers = [
+        {"entity": "cover.gate", "name": "Front gate", "seconds": 60},
+        {"entity": "cover.garage", "name": "Garage door", "seconds": 120, "keep_open": {"until": None}},
+    ]
+    view = {**VIEW, "auto_close": {"on": True, "covers": covers}}
+    assert plan("keep_open", {}, view, REST) == {"say": "Say which one: Front gate and Garage door."}
+    assert plan("keep_open", {"name": "the gate", "minutes": 90}, view, REST) == {
+        "service": "keep_open", "data": {"entity_id": "cover.gate", "minutes": 90},
+        "say": "Front gate will be kept open for 1 hour 30 minutes. This does not open it.",
+    }
+    assert plan("keep_open", {"name": "gate", "until": "17:00"}, view, REST)["data"] == {"entity_id": "cover.gate", "until": "17:00"}
+    assert plan("keep_open", {"name": "garage"}, view, REST)["say"] == "Garage door will be kept open until it is closed. This does not open it."
+    assert plan("keep_open", {"name": "garage door", "end": True}, view, REST) == {
+        "service": "end_keep_open", "data": {"entity_id": "cover.garage"}, "say": "Garage door closes by itself again.",
+    }
+    assert plan("keep_open", {"name": "gate", "end": True}, view, REST) == {"say": "Front gate is not being kept open."}
+    off = {**VIEW, "auto_close": {"on": False, "covers": covers[:1]}}
+    assert plan("keep_open", {}, off, REST)["say"].startswith("Close after opening is switched off")
