@@ -107,3 +107,12 @@ async def test_vacation_mode_on_waits_for_a_yes_and_early_shabbos_is_a_change(ho
         assert not any(
             change.get("kind") == "shabbos" and change.get("week") == "early" for change in scheduler.changes
         )
+
+
+async def test_a_device_is_asked_about_by_its_name(house):
+    await _start(house, make_schedule())
+    answer = await _ask(house, "device", name="no such thing at all")
+    assert answer["ok"] is True and answer["say"] == "Your home has no device called that.", answer
+    # A Short Stay is only for a vacation with no end.
+    stay = await _ask(house, "stay", until="2030-01-05")
+    assert stay["say"].startswith("A short stay is for when"), stay

@@ -923,6 +923,236 @@ def _hagadol(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any
 
 
 # What can be asked, by name. A name that is not here is not understood.
+def _minutes_of(text: str) -> int:
+    return int(text[0:2]) * 60 + int(text[3:5])
+
+
+def _nearest(at: str, usual: str) -> str:
+    """A time heard with no morning or evening said, as the half of the day nearer the usual time."""
+    hour = int(at[0:2])
+    if hour >= 12:
+        return at
+    other = f"{hour + 12:02d}{at[2:]}"
+
+    def apart(one: str) -> int:
+        gap = abs(_minutes_of(one) - _minutes_of(usual))
+        return min(gap, 1440 - gap)
+
+    return other if apart(other) < apart(at) else at
+
+
+def _automation_time(given: Mapping[str, Any], view: Mapping[str, Any], today: date) -> dict[str, Any]:
+    """An automation's time for today or tomorrow only: to a clock time, so long earlier or later, or back.
+
+    Asked back first, as in the app. What already ran is not moved.
+    """
+    which, listed = _day_of(given, view, today)
+    if listed is None:
+        return {"say": "Your home could not read that day's schedule."}
+    word = "tomorrow" if which != today else "today"
+    runs = [
+        one
+        for one in listed.get("automations") or ()
+        if isinstance(one, Mapping) and one.get("id") and not one.get("part_of") and clock(one.get("time"))
+    ]
+    wanted = _words(given.get("name"))
+    if not wanted:
+        return {"say": "Say which one, as: move Night to eleven thirty."}
+    found = [one for one in runs if _words(one.get("name")) == wanted] or [
+        one for one in runs if wanted <= _words(one.get("name"))
+    ]
+    if len(found) != 1:
+        if not found:
+            return {"say": f"Nothing called that runs {word}."}
+        return {"say": f"Say which one: {_listed([str(one.get('name')) for one in found])}."}
+    one = found[0]
+    name = str(one.get("name"))
+    mine = [
+        change
+        for change in view.get("changes") or ()
+        if isinstance(change, Mapping)
+        and change.get("kind") == "time"
+        and change.get("automation") == one["id"]
+        and change.get("id")
+        and str(change.get("from")) <= which.isoformat() <= str(change.get("until"))
+    ]
+    if given.get("revert"):
+        if not mine:
+            return {"say": f"{name} is at its usual time {word}."}
+        return {
+            "before": [{"service": "remove_change", "data": {"id": change["id"]}} for change in mine[1:]],
+            "service": "remove_change",
+            "data": {"id": mine[0]["id"]},
+            "say": f"{name} is back at its usual time.",
+            "confirm": f"Put {name} back at its usual time?",
+        }
+    if one.get("past"):
+        return {"say": f"{name} already ran {word}."}
+    change: dict[str, Any] = {
+        "kind": "time",
+        "automation": one["id"],
+        "from": which.isoformat(),
+        "until": which.isoformat(),
+        "days": "all",
+    }
+    at = _time(given.get("at"))
+    way = given.get("way") if given.get("way") in ("earlier", "later") else None
+    if at is not None:
+        if given.get("loose"):
+            at = _nearest(at, str(one["time"]).split("T", 1)[-1][:5])
+        rollover = _time(view.get("rollover")) or "04:00"
+        change["time"] = {"kind": "clock", "at": at, **({"day_offset": 1} if at < rollover else {})}
+        how = f"at {clock(at)}"
+    elif way is not None:
+        try:
+            minutes = int(given.get("minutes"))
+        except (TypeError, ValueError):
+            return {"say": "Say how much earlier or later, as: half an hour later."}
+        if not 1 <= minutes <= 720:
+            return {"say": "That can be up to 12 hours."}
+        change["shift_minutes"] = minutes if way == "later" else -minutes
+        how = f"{_length(minutes)} {way}"
+    else:
+        return {"say": f"{name} runs {word} at {clock(one['time'])}. Say the new time, or how much earlier or later."}
+    # Only a change for that one date gives way; one over more dates stays, and the later one wins.
+    before = [
+        {"service": "remove_change", "data": {"id": each["id"]}}
+        for each in mine
+        if each.get("from") == each.get("until")
+    ]
+    return {
+        "before": before,
+        "service": "add_change",
+        "data": {"change": change},
+        "say": f"{name} will run {how} {word}, for that day only.",
+        "confirm": f"Run {name} {how} {word}, for that day only?",
+    }
+
+
+def _stay(given: Mapping[str, Any], view: Mapping[str, Any], today: date) -> dict[str, Any]:
+    """A Short Stay: home for dates while vacation mode has no end. Asked back first."""
+    if not view.get("away_no_end"):
+        return {"say": "A short stay is for when vacation mode is on with no end date."}
+    span = _span(given, today)
+    if span is None or isinstance(span, str):
+        return {"say": span or "Say the dates you are home, as in: from Friday until Sunday."}
+    first, last = span
+    dates = (
+        day_words(first, today)
+        if first == last
+        else f"from {day_words(first, today)} through {day_words(last, today)}"
+    )
+    data: dict[str, Any] = {"run": "@home", "until": last.isoformat()}
+    if first > today:
+        data["from"] = first.isoformat()
+    return {
+        "service": "start_away",
+        "data": data,
+        "say": f"You are home {dates}. Vacation mode will be back by itself afterwards.",
+        "confirm": f"Run the regular schedule {dates}, and then go back to vacation mode?",
+    }
+
+
+def _device(given: Mapping[str, Any], view: Mapping[str, Any]) -> Mapping[str, Any] | dict[str, Any]:
+    """The one device meant by the words said, or what to say where it is not one."""
+    devices = [one for one in view.get("voice_devices") or () if isinstance(one, Mapping) and one.get("id")]
+    wanted = _words(given.get("name"))
+    if not wanted:
+        return {"say": "Say which device."}
+
+    def said(one: Mapping[str, Any]) -> set[str]:
+        return _words(one.get("name"))
+
+    found = (
+        [one for one in devices if said(one) == wanted]
+        or [one for one in devices if said(one) | _words(one.get("room")) == wanted]
+        or [one for one in devices if wanted <= said(one) | _words(one.get("room"))]
+    )
+    if not found:
+        return {"say": "Your home has no device called that."}
+    if len(found) > 1:
+        names = _listed(
+            [str(one.get("name")) + (f" in {one['room']}" if one.get("room") else "") for one in found], 4
+        )
+        return {"say": f"Say which one: {names}."}
+    return found[0]
+
+
+def _device_stands(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    """How one device stands now, in words."""
+    one = _device(given, view)
+    if "say" in one:
+        return dict(one)
+    name, kind = str(one.get("name")), one.get("kind")
+    now = one.get("stands") if isinstance(one.get("stands"), Mapping) else {}
+    if not now.get("online"):
+        return {"say": f"{name} is not answering."}
+    if kind in ("light", "switch"):
+        level = now.get("brightness")
+        dimmed = f", at {level} percent" if now.get("on") and isinstance(level, int) and level < 100 else ""
+        return {"say": f"{name} is {'on' if now.get('on') else 'off'}{dimmed}."}
+    if kind == "shade":
+        if now.get("moving"):
+            return {"say": f"{name} is {now['moving']}."}
+        place = now.get("position")
+        if place in (0, 100):
+            return {"say": f"{name} is {'open' if place else 'closed'}."}
+        return {"say": f"{name} is {place} percent open."}
+    if kind in ("gate", "garage"):
+        return {"say": f"{name} is {now.get('moving') or ('open' if now.get('open') else 'closed')}."}
+    if kind == "thermostat":
+        said = f"{name} is {'off' if now.get('mode') == 'off' else now.get('doing') or 'idle'}"
+        if now.get("mode") != "off":
+            if isinstance(now.get("target"), (int, float)):
+                said += f", set to {now['target']:g}"
+            elif isinstance(now.get("low"), (int, float)) and isinstance(now.get("high"), (int, float)):
+                said += f", set between {now['low']:g} and {now['high']:g}"
+        if isinstance(now.get("temperature"), (int, float)):
+            said += f". The room is {now['temperature']:g}"
+        return {"say": f"{said}."}
+    if "detected" in now:
+        words = {"contact": ("open", "closed"), "motion": ("seeing motion", "clear"), "occupancy": ("occupied", "clear")}
+        yes, no = words.get(str(kind), ("on", "off"))
+        return {"say": f"{name} is {yes if now['detected'] else no}."}
+    if isinstance(now.get("reading"), (int, float)):
+        unit = " percent" if kind == "humidity" else " degrees" if kind == "temperature" else ""
+        return {"say": f"{name} reads {now['reading']:g}{unit}."}
+    return {"say": f"{name} is answering."}
+
+
+def _device_for(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    """A light or a switch on or off for a while; then it goes back to the schedule by itself."""
+    one = _device(given, view)
+    if "say" in one:
+        return dict(one)
+    name = str(one.get("name"))
+    if one.get("kind") not in ("light", "switch") or not one.get("room_id"):
+        return {"say": f"Only a light or a switch can be set for a while by voice. Open Ryton Home for {name}."}
+    to = given.get("to")
+    if to not in ("on", "off"):
+        return {"say": "Say on or off, as: turn off the den lamp for an hour."}
+    data: dict[str, Any] = {"room": one["room_id"], "entity_id": one["id"], "action": {"state": to}}
+    until = _time(given.get("until"))
+    if until is not None:
+        data["until"] = until
+        how = f"until {clock(until)}"
+    else:
+        try:
+            minutes = int(given.get("minutes"))
+        except (TypeError, ValueError):
+            return {"say": "Say for how long, as: for an hour."}
+        if not 1 <= minutes <= 1440:
+            return {"say": "That can be up to a day."}
+        data["minutes"] = minutes
+        how = f"for {_length(minutes)}"
+    return {
+        "service": "set_entity",
+        "data": data,
+        "say": f"{name} is {to} {how}. Then it goes back to the schedule.",
+        "say_failed": f"{name} did not answer.",
+    }
+
+
 DOES = (
     "all_off",
     "cancel_all_off",
@@ -951,6 +1181,10 @@ DOES = (
     "room_night",
     "party",
     "keep_open",
+    "time",
+    "stay",
+    "device",
+    "device_for",
 )
 
 
@@ -1012,6 +1246,14 @@ def plan(do: Any, given: Mapping[str, Any], view: Mapping[str, Any], rest: Mappi
         return _party(given, view, today)
     if do == "keep_open":
         return _keep_open(given, view)
+    if do == "time":
+        return _automation_time(given, view, today)
+    if do == "stay":
+        return _stay(given, view, today)
+    if do == "device":
+        return _device_stands(given, view)
+    if do == "device_for":
+        return _device_for(given, view)
     if do == "sunday":
         return _sunday(given, view, today)
     if do == "hagadol":
@@ -1021,6 +1263,8 @@ def plan(do: Any, given: Mapping[str, Any], view: Mapping[str, Any], rest: Mappi
 
 def said_after(planned: Mapping[str, Any], answer: Any) -> str:
     """The words once the service has run: ``say_none`` where it found nothing to end."""
+    if isinstance(answer, Mapping) and answer.get("ok") is False and planned.get("say_failed"):
+        return str(planned["say_failed"])
     nothing = isinstance(answer, Mapping) and (
         answer.get("ended") in (0, False) or answer.get("removed") is False
     )

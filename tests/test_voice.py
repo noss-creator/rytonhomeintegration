@@ -439,3 +439,98 @@ def test_keeping_a_gate_open_and_letting_it_close_by_itself_again():
     assert plan("keep_open", {"name": "gate", "end": True}, view, REST) == {"say": "Front gate is not being kept open."}
     off = {**VIEW, "auto_close": {"on": False, "covers": covers[:1]}}
     assert plan("keep_open", {}, off, REST)["say"].startswith("Close after opening is switched off")
+
+
+TIMED = {
+    **VIEW,
+    "rollover": "04:00",
+    "days": [
+        {
+            "date": "2026-12-24",
+            "day_name": "Weekday",
+            "automations": [
+                {"id": "morning", "name": "Morning", "time": "2026-12-24T07:00+02:00", "past": True},
+                {"id": "night", "name": "Night", "time": "2026-12-24T23:30+02:00", "past": False},
+                {"id": "night#own:den", "name": "Night, Den", "time": "2026-12-24T22:00+02:00", "part_of": "night"},
+            ],
+        },
+        {
+            "date": "2026-12-25",
+            "day_name": "Friday",
+            "automations": [{"id": "morning", "name": "Morning", "time": "2026-12-25T07:00+02:00", "past": False}],
+        },
+    ],
+    "changes": [
+        {"id": "t1", "kind": "time", "automation": "night", "from": "2026-12-24", "until": "2026-12-24"},
+        {"id": "t2", "kind": "time", "automation": "night", "from": "2026-12-20", "until": "2026-12-30"},
+    ],
+}
+
+
+def test_an_automations_time_for_one_day_is_asked_back_and_what_ran_is_not_moved():
+    # "Eleven" with no evening said is the half of the day nearer Night's own time.
+    asked = plan("time", {"name": "night", "at": "11:00", "loose": True}, TIMED, REST)
+    assert asked["confirm"] == "Run Night at 11:00 PM today, for that day only?"
+    assert asked["data"]["change"] == {
+        "kind": "time", "automation": "night", "from": "2026-12-24", "until": "2026-12-24",
+        "days": "all", "time": {"kind": "clock", "at": "23:00"},
+    }
+    # Only the change for that one date gives way.
+    assert asked["before"] == [{"service": "remove_change", "data": {"id": "t1"}}]
+    after = plan("time", {"name": "the night", "at": "00:30"}, TIMED, REST)
+    assert after["data"]["change"]["time"] == {"kind": "clock", "at": "00:30", "day_offset": 1}
+    later = plan("time", {"name": "morning", "day": "tomorrow", "way": "later", "minutes": 45}, TIMED, REST)
+    assert later["data"]["change"]["shift_minutes"] == 45 and later["data"]["change"]["from"] == "2026-12-25"
+    assert later["say"] == "Morning will run 45 minutes later tomorrow, for that day only."
+    assert plan("time", {"name": "morning", "way": "earlier", "minutes": 30}, TIMED, REST) == {"say": "Morning already ran today."}
+    assert plan("time", {"name": "sunset", "at": "17:00"}, TIMED, REST) == {"say": "Nothing called that runs today."}
+    assert plan("time", {"name": "night"}, TIMED, REST)["say"].startswith("Night runs today at 11:30 PM.")
+    back = plan("time", {"name": "night", "revert": True}, TIMED, REST)
+    assert back["service"] == "remove_change" and back["data"] == {"id": "t1"}
+    assert back["before"] == [{"service": "remove_change", "data": {"id": "t2"}}]
+    assert plan("time", {"name": "morning", "revert": True}, TIMED, REST) == {"say": "Morning is at its usual time today."}
+
+
+def test_a_short_stay_only_while_vacation_mode_has_no_end():
+    assert plan("stay", {"until": "2026-12-27"}, VIEW, REST)["say"].startswith("A short stay is for when")
+    view = {**VIEW, "away_no_end": True}
+    asked = plan("stay", {"from": "2026-12-25", "until": "2026-12-27"}, view, REST)
+    assert asked["data"] == {"run": "@home", "until": "2026-12-27", "from": "2026-12-25"}
+    assert asked["confirm"] == "Run the regular schedule from tomorrow through Sunday, and then go back to vacation mode?"
+    assert plan("stay", {"until": "2026-12-26"}, view, REST)["data"] == {"run": "@home", "until": "2026-12-26"}
+    assert plan("stay", {}, view, REST)["say"].startswith("Say the dates you are home")
+
+
+DEVICES = {
+    **VIEW,
+    "voice_devices": [
+        {"id": "light.den", "name": "Lamp", "room": "Den", "room_id": "den", "kind": "light", "stands": {"online": True, "on": True, "brightness": 40}},
+        {"id": "light.kitchen", "name": "Lamp", "room": "Kitchen", "room_id": "kitchen", "kind": "light", "stands": {"online": True, "on": False, "brightness": 0}},
+        {"id": "cover.garage", "name": "Garage door", "room": "Garage", "room_id": "garage", "kind": "garage", "stands": {"online": True, "open": True, "moving": None}},
+        {"id": "climate.den", "name": "Den thermostat", "room": "Den", "room_id": "den", "kind": "thermostat", "stands": {"online": True, "mode": "heat", "doing": "heating", "target": 72.0, "temperature": 68.5}},
+        {"id": "sensor.out", "name": "Porch temperature", "room": "Porch", "room_id": "porch", "kind": "temperature", "stands": {"online": False}},
+    ],
+}
+
+
+def test_how_a_device_stands_by_the_name_said():
+    assert plan("device", {"name": "garage door"}, DEVICES, REST) == {"say": "Garage door is open."}
+    assert plan("device", {"name": "the den lamp"}, DEVICES, REST) == {"say": "Lamp is on, at 40 percent."}
+    assert plan("device", {"name": "lamp"}, DEVICES, REST) == {"say": "Say which one: Lamp in Den and Lamp in Kitchen."}
+    assert plan("device", {"name": "den thermostat"}, DEVICES, REST) == {
+        "say": "Den thermostat is heating, set to 72. The room is 68.5."
+    }
+    assert plan("device", {"name": "porch temperature"}, DEVICES, REST) == {"say": "Porch temperature is not answering."}
+    assert plan("device", {"name": "boiler"}, DEVICES, REST) == {"say": "Your home has no device called that."}
+
+
+def test_a_light_for_a_while_and_nothing_else():
+    done = plan("device_for", {"name": "kitchen lamp", "to": "on", "minutes": 120}, DEVICES, REST)
+    assert done["service"] == "set_entity"
+    assert done["data"] == {"room": "kitchen", "entity_id": "light.kitchen", "action": {"state": "on"}, "minutes": 120}
+    assert done["say"] == "Lamp is on for 2 hours. Then it goes back to the schedule."
+    assert "confirm" not in done
+    assert said_after(done, {"ok": False}) == "Lamp did not answer."
+    assert plan("device_for", {"name": "den lamp", "to": "off", "until": "21:00"}, DEVICES, REST)["data"]["until"] == "21:00"
+    assert plan("device_for", {"name": "den lamp", "to": "off"}, DEVICES, REST) == {"say": "Say for how long, as: for an hour."}
+    assert plan("device_for", {"name": "garage door", "to": "off", "minutes": 5}, DEVICES, REST)["say"].startswith("Only a light or a switch")

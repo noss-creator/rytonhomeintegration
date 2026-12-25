@@ -85,6 +85,18 @@ async def async_voice(hass: HomeAssistant, user_id: str | None, do: Any, given: 
         return {"ok": True, "say": "", **choices(view)}
     if do not in DOES:
         return {"ok": False, "say": NOT_UNDERSTOOD}
+    if do in ("device", "device_for"):
+        # A device is asked for by its name: the ones offered to voice, each with how it stands.
+        from .assistants import _devices, _stands
+        from .engine import assistants as described
+
+        view = {
+            **view,
+            "voice_devices": [
+                {**described.described(device), "room_id": device.get("room"), "stands": _stands(hass, device)}
+                for device in _devices(hass, scheduler)
+            ],
+        }
     planned = plan(do, given, view, await async_rest_now(hass))
     service = planned.get("service")
     if not service:
