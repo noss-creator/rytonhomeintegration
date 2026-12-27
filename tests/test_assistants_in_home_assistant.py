@@ -380,3 +380,50 @@ async def test_the_house_tells_the_server_which_devices_changed_signed_with_the_
     with patch.object(assistant_reports, "async_get_clientsession", broken):
         await reports._async_send(ids=[DEN])
     reports.forget()
+
+
+async def test_a_google_speaker_in_the_home_asks_the_house_itself_with_the_links_local_key(
+    paired, hass_client_no_auth, hass_ws_client, two_lights
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await _start(paired, make_schedule())
+    phone = await first_phone(hass, client)
+    await hass.async_block_till_done()
+    paired.light_calls.clear()
+    socket = await hass_ws_client(hass, phone["access_token"])
+    google = await _linked(hass, socket, service="google")
+    alexa = await _linked(hass, socket, service="alexa", number=2)
+    local_url = "/api/ryton_home_app/local"
+
+    # Google's link is told how the home's own network reaches the house; Alexa's is not.
+    listed = await (await client.post(URL, json={"do": "devices"}, headers=_key(google))).json()
+    local = listed["local"]
+    assert set(local) == {"uuid", "port", "key"} and len(local["key"]) == 64
+    assert local["key"] not in (google["refresh_token"], google["access_token"])
+    assert "local" not in await (await client.post(URL, json={"do": "devices"}, headers=_key(alexa))).json()
+
+    by_key = {"Authorization": f"Bearer {local['key']}"}
+    made = await client.post(local_url, json={"do": "set", "commands": [{"id": DEN, "do": "off"}]}, headers=by_key)
+    assert made.status == 200, await made.text()
+    assert (await made.json())["results"][0]["result"] == "done"
+    await hass.async_block_till_done()
+    assert (DEN, "turn_off") in paired.light_calls
+    states = await (await client.post(local_url, json={"do": "states", "ids": [HALL]}, headers=by_key)).json()
+    assert HALL in states["states"]
+
+    # Only how devices stand and setting them; no other key; nothing that came through a proxy.
+    assert (await client.post(local_url, json={"do": "devices"}, headers=by_key)).status == 400
+    assert (await client.post(local_url, json={"do": "states"}, headers={"Authorization": "Bearer " + "0" * 64})).status == 403
+    assert (await client.post(local_url, json={"do": "states"}, headers=_key(google))).status == 403
+    assert (await client.post(local_url, json={"do": "states"})).status == 403
+    outside = await client.post(local_url, json={"do": "states"}, headers={**by_key, "X-Forwarded-For": "203.0.113.9"})
+    assert outside.status == 403
+
+    # The link ended, its local key ends with it.
+    await socket.send_json({"id": 7, "type": f"{DOMAIN}/app/voice_links"})
+    links = (await socket.receive_json())["result"]["links"]
+    link_id = next(one["id"] for one in links if one["service"] == "google")
+    await socket.send_json({"id": 8, "type": f"{DOMAIN}/app/voice_links", "action": "remove", "link": link_id})
+    await socket.receive_json()
+    assert (await client.post(local_url, json={"do": "states"}, headers=by_key)).status == 403

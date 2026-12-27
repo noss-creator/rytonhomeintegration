@@ -30,6 +30,8 @@ needs the email, and so the internet.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import logging
 import time
 import uuid
@@ -1055,6 +1057,30 @@ class AppAccount:
         if token is None or not (token.client_id or "").startswith(VOICE_CLIENT_ID):
             return None
         return assistants.clean_service(token.client_id.removeprefix(VOICE_CLIENT_ID))
+
+    @staticmethod
+    def _local_key(token: RefreshToken) -> str:
+        """A link's key for the home's own network: made from the link's key, never the key itself."""
+        return hmac.new(token.token.encode(), b"ryton-home-local", hashlib.sha256).hexdigest()
+
+    def local_key_of(self, token_id: str | None) -> str | None:
+        """The key a Google speaker in the home shows the house, for the link a request came by."""
+        token = self.hass.auth.async_get_refresh_token(token_id) if token_id else None
+        if token is None or not (token.client_id or "").startswith(VOICE_CLIENT_ID):
+            return None
+        return self._local_key(token)
+
+    async def async_link_by_local_key(self, key: Any) -> tuple[str, str] | None:
+        """The owner's user and the assistant a local key is of, where it is a Google link's."""
+        if not isinstance(key, str) or len(key) != 64:
+            return None
+        for person in people.owners(self._kept):
+            user = await self._async_user(person)
+            for token in self._links(user):
+                service = assistants.clean_service((token.client_id or "").removeprefix(VOICE_CLIENT_ID))
+                if service == assistants.GOOGLE and hmac.compare_digest(self._local_key(token), key):
+                    return user.id, service
+        return None
 
     async def _async_link(self, person: dict[str, Any], service: str, remote_ip: str | None) -> dict[str, Any]:
         """Make an owner's link for one assistant. An earlier one of theirs for it gives way."""

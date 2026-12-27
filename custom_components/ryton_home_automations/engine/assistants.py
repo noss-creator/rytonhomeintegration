@@ -25,11 +25,31 @@ from . import siri
 
 GOOGLE = "google"
 ALEXA = "alexa"
-SERVICES = (GOOGLE, ALEXA)
+# AI assistants, connected to our voice server by its tools (VOICE_PLAN.md, step 11).
+# Each is a link as Google's and Alexa's are: an owner's, with a key of its own.
+CLAUDE = "claude"
+CHATGPT = "chatgpt"
+GEMINI = "gemini"
+AI = "ai"
+SERVICES = (GOOGLE, ALEXA, CLAUDE, CHATGPT, GEMINI, AI)
 
 # How History names a command by voice.
-LABELS = {GOOGLE: "Set by voice (Google)", ALEXA: "Set by voice (Alexa)"}
-NAMES = {GOOGLE: "Google Assistant", ALEXA: "Alexa"}
+LABELS = {
+    GOOGLE: "Set by voice (Google)",
+    ALEXA: "Set by voice (Alexa)",
+    CLAUDE: "Set by Claude",
+    CHATGPT: "Set by ChatGPT",
+    GEMINI: "Set by Gemini",
+    AI: "Set by an AI assistant",
+}
+NAMES = {
+    GOOGLE: "Google Assistant",
+    ALEXA: "Alexa",
+    CLAUDE: "Claude",
+    CHATGPT: "ChatGPT",
+    GEMINI: "Gemini",
+    AI: "An AI assistant",
+}
 
 GATE = "gate"
 GARAGE = "garage"

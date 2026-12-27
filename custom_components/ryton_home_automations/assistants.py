@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from ipaddress import ip_address
 from typing import Any
 
 from aiohttp import web
@@ -35,6 +36,7 @@ _LOGGER = logging.getLogger(__name__)
 
 DATA_ASSISTANTS = f"{DOMAIN}_assistants"
 URL = "/api/ryton_home_app/assistant"
+LOCAL_URL = "/api/ryton_home_app/local"
 
 # An assistant waits a few seconds in all (Alexa: 8, with the server and the
 # function in between), so the house answers by then whether or not every
@@ -212,6 +214,68 @@ class _AssistantView(HomeAssistantView):
         if not isinstance(data, dict):
             return self.json({"ok": False, "why": "not_understood"}, status_code=400)
         answer = await async_assistant(hass, service, data, user.id)
+        if service == assistants.GOOGLE and data.get("do") == "devices" and answer.get("ok"):
+            local = await _async_local(hass, account.local_key_of(request.get("hass_refresh_token_id")))
+            if local is not None:
+                answer = {**answer, "local": local}
+        return self.json(answer, headers={"Cache-Control": "no-store"})
+
+
+async def _async_local(hass: HomeAssistant, key: str | None) -> dict[str, Any] | None:
+    """How a Google speaker in the home reaches the house on the home's own network.
+
+    Google's local fulfillment (VOICE_PLAN.md, step 12): the speaker finds
+    Home Assistant on the network and sends a command straight to it. It
+    speaks only plain HTTP there, so a house that serves HTTPS on its own
+    port offers nothing, and everything goes by the server as before.
+    """
+    http = hass.http
+    if key is None or http is None or getattr(http, "ssl_certificate", None):
+        return None
+    from homeassistant.helpers import instance_id
+
+    return {"uuid": await instance_id.async_get(hass), "port": http.server_port, "key": key}
+
+
+def _is_in_the_home(remote: str | None) -> bool:
+    try:
+        address = ip_address(remote or "")
+    except ValueError:
+        return False
+    return address.is_private or address.is_loopback or address.is_link_local
+
+
+class _LocalView(HomeAssistantView):
+    """One request of a Google speaker in the home, with a link's local key.
+
+    Only from the home's own network, only how devices stand and setting
+    them, and through the same code as a request by the server: it refuses
+    on Shabbos and Yom Tov alike, and a gate is not opened without the PIN.
+    """
+
+    url = LOCAL_URL
+    name = "api:ryton_home_app:local"
+    requires_auth = False
+    cors_allowed = False
+
+    async def post(self, request: web.Request) -> web.Response:
+        hass: HomeAssistant = request.app[KEY_HASS]
+        account = hass.data.get(f"{DOMAIN}_app")
+        said = request.headers.get("Authorization", "")
+        key = said[7:].strip() if said.lower().startswith("bearer ") else None
+        # A request that came through a proxy, as from outside the home, is not from the home.
+        from_home = _is_in_the_home(request.remote) and "X-Forwarded-For" not in request.headers
+        found = await account.async_link_by_local_key(key) if account is not None and from_home else None
+        if found is None:
+            return self.json({"ok": False, "why": "not_a_link"}, status_code=403)
+        user_id, service = found
+        try:
+            data = await request.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or data.get("do") not in ("states", "set"):
+            return self.json({"ok": False, "why": "not_understood"}, status_code=400)
+        answer = await async_assistant(hass, service, data, user_id)
         return self.json(answer, headers={"Cache-Control": "no-store"})
 
 
@@ -221,6 +285,7 @@ def async_setup_assistants(hass: HomeAssistant) -> None:
     if hass.http is None or hass.data.get(DATA_ASSISTANTS):
         return
     hass.http.register_view(_AssistantView())
+    hass.http.register_view(_LocalView())
     hass.data[DATA_ASSISTANTS] = True
 
 
