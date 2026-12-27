@@ -374,6 +374,22 @@ def test_warmer_and_cooler_move_only_the_preset_in_use_a_step():
     # Neither, and that one is at its end: the one that last ran.
     top = home(["off"], client={"house_heat": "extra_warm", "house_cool": None}, last_ran="cool")
     assert plan("presets", {}, top, REST)["data"] == {"cool_preset": "extra_warm"}
+    # A house that says its rooms' temperatures: warmer starts heating only where a
+    # room that goes by the house would fall under its new target, in weather that
+    # lets heating run. Where it would start nothing, the one that last ran moves.
+    def room(indoor, **more):
+        return {"entity": "climate.den", "state": "in_use", "mode": "off", "heat": 68.0, "cool": 75.0, "indoor": indoor, "with_house": True, **more}
+
+    def told(devices, **more):
+        return {**MORE, "climate": {**climate, "devices": devices, "preset_step": 1.0, "allowed": {"heat": True, "cool": True}, "last_ran": "cool", **more}}
+
+    assert plan("presets", {}, told([room(68.5)]), REST)["data"] == {"heat_preset": "warmer"}
+    assert plan("presets", {}, told([room(71.0)]), REST)["data"] == {"cool_preset": "extra_warm"}
+    assert plan("presets", {}, told([room(68.5, with_house=False)]), REST)["data"] == {"cool_preset": "extra_warm"}
+    assert plan("presets", {}, told([room(68.5)], allowed={"heat": False, "cool": True}), REST)["data"] == {"cool_preset": "extra_warm"}
+    assert plan("presets", {}, told([room(71.0)], last_ran=None), REST)["data"] == {"heat_preset": "warmer"}
+    assert plan("presets", {"step": "cooler"}, told([room(74.5)], last_ran="heat"), REST)["data"] == {"cool_preset": "standard"}
+    assert plan("presets", {"step": "cooler"}, told([room(71.0)], last_ran="heat"), REST)["data"] == {"heat_preset": "cooler"}
     # The one in use is at its end: nothing moves, and it says which.
     said = plan("presets", {}, home(["heat"], client={"house_heat": "extra_warm", "house_cool": None}), REST)
     assert "service" not in said and said["say"] == "Your home's heating is already on its warmest preset."

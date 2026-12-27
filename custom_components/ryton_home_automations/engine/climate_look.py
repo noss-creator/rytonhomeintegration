@@ -811,6 +811,8 @@ def look(
             "waking": wakings.get(entity_id, False),
             "heat": None if aim is None or is_away else round(_out(setup, aim.heat), 1),
             "cool": None if aim is None or is_away else round(_out(setup, aim.cool), 1),
+            # The room's temperature as climate reads it, for "warmer" by voice.
+            "indoor": None if indoor is None else round(_out(setup, indoor), 1),
             # Running on the device's own sensor because the room's is offline.
             "own_sensor": unit.temperature_sensor is not None and read.room is None
             and unit.kind in THERMOSTATS,

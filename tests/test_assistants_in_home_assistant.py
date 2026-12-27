@@ -242,6 +242,35 @@ async def test_where_the_code_is_left_out_linking_is_by_the_owners_password(
     assert again.status != 200
 
 
+async def test_an_owner_who_says_from_the_app_that_a_linking_is_coming_is_asked_for_no_code(
+    paired, hass_client_no_auth, hass_ws_client, aioclient_mock, two_lights
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await _start(paired, make_schedule())
+    phone = await first_phone(hass, client)
+    await hass.async_block_till_done()
+    socket = await hass_ws_client(hass, phone["access_token"])
+    await socket.send_json({"id": 1, "type": f"{DOMAIN}/app/voice_links", "action": "expect", "service": "google"})
+    assert (await socket.receive_json())["success"] is True
+    before = len(calls_to(aioclient_mock, "automations_send_app_code"))
+    # It is for that assistant only: Alexa's linking still emails a code.
+    other = await (await client.post(f"{API}/link", json={"email": EMAIL, "service": "alexa"})).json()
+    assert "approved" not in other
+    assert len(calls_to(aioclient_mock, "automations_send_app_code")) == before + 1
+    started = await (await client.post(f"{API}/link", json={"email": EMAIL, "service": "google"})).json()
+    assert started["approved"] is True
+    assert len(calls_to(aioclient_mock, "automations_send_app_code")) == before + 1
+    link = await client.post(f"{API}/link/code", json={"challenge": started["challenge"], "code": ""})
+    assert link.status == 200, await link.text()
+    link = await link.json()
+    assert link["service"] == "google"
+    assert (await client.post(URL, json={"do": "devices"}, headers=_key(link))).status == 200
+    # Once: the next linking of Google is by an emailed code again.
+    again = await (await client.post(f"{API}/link", json={"email": EMAIL, "service": "google"})).json()
+    assert "approved" not in again
+
+
 async def test_an_owner_sets_the_pin_for_opening_a_gate_and_the_house_checks_it(
     paired, hass_client_no_auth, hass_ws_client, two_lights
 ):

@@ -100,6 +100,8 @@ API = "/api/ryton_home_app"
 NO_CODE_MAX_DAYS = 90
 # A linking page asking again this soon is answered with the code already emailed.
 LINK_AGAIN_SECONDS = 60
+# How long after an owner says from the app that a linking is coming it needs no code.
+LINK_EXPECTED_SECONDS = 300
 
 # What a refused request is answered with.
 _STATUS = {
@@ -157,6 +159,8 @@ class AppAccount:
         self._whose: dict[str, str] = {}
         # The last code emailed for linking an assistant: (person, service) -> (challenge, when).
         self._link_asked: dict[tuple[str, str], tuple[str, float]] = {}
+        # The linkings an owner said from the app are coming: (person, assistant) -> when.
+        self._link_expected: dict[tuple[str, str], float] = {}
         # A password nobody has, so that a wrong email takes as long to refuse as a wrong password.
         self._no_password: dict[str, Any] | None = None
 
@@ -1134,6 +1138,16 @@ class AppAccount:
         """An owner, signed in on a phone, links an assistant: the key the app hands to our server."""
         return await self._async_link(self._owner_of(user_id), self._service(service), None)
 
+    def expect_link(self, user_id: str | None, service: Any) -> None:
+        """An owner, signed in on a phone, says a linking is coming (linking from the app).
+
+        For the next few minutes the server's page asks that owner for no code at
+        this home, once: the phone's own sign-in stands in for the emailed code.
+        Nothing is linked by this itself.
+        """
+        person = self._owner_of(user_id)
+        self._link_expected[(person["id"], self._service(service))] = time.time()
+
     async def async_link(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
         """Linking on the server's page, first step: an owner's email. A code is emailed to it."""
         now = time.time()
@@ -1144,6 +1158,12 @@ class AppAccount:
             raise AccountError("not_here", "This email has no account at this home.")
         if person.get("role") != people.OWNER:
             raise AccountError("not_owner", "Only an owner of this home can link it.")
+        # The owner just said from the app that this linking is coming: no code, once.
+        expected = self._link_expected.pop((person["id"], service), None)
+        if expected is not None and now - expected < LINK_EXPECTED_SECONDS:
+            challenge, _ = self._door.new_challenge("link_app", service, now, any_code=True)
+            self._whose[challenge] = person["id"]
+            return {"challenge": challenge, "minutes": CODE_SECONDS // 60, "approved": True}
         # Where the administrator left the sign-in code out, as in the test house for the
         # stores' reviewers, no code is emailed: the owner's password is asked for in its
         # place (Nosson, 27 December 2026: "Password instead").
@@ -1198,6 +1218,8 @@ class AppAccount:
                 self._door.wrong_password(now)
                 raise _wrong()
             self._door.right_password()
+        elif self._door.still_waiting(challenge, "link_app", now):
+            purpose = "link_app"
         service = assistants.clean_service(self._door.answer(challenge, data.get("code"), purpose, now))
         person = self._person_for(challenge)
         if service is None or person.get("role") != people.OWNER:
@@ -1964,7 +1986,7 @@ async def ws_app_siri(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/app/voice_links",
-        vol.Optional("action", default="list"): vol.In(("list", "link", "remove", "set_pin", "clear_pin")),
+        vol.Optional("action", default="list"): vol.In(("list", "link", "expect", "remove", "set_pin", "clear_pin")),
         # For "link": google or alexa. For "remove": the link's id.
         vol.Optional("service"): str,
         vol.Optional("link"): str,
@@ -1985,6 +2007,8 @@ async def ws_app_voice_links(
     async def errand(account: AppAccount, user_id: str | None) -> Any:
         if msg["action"] == "link":
             return await account.async_link_from_app(user_id, msg.get("service"))
+        if msg["action"] == "expect":
+            account.expect_link(user_id, msg.get("service"))
         if msg["action"] == "remove":
             await account.async_remove_link(user_id, msg.get("link"))
         if msg["action"] == "set_pin":

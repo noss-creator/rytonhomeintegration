@@ -799,6 +799,11 @@ class ClimateRunner:
             line["text"] = self._text(line)
             # How long the device is left alone after a change by hand, for the app's words.
             line["pause_hours"] = round(setup.units[entity_id].pause.total_seconds() / 3600, 2)
+            # Whether the house's presets move it: not one with a preset of its
+            # own, the form's or the client's for its room.
+            unit = setup.units[entity_id]
+            own = self.kept.client.of(unit.room or entity_id)
+            line["with_house"] = unit.device.with_house and own.room_heat is None and own.room_cool is None
             devices[entity_id] = line
         client = self.kept.client
 
@@ -825,6 +830,10 @@ class ClimateRunner:
             "outdoor": outdoor,
             # Which of heating and cooling a device of the house last ran, for "warmer" by voice.
             "last_ran": self._last_ran(),
+            # Whether heating and cooling may run at all in this weather.
+            "allowed": {"heat": self.kept.allowed.heat, "cool": self.kept.allowed.cool},
+            # How far one step of a preset moves a target, in the house's unit.
+            "preset_step": round(5 / 9, 2) if setup.celsius else 1.0,
             "unit": self.hass.config.units.temperature_unit,
             "devices": devices,
             # What the client can choose among, and how far a button goes.

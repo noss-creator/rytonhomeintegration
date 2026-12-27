@@ -504,9 +504,12 @@ def _presets(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any
     Only the one in use moves (Nosson, 27 December 2026): heating's where
     the home's devices are on heating, cooling's where they are on cooling,
     both where some are on each. With neither, it is the one the change
-    could start, heating's for warmer and cooling's for cooler; where that
-    one is already at its end, the one that last ran. What is said names
-    which moved.
+    would start, heating's for warmer and cooling's for cooler: a room that
+    goes by the house's presets, in use, whose temperature the new target
+    passes, where the weather lets that side run. Where the change would
+    start nothing, or that one is already at its end, the one that last ran.
+    A house that does not say its rooms' temperatures (before 0.87.0) is
+    taken as one the change could start. What is said names which moved.
     """
     climate = view.get("climate")
     if not isinstance(climate, Mapping):
@@ -526,7 +529,7 @@ def _presets(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any
         if 0 <= at < len(_PRESET_STEPS):
             moves[which] = _PRESET_STEPS[at]
     devices = climate.get("devices")
-    devices = devices.values() if isinstance(devices, Mapping) else devices or ()
+    devices = list(devices.values() if isinstance(devices, Mapping) else devices or ())
     in_use = {
         one.get("mode")
         for one in devices
@@ -535,7 +538,10 @@ def _presets(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any
     if not in_use:
         could_start = "cool" if step < 0 else "heat"
         last = climate.get("last_ran")
-        in_use = {could_start} if could_start in moves or last not in ("heat", "cool") else {last}
+        starts = could_start in moves and _would_start(climate, devices, could_start)
+        in_use = {last} if last in ("heat", "cool") and not starts and last in moves or (
+            could_start not in moves and last in ("heat", "cool")
+        ) else {could_start}
     data = {f"{which}_preset": to for which, to in moves.items() if which in in_use}
     if not data:
         side = " and ".join("heating" if which == "heat" else "cooling" for which in ("heat", "cool") if which in in_use)
@@ -545,6 +551,25 @@ def _presets(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any
         for key, value in data.items()
     )
     return {"service": "set_climate", "data": data, "say": f"Your home is {word}: {said}."}
+
+
+def _would_start(climate: Mapping[str, Any], devices: Any, side: str) -> bool:
+    """Whether one step of the house's preset on ``side`` would start a device."""
+    step = climate.get("preset_step")
+    if not isinstance(step, (int, float)):
+        return True
+    allowed = climate.get("allowed")
+    if isinstance(allowed, Mapping) and allowed.get(side) is False:
+        return False
+    for one in devices:
+        if not isinstance(one, Mapping) or one.get("state") != "in_use" or one.get("with_house") is False:
+            continue
+        target, indoor = one.get(side), one.get("indoor")
+        if not isinstance(target, (int, float)) or not isinstance(indoor, (int, float)):
+            continue
+        if indoor < target + step if side == "heat" else indoor > target - step:
+            return True
+    return False
 
 
 def _listed(names: list[str], most: int = 6) -> str:
