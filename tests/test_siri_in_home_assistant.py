@@ -343,3 +343,28 @@ async def test_a_device_hidden_from_voice_control_is_not_offered(house):
         await bridge.async_choose_device(DEN, True)
         assert scheduler.siri_added == [DEN] and scheduler.hidden_from_voice == [DEN]
         assert [device["entity_id"] for device in bridge._offered()[0]] == [DEN]
+
+
+async def test_a_device_added_to_home_assistant_is_offered_by_itself(house, no_network):
+    """Nosson, 27 December 2026: a new device did not reach Apple's Home until Siri was removed and added."""
+    await _start(house, make_schedule())
+    bridge = house.hass.data[DATA_SIRI]
+    status = await _call(house, "siri_turn_on")
+    assert status["devices"] == 2
+    first = bridge.driver
+
+    # A change in Home Assistant that is not of ours: the bridge is left running as it is.
+    bridge._registry_changed(None)
+    await house.move_to(dt_util.utcnow() + timedelta(seconds=30))
+    assert bridge.driver is first
+
+    # A device is added: a little later the bridge offers its devices anew, with it.
+    more = [*DEVICES, {"entity_id": "light.porch", "room": "hall", "name": "Porch light", "kind": "light", "dimmable": False}]
+    with patch.object(SiriBridge, "_offered", lambda self: (list(more), [])):
+        bridge._registry_changed(None)
+        await house.move_to(dt_util.utcnow() + timedelta(seconds=30))
+        assert bridge.driver is not None and bridge.driver is not first
+        assert [device["entity_id"] for device in bridge.devices] == [DEN, HALL, "light.porch"]
+        # The two it had keep their numbers, so Apple's Home does not take them for new ones.
+        assert bridge.numbers[DEN] < bridge.numbers["light.porch"]
+    await _call(house, "siri_turn_off")

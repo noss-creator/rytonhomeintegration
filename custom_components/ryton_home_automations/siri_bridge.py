@@ -65,6 +65,15 @@ REST_GOOD_FOR = timedelta(minutes=10)
 # The bridge offers its devices anew this long after an owner's last choice.
 OFFER_AFTER = 5
 
+# And this long after Home Assistant's devices, entities or rooms last changed:
+# a device added, removed, renamed or moved. Several changes come together.
+LOOK_AFTER = 20
+REGISTRY_EVENTS = (
+    "entity_registry_updated",
+    "device_registry_updated",
+    "area_registry_updated",
+)
+
 _NOT_IN_A_NAME = re.compile(r"[^\w\s'.-]", re.UNICODE)
 
 
@@ -103,6 +112,7 @@ class SiriBridge:
         self._unsubs: list[Any] = []
         self._forget_stopping: Any = None
         self._offer_later: Any = None
+        self._look_later: Any = None
         # Each light of a room offered as one light, to that one light's id.
         self._shown_by: dict[str, str] = {}
 
@@ -308,6 +318,43 @@ class SiriBridge:
                 })
         return found
 
+    @staticmethod
+    def _listed(devices: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+        """What Apple's Home sees of the devices offered: which, their names and their rooms."""
+        return [
+            (
+                device.get("entity_id"),
+                device.get("name"),
+                device.get("room"),
+                device.get("kind"),
+                tuple(member.get("entity_id") for member in device.get("members") or ()),
+            )
+            for device in devices
+        ]
+
+    @callback
+    def _registry_changed(self, _event: Event) -> None:
+        """A device, entity or room of Home Assistant changed: look, a little later, whether ours did."""
+        if self.driver is None:
+            return
+        if self._look_later is not None:
+            self._look_later()
+
+        async def look(_now: datetime) -> None:
+            self._look_later = None
+            if self.driver is None:
+                return
+            try:
+                now = self._listed(self._offered()[0])
+            except Exception:  # noqa: BLE001 - the bridge carries on as it is
+                _LOGGER.debug("The Siri bridge could not read the devices anew", exc_info=True)
+                return
+            # Only where what is offered differs: most changes are of other things.
+            if now != self._listed(self.devices):
+                await self.async_offer_again()
+
+        self._look_later = async_call_later(self.hass, LOOK_AFTER, look)
+
     async def async_offer_again(self) -> None:
         """Offer the devices anew, as after one is hidden from voice control. Nothing where it is not running."""
         if self.driver is None:
@@ -362,6 +409,15 @@ class SiriBridge:
         driver = AccessoryDriver(**wanted)
         if os.path.exists(path):
             driver.load()
+            # Apple's Home reads the list of devices again only when this number has
+            # moved; otherwise it goes by the list it remembers, and a device added
+            # since never shows. Home Assistant's own bridge moves it at each start too.
+            state = driver.state
+            if hasattr(state, "increment_config_version"):
+                state.increment_config_version()
+            else:
+                state.config_version = state.config_version + 1 if state.config_version < 65535 else 1
+            driver.persist()
             return driver, True
         # With nothing kept, HAP-python's address of its own is a random one each start.
         driver.state.mac = hap_util.generate_mac()
@@ -411,6 +467,7 @@ class SiriBridge:
         await self._async_start_driver(driver, loaded)
         self.driver = driver
         self._unsubs = [async_track_time_interval(self.hass, self._async_refresh_rest, REST_EVERY)]
+        self._unsubs += [self.hass.bus.async_listen(name, self._registry_changed) for name in REGISTRY_EVENTS]
         self._forget_stopping = self.hass.bus.async_listen_once(
             EVENT_HOMEASSISTANT_STOP, self._async_stopping
         )
@@ -433,6 +490,9 @@ class SiriBridge:
         if self._offer_later is not None:
             self._offer_later()
             self._offer_later = None
+        if self._look_later is not None:
+            self._look_later()
+            self._look_later = None
         for unsub in self._unsubs:
             unsub()
         self._unsubs = []
