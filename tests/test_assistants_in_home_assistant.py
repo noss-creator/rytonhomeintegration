@@ -418,7 +418,8 @@ async def test_a_google_speaker_in_the_home_asks_the_house_itself_with_the_links
     assert (await client.post(local_url, json={"do": "states"}, headers=_key(google))).status == 403
     assert (await client.post(local_url, json={"do": "states"})).status == 403
     outside = await client.post(local_url, json={"do": "states"}, headers={**by_key, "X-Forwarded-For": "203.0.113.9"})
-    assert outside.status == 403
+    # Home Assistant itself turns such a request away (400) where no proxy is set up; with one, the house does (403).
+    assert outside.status in (400, 403)
 
     # The link ended, its local key ends with it.
     await socket.send_json({"id": 7, "type": f"{DOMAIN}/app/voice_links"})
