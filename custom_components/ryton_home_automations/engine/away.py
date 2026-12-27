@@ -385,6 +385,29 @@ def meals_on(
     return [*own, *found] if found[:1] and found[0][0] == NIGHT_MEAL else [*found, *own]
 
 
+def meal_dates(
+    schedule: Mapping[str, Any],
+    today: date,
+    source: CalendarSource,
+    days: int,
+    more: int = 3,
+) -> list[date]:
+    """The dates whose meals the client is offered: ``days`` from today, and the rest of a
+    Shabbos or Yom Tov that the last of them goes into.
+
+    On Motzei Shabbos the seven days end on Friday, whose night meal is listed: the
+    Shabbos after it is listed too, so that its day meals are there with its night
+    (Nosson, 27 December 2026). ``more`` is the most days added.
+    """
+    dates = [today + timedelta(days=n) for n in range(days)]
+    for _ in range(more):
+        following = dates[-1] + timedelta(days=1)
+        if not is_holy(schedule, following, source):
+            break
+        dates.append(following)
+    return dates
+
+
 def motzei_end(
     schedule: Mapping[str, Any], today: date, source: CalendarSource
 ) -> tuple[date, datetime]:

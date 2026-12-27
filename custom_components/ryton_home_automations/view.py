@@ -37,6 +37,7 @@ from .engine.away import (
     OFF,
     ROOMS,
     away_changes,
+    meal_dates,
     meals_on,
     preset_climate_rooms,
     preset_set_rooms,
@@ -74,7 +75,8 @@ DATA_VIEW = f"{DOMAIN}_view"
 
 # How many days of meals the client can be away for: today and the six days after. It was
 # eight, so on a Friday the Friday night of the week after was already listed beside
-# tonight's (Nosson, 19 December 2026).
+# tonight's (Nosson, 19 December 2026). Where the last of them goes into Shabbos or Yom Tov,
+# as on Motzei Shabbos, that Shabbos or Yom Tov is listed too (``meal_dates``).
 MEAL_DAYS = 7
 
 
@@ -117,7 +119,7 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
         calendar = await async_read_calendar(
             hass,
             today - timedelta(days=LOOK_BACK_DAYS),
-            today + timedelta(days=LOOK_AHEAD_DAYS + MEAL_DAYS + 2),
+            today + timedelta(days=LOOK_AHEAD_DAYS + MEAL_DAYS + 6),
         )
     except Exception:  # noqa: BLE001 - the view still shows the rest
         _LOGGER.debug("The calendar could not be read for the client's view", exc_info=True)
@@ -227,8 +229,11 @@ async def _async_away_and_meals(hass: HomeAssistant, scheduler: Any, now: Any, t
                 for change in changes
                 if isinstance(change, dict) and change.get("kind") == MEAL_OUT
             }
-            for n in range(MEAL_DAYS):
-                day = today + timedelta(days=n)
+            try:
+                dates = meal_dates(schedule, today, calendar, MEAL_DAYS)
+            except Exception:  # noqa: BLE001 - then the plain seven days
+                dates = [today + timedelta(days=n) for n in range(MEAL_DAYS)]
+            for day in dates:
                 try:
                     # A meal with an automation of its own is on the dates that have it.
                     listed = None

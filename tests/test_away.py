@@ -14,6 +14,7 @@ import pytest
 from engine.away import (
     Mode,
     away_changes,
+    meal_dates,
     meals_on,
     mode_at,
     preset_climate_rooms,
@@ -502,6 +503,26 @@ def test_the_meals_of_pesach_that_runs_into_shabbos():
         ("day", "Shabbos day"),
         ("shalosh_seudos", "Shalosh seudos"),
     ]
+
+
+def test_on_motzei_shabbos_the_coming_shabbos_is_listed_whole():
+    saturday = FRIDAY + timedelta(days=1)
+    dates = meal_dates(make_schedule(), saturday, SOURCE, 7)
+    # Seven days end on Friday, whose night is listed: the Shabbos after it is added.
+    assert dates[-2:] == [saturday + timedelta(days=6), saturday + timedelta(days=7)]
+    assert len(dates) == 8
+
+
+def test_on_a_friday_the_week_after_is_not_listed():
+    dates = meal_dates(make_schedule(), FRIDAY, SOURCE, 7)
+    assert dates[-1] == FRIDAY + timedelta(days=6)
+    assert len(dates) == 7
+
+
+def test_the_meal_dates_go_through_yom_tov_and_the_shabbos_after_it():
+    # 5787: Pesach is Thursday 22 and Friday 23 April 2027, then Shabbos.
+    dates = meal_dates(make_schedule(), date(2027, 4, 15), SOURCE, 7)
+    assert dates[-1] == date(2027, 4, 24)
 
 
 def test_yom_kippur_has_no_meals():
