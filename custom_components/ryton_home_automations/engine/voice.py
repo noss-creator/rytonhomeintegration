@@ -463,12 +463,51 @@ def _warmer(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]
     return {"service": "set_climate", "data": {"button": new}, "say": said}
 
 
+def _room_warmer(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    """One room's fine tuning, a degree warmer or cooler.
+
+    It is what "make the den warmer", said to a thermostat, moves (Nosson,
+    27 December 2026: "treat as a fine tuning").
+    """
+    climate = view.get("climate")
+    room = _room(view, given.get("room"))
+    if not isinstance(climate, Mapping):
+        return {"say": "Your home does not run climate."}
+    if room is None:
+        return {"say": "Your home has no such room."}
+    name = room.get("name") or room["id"]
+    if not _room_devices(view, room):
+        return {"say": f"{name} has no climate."}
+    step = -1 if given.get("step") == "cooler" else 1
+    most = climate.get("button_most") if isinstance(climate.get("button_most"), int) else 3
+    client = climate.get("client") if isinstance(climate.get("client"), Mapping) else {}
+    rooms = client.get("rooms") if isinstance(client.get("rooms"), Mapping) else {}
+    own = rooms.get(room["id"]) if isinstance(rooms.get(room["id"]), Mapping) else {}
+    now = own.get("button") if isinstance(own.get("button"), int) and not isinstance(own.get("button"), bool) else 0
+    new = now + step
+    if abs(new) > most:
+        return {"say": f"{name} is already {most} degrees {'cooler' if step < 0 else 'warmer'}, the most it goes."}
+    if new == 0:
+        said = f"{name}'s fine tuning is back to 0."
+    else:
+        said = f"{name} is set {abs(new)} degree{'' if abs(new) == 1 else 's'} {'cooler' if new < 0 else 'warmer'}."
+    return {"service": "set_climate", "data": {"room": room["id"], "button": new}, "say": said}
+
+
 # The climate presets from coolest to warmest, as the app lists them.
 _PRESET_STEPS = ("extra_cool", "cooler", "standard", "warmer", "extra_warm")
 
 
 def _presets(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
-    """The whole home's heating and cooling presets, one step warmer or cooler (Q12)."""
+    """The whole home's preset in use, one step warmer or cooler (Q12).
+
+    Only the one in use moves (Nosson, 27 December 2026): heating's where
+    the home's devices are on heating, cooling's where they are on cooling,
+    both where some are on each. With neither, it is the one the change
+    could start, heating's for warmer and cooling's for cooler; where that
+    one is already at its end, the one that last ran. What is said names
+    which moved.
+    """
     climate = view.get("climate")
     if not isinstance(climate, Mapping):
         return {"say": "Your home does not run climate."}
@@ -478,16 +517,29 @@ def _presets(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[str, Any
     set_up = (climate.get("set_up") or {}).get("house") if isinstance(climate.get("set_up"), Mapping) else None
     set_up = set_up if isinstance(set_up, Mapping) else {}
     names = {one.get("id"): one.get("name") for one in climate.get("presets") or () if isinstance(one, Mapping)}
-    data: dict[str, Any] = {}
+    moves: dict[str, str] = {}
     for which in ("heat", "cool"):
         now = client.get(f"house_{which}") or set_up.get(which) or "standard"
         if now not in _PRESET_STEPS:
             return {"say": "Your home's presets were set up by your installer. Open Ryton Home to change them."}
         at = _PRESET_STEPS.index(now) + step
         if 0 <= at < len(_PRESET_STEPS):
-            data[f"{which}_preset"] = _PRESET_STEPS[at]
+            moves[which] = _PRESET_STEPS[at]
+    devices = climate.get("devices")
+    devices = devices.values() if isinstance(devices, Mapping) else devices or ()
+    in_use = {
+        one.get("mode")
+        for one in devices
+        if isinstance(one, Mapping) and one.get("state") == "in_use" and one.get("mode") in ("heat", "cool")
+    }
+    if not in_use:
+        could_start = "cool" if step < 0 else "heat"
+        last = climate.get("last_ran")
+        in_use = {could_start} if could_start in moves or last not in ("heat", "cool") else {last}
+    data = {f"{which}_preset": to for which, to in moves.items() if which in in_use}
     if not data:
-        return {"say": f"Your home is already on its {'coolest' if step < 0 else 'warmest'} presets."}
+        side = " and ".join("heating" if which == "heat" else "cooling" for which in ("heat", "cool") if which in in_use)
+        return {"say": f"Your home's {side} is already on its {'coolest' if step < 0 else 'warmest'} preset."}
     said = " and ".join(
         f"{'heating' if key == 'heat_preset' else 'cooling'} on {names.get(value) or value.replace('_', ' ')}"
         for key, value in data.items()
@@ -1162,6 +1214,7 @@ DOES = (
     "late_seuda",
     "early_shabbos",
     "warmer",
+    "room_warmer",
     "candle_lighting",
     "zman",
     "day",
@@ -1214,6 +1267,8 @@ def plan(do: Any, given: Mapping[str, Any], view: Mapping[str, Any], rest: Mappi
         return _early_shabbos(given, view)
     if do == "warmer":
         return _warmer(given, view)
+    if do == "room_warmer":
+        return _room_warmer(given, view)
     if do == "candle_lighting":
         return _candle_lighting(view, rest, today)
     if do == "zman":

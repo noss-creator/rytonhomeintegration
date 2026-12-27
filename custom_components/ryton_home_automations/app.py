@@ -1118,6 +1118,13 @@ class AppAccount:
             raise AccountError("not_here", "This email has no account at this home.")
         if person.get("role") != people.OWNER:
             raise AccountError("not_owner", "Only an owner of this home can link it.")
+        # Where the administrator left the sign-in code out, as in the test house for the
+        # stores' reviewers, no code is emailed: the owner's password is asked for in its
+        # place (Nosson, 27 December 2026: "Password instead").
+        if self.no_code_until(now) is not None:
+            challenge, _ = self._door.new_challenge("link_password", service, now, any_code=True)
+            self._whose[challenge] = person["id"]
+            return {"challenge": challenge, "minutes": CODE_SECONDS // 60, "password": True}
         # Asked again within a minute, as when the page's button is pressed twice:
         # the code already emailed is the one waited for, and no second email goes out.
         asked = self._link_asked.get((person["id"], service))
@@ -1146,7 +1153,26 @@ class AppAccount:
     async def async_link_code(self, data: dict[str, Any], remote_ip: str | None) -> dict[str, Any]:
         """Linking on the server's page, second step: the emailed code makes the link."""
         challenge = data.get("challenge")
-        service = assistants.clean_service(self._door.answer(challenge, data.get("code"), "link", time.time()))
+        now = time.time()
+        purpose = "link"
+        if self._door.still_waiting(challenge, "link_password", now):
+            # A home with the code left out: the owner's password, checked here and counted
+            # as when signing in. The challenge is used up only by the right one.
+            purpose = "link_password"
+            self._door.check_not_locked(now)
+            owner = people.by_id(self._kept, self._whose.get(challenge))
+            password = data.get("password")
+            right = (
+                owner is not None
+                and isinstance(owner.get("password"), dict)
+                and isinstance(password, str)
+                and await self.hass.async_add_executor_job(matches, password, owner["password"])
+            )
+            if not right:
+                self._door.wrong_password(now)
+                raise _wrong()
+            self._door.right_password()
+        service = assistants.clean_service(self._door.answer(challenge, data.get("code"), purpose, now))
         person = self._person_for(challenge)
         if service is None or person.get("role") != people.OWNER:
             raise _wrong()
@@ -1218,28 +1244,24 @@ class AppAccount:
             if clean is None:
                 raise AccountError("bad_pin", "A PIN is 4 to 8 digits.")
             self._kept["voice_pin"] = await self.hass.async_add_executor_job(scramble, clean)
-        self._pin_wrong = []
         await self._store.async_save(self._kept)
         return self.voice_pin_set
 
     async def async_check_voice_pin(self, pin: Any) -> str:
-        """``ok``, or why not: ``pin_unset``, ``pin_needed``, ``pin_locked`` or ``pin_wrong``."""
+        """``ok``, or why not: ``pin_unset``, ``pin_needed`` or ``pin_wrong``.
+
+        Wrong ones are not counted and nothing locks (Nosson, 27 December
+        2026: "delete that part, its too much").
+        """
         kept = self._kept.get("voice_pin")
         if not isinstance(kept, dict):
             return "pin_unset"
-        now = time.time()
-        wrong = [at for at in getattr(self, "_pin_wrong", []) if now - at < assistants.PIN_LOCK_SECONDS]
-        self._pin_wrong = wrong
-        if len(wrong) >= assistants.PIN_TRIES:
-            return "pin_locked"
         if pin is None or pin == "":
             return "pin_needed"
         clean = assistants.clean_pin(pin)
         if clean is not None and await self.hass.async_add_executor_job(matches, clean, kept):
-            self._pin_wrong = []
             return "ok"
-        wrong.append(now)
-        return "pin_locked" if len(wrong) >= assistants.PIN_TRIES else "pin_wrong"
+        return "pin_wrong"
 
     async def _async_end_links(self, person: dict[str, Any]) -> None:
         """Someone who is no longer an owner has no link."""

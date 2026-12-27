@@ -23,6 +23,7 @@ from custom_components.ryton_home_automations.view import DATA_VIEW  # noqa: E40
 
 from .test_app_in_home_assistant import (  # noqa: E402, F401
     EMAIL,
+    PASSWORD,
     admin,
     calls_to,
     first_phone,
@@ -211,6 +212,36 @@ async def test_linking_on_the_servers_page_is_by_a_code_emailed_to_an_owner(
     assert await admin(hass, "app_remove_link", {"link": "no such link"}) == {"removed": False}
 
 
+async def test_where_the_code_is_left_out_linking_is_by_the_owners_password(
+    paired, hass_client_no_auth, aioclient_mock, two_lights
+):
+    hass = paired.hass
+    client = await hass_client_no_auth()
+    await _start(paired, make_schedule())
+    await first_phone(hass, client)
+    await hass.async_block_till_done()
+    await admin(hass, "app_skip_code", {"days": 60})
+    before = len(calls_to(aioclient_mock, "automations_send_app_code"))
+    started = await client.post(f"{API}/link", json={"email": EMAIL, "service": "alexa"})
+    assert started.status == 200, await started.text()
+    started = await started.json()
+    # Nothing is emailed, and the page is told to ask for the password.
+    assert started["password"] is True
+    assert len(calls_to(aioclient_mock, "automations_send_app_code")) == before
+    # No password, or a wrong one, makes no link, and the challenge is still good.
+    for body in ({"code": "123456"}, {"password": "not the password"}):
+        refused = await client.post(f"{API}/link/code", json={"challenge": started["challenge"], **body})
+        assert refused.status != 200
+    link = await client.post(f"{API}/link/code", json={"challenge": started["challenge"], "password": PASSWORD})
+    assert link.status == 200, await link.text()
+    link = await link.json()
+    assert link["service"] == "alexa" and PASSWORD not in str(link)
+    assert (await client.post(URL, json={"do": "devices"}, headers=_key(link))).status == 200
+    # Used once.
+    again = await client.post(f"{API}/link/code", json={"challenge": started["challenge"], "password": PASSWORD})
+    assert again.status != 200
+
+
 async def test_an_owner_sets_the_pin_for_opening_a_gate_and_the_house_checks_it(
     paired, hass_client_no_auth, hass_ws_client, two_lights
 ):
@@ -238,12 +269,11 @@ async def test_an_owner_sets_the_pin_for_opening_a_gate_and_the_house_checks_it(
     assert await account.async_check_voice_pin(None) == "pin_needed"
     assert await account.async_check_voice_pin("0000") == "pin_wrong"
     assert await account.async_check_voice_pin("4821") == "ok"
-    # Five wrong ones in a row and none is taken for a while, the right one included.
-    for _ in range(4):
+    # Wrong ones are not counted: after many, the right one is still taken.
+    for _ in range(8):
         assert await account.async_check_voice_pin("1111") == "pin_wrong"
-    assert await account.async_check_voice_pin("1111") == "pin_locked"
-    assert await account.async_check_voice_pin("4821") == "pin_locked"
-    # Setting it anew, as an owner does in the app, opens it again; taking it away ends opening.
+    assert await account.async_check_voice_pin("4821") == "ok"
+    # An owner sets it anew in the app; taking it away ends opening.
     assert (await ask(4, action="set_pin", pin="9753"))["result"]["pin"] is True
     assert await account.async_check_voice_pin("9753") == "ok"
     assert (await ask(5, action="clear_pin"))["result"]["pin"] is False

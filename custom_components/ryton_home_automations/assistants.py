@@ -133,6 +133,17 @@ async def async_assistant(
         if device is None:
             result["result"] = "unknown"
             continue
+        if device.get("kind") == "thermostat" and command.get("do") in ("warmer", "cooler"):
+            # "Make it warmer", with no temperature said: the room's fine tuning, a degree.
+            from .voice import async_voice
+
+            answer = await async_voice(
+                hass, user_id, "room_warmer", {"room": device.get("room"), "step": command["do"]}
+            )
+            result["result"] = "done" if answer.get("ok") else "cannot"
+            if result["result"] == "done":
+                result["state"] = _stands(hass, device)
+            continue
         state = hass.states.get(entity_id)
         if state is None or state.state == "unavailable":
             result["result"] = "offline"
@@ -141,14 +152,18 @@ async def async_assistant(
         if assistants.opening(device, command):
             # A gate is opened only with the home's PIN, checked here; a garage door never.
             account = hass.data.get(f"{DOMAIN}_app")
-            if account is None or not assistants.may_open_with_pin(service, device):
+            if assistants.amazon_guards(service, device):
+                # Alexa asked for its own voice code before it sent this.
+                may_open = True
+            elif account is None or not assistants.may_open_with_pin(service, device):
                 result["result"] = "cannot"
                 continue
-            checked = await account.async_check_voice_pin(command.get("pin"))
-            if checked != "ok":
-                result["result"] = checked
-                continue
-            may_open = True
+            else:
+                checked = await account.async_check_voice_pin(command.get("pin"))
+                if checked != "ok":
+                    result["result"] = checked
+                    continue
+                may_open = True
         action = assistants.asked(device, command, state.attributes, may_open)
         if action is None:
             result["result"] = "cannot"

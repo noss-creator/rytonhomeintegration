@@ -140,9 +140,7 @@ def scene_asked(scene_id: Any, command: Mapping[str, Any]) -> tuple[str, dict[st
     return do, dict(given)
 
 
-# A spoken PIN is 4 to 8 digits.
-PIN_TRIES = 5
-PIN_LOCK_SECONDS = 15 * 60
+# A spoken PIN is 4 to 8 digits. Wrong ones are not counted (Nosson, 27 December 2026).
 
 
 def clean_pin(pin: Any) -> str | None:
@@ -166,9 +164,20 @@ def may_open_with_pin(service: str | None, device: Mapping[str, Any]) -> bool:
     A garage door is never opened by voice (Nosson: "Open gate only").
     Google asks for the PIN and passes it on (Nosson, 22 December 2026: "With
     a PIN"). Alexa's voice PIN is Amazon's own, in its app, and is not ours
-    to check: until that is built, Alexa opens none.
+    to check: see ``amazon_guards``.
     """
     return service == GOOGLE and kind_of(device) == GATE
+
+
+def amazon_guards(service: str | None, device: Mapping[str, Any]) -> bool:
+    """Whether opening this one is guarded by Amazon and not by the home's PIN: a gate, on Alexa.
+
+    Our server tells Alexa a gate is a garage door, which Alexa opens only
+    after its own asking, with the voice code set in the Alexa app (Nosson,
+    27 December 2026: "close and open"). A garage door itself is never
+    opened by voice.
+    """
+    return service == ALEXA and kind_of(device) == GATE
 
 
 def _number(value: Any) -> float | None:
@@ -314,9 +323,8 @@ __all__ = [
     "SCENES",
     "scene_asked",
     "scenes",
-    "PIN_LOCK_SECONDS",
-    "PIN_TRIES",
     "clean_pin",
+    "amazon_guards",
     "may_open_with_pin",
     "opening",
     "GATE",

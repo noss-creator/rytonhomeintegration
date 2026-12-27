@@ -10,6 +10,7 @@ from engine.assistants import (
     clean_service,
     described,
     kind_of,
+    amazon_guards,
     may_open_with_pin,
     offered,
     opening,
@@ -126,6 +127,9 @@ def test_a_command_becomes_the_setting_the_app_would_make():
     assert not opening(_one("cover.den_shade"), {"do": "open"})
     assert may_open_with_pin("google", _one("cover.gate")) and not may_open_with_pin("alexa", _one("cover.gate"))
     assert not may_open_with_pin("google", _one("cover.garage"))
+    # On Alexa a gate's opening is guarded by Amazon's own voice code; a garage door is never opened.
+    assert amazon_guards("alexa", _one("cover.gate")) and not amazon_guards("google", _one("cover.gate"))
+    assert not amazon_guards("alexa", _one("cover.garage"))
     assert described(_one("cover.gate"))["guarded"] is True and "guarded" not in described(_one("light.den"))
     assert clean_pin(" 4821 ") == "4821" and clean_pin(4821) == "4821"
     assert clean_pin("123") is None and clean_pin("123456789") is None and clean_pin("12a4") is None

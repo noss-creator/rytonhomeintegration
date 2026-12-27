@@ -774,6 +774,15 @@ class ClimateRunner:
             return "On" if line["on"] else "Off"
         return None
 
+    def _last_ran(self) -> str | None:
+        """``heat`` or ``cool``: whichever a device of the house ran last, or None."""
+        latest: tuple[datetime, str] | None = None
+        for one in self.kept.running.values():
+            for side, at in ((HEAT, one.heated), (COOL, one.cooled)):
+                if at is not None and (latest is None or at > latest[0]):
+                    latest = (at, side)
+        return latest[1] if latest else None
+
     def shown(self) -> dict[str, Any] | None:
         """What the client is shown of climate, or None when no climate runs."""
         if not self.active:
@@ -814,6 +823,8 @@ class ClimateRunner:
             "set_up": {"house": house_set, "rooms": set_up},
             "has_source": bool(setup.outdoor or setup.weather),
             "outdoor": outdoor,
+            # Which of heating and cooling a device of the house last ran, for "warmer" by voice.
+            "last_ran": self._last_ran(),
             "unit": self.hass.config.units.temperature_unit,
             "devices": devices,
             # What the client can choose among, and how far a button goes.

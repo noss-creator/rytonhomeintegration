@@ -345,25 +345,51 @@ def test_a_short_vacation_for_dates_is_said_back_first():
     assert plan("away_on", {"until": "2027-01-05"}, away, REST) == {"say": "Vacation mode is already on."}
 
 
-def test_warmer_and_cooler_move_the_homes_presets_a_step():
+def test_warmer_and_cooler_move_only_the_preset_in_use_a_step():
     climate = {
         **MORE["climate"],
         "set_up": {"house": {"heat": "standard", "cool": "warmer"}, "rooms": {}},
         "presets": [{"id": "warmer", "name": "Warmer"}, {"id": "extra_warm", "name": "Extra warm"}, {"id": "standard", "name": "Standard"}, {"id": "cooler", "name": "Cooler"}],
         "client": {"house_heat": None, "house_cool": None},
     }
-    home = {**MORE, "climate": climate}
-    warmer = plan("presets", {}, home, REST)
-    assert warmer["data"] == {"heat_preset": "warmer", "cool_preset": "extra_warm"}
-    assert warmer["say"] == "Your home is warmer: heating on Warmer and cooling on Extra warm."
-    assert plan("presets", {"step": "cooler"}, home, REST)["data"] == {"heat_preset": "cooler", "cool_preset": "standard"}
-    # The client's own choice is where it moves from; an end stays where it is.
-    top = {**home, "climate": {**climate, "client": {"house_heat": "extra_warm", "house_cool": "extra_warm"}}}
-    assert "service" not in plan("presets", {}, top, REST)
-    one = {**home, "climate": {**climate, "client": {"house_heat": "extra_warm", "house_cool": None}}}
-    assert plan("presets", {}, one, REST)["data"] == {"cool_preset": "extra_warm"}
-    custom = {**home, "climate": {**climate, "set_up": {"house": {"heat": "custom", "cool": "standard"}, "rooms": {}}}}
+
+    def home(modes, **more):
+        devices = [{"entity": f"climate.d{at}", "state": "in_use", "mode": mode} for at, mode in enumerate(modes)]
+        return {**MORE, "climate": {**climate, "devices": devices, **more}}
+
+    # The home is heating: only heating's preset moves, and what is said names it.
+    warmer = plan("presets", {}, home(["heat", "off"]), REST)
+    assert warmer["data"] == {"heat_preset": "warmer"}
+    assert warmer["say"] == "Your home is warmer: heating on Warmer."
+    assert plan("presets", {"step": "cooler"}, home(["heat"]), REST)["data"] == {"heat_preset": "cooler"}
+    # Cooling: only cooling's. Some on each: both.
+    assert plan("presets", {}, home(["cool"]), REST)["data"] == {"cool_preset": "extra_warm"}
+    assert plan("presets", {}, home(["heat", "cool"]), REST)["data"] == {"heat_preset": "warmer", "cool_preset": "extra_warm"}
+    # Neither: the one the change could start, heating for warmer and cooling for cooler.
+    assert plan("presets", {}, home(["off"]), REST)["data"] == {"heat_preset": "warmer"}
+    assert plan("presets", {"step": "cooler"}, home([]), REST)["data"] == {"cool_preset": "standard"}
+    # A paused device, or one on the away setting, is not the home being in use.
+    paused = {**MORE, "climate": {**climate, "devices": [{"entity": "climate.a", "state": "paused", "mode": "cool"}]}}
+    assert plan("presets", {}, paused, REST)["data"] == {"heat_preset": "warmer"}
+    # Neither, and that one is at its end: the one that last ran.
+    top = home(["off"], client={"house_heat": "extra_warm", "house_cool": None}, last_ran="cool")
+    assert plan("presets", {}, top, REST)["data"] == {"cool_preset": "extra_warm"}
+    # The one in use is at its end: nothing moves, and it says which.
+    said = plan("presets", {}, home(["heat"], client={"house_heat": "extra_warm", "house_cool": None}), REST)
+    assert "service" not in said and said["say"] == "Your home's heating is already on its warmest preset."
+    custom = home(["heat"], set_up={"house": {"heat": "custom", "cool": "standard"}, "rooms": {}})
     assert "service" not in plan("presets", {}, custom, REST)
+
+
+def test_a_room_is_made_a_degree_warmer_or_cooler_by_its_fine_tuning():
+    warmer = plan("room_warmer", {"room": "den"}, MORE, REST)
+    assert warmer["service"] == "set_climate" and warmer["data"] == {"room": "den", "button": 1}
+    assert warmer["say"] == "Den is set 1 degree warmer."
+    at_most = {**MORE, "climate": {**MORE["climate"], "client": {"rooms": {"den": {"button": -3}}}}}
+    assert "service" not in plan("room_warmer", {"room": "den", "step": "cooler"}, at_most, REST)
+    assert plan("room_warmer", {"room": "den"}, at_most, REST)["data"] == {"room": "den", "button": -2}
+    assert "service" not in plan("room_warmer", {"room": "kitchen"}, MORE, REST)
+    assert "service" not in plan("room_warmer", {"room": "den"}, VIEW, REST)
 
 
 def test_a_rooms_schedule_for_dates_is_a_change_asked_back_first():
