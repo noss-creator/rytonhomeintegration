@@ -191,6 +191,22 @@ def as_one(devices: Iterable[Mapping[str, Any]], rooms: Iterable[Any]) -> list[d
     return found
 
 
+def in_one_light(devices: Iterable[Mapping[str, Any]], one_light: Iterable[Any]) -> set[str]:
+    """The lights that are in because their room's lights are offered as one light.
+
+    Every light of such a room is part of the one light, whatever was chosen
+    for it by itself (Nosson, 27 December 2026: "the other lights in the room
+    should turn on (meaning added to siri) and get grayed out"). A room with
+    one light is not such a room.
+    """
+    rooms = set(one_light)
+    lights: dict[Any, list[str]] = {}
+    for device in devices:
+        if device.get("kind") == LIGHT and device.get("room") in rooms:
+            lights.setdefault(device.get("room"), []).append(device["entity_id"])
+    return {entity for found in lights.values() if len(found) > 1 for entity in found}
+
+
 def chosen(
     devices: Iterable[Mapping[str, Any]],
     categories: Iterable[str] | None,
@@ -203,10 +219,13 @@ def chosen(
 
     ``one_light`` are the rooms whose lights are offered as one light.
     """
+    devices = list(devices)
+    as_one_light = in_one_light(devices, one_light)
     kept = as_one(
         [
             device for device in devices
-            if is_chosen(device["entity_id"], category_of(device), categories, added, left_out, hidden)
+            if device["entity_id"] in as_one_light
+            or is_chosen(device["entity_id"], category_of(device), categories, added, left_out, hidden)
         ],
         one_light,
     )
@@ -223,19 +242,24 @@ def choices(
 ) -> dict[str, Any]:
     """The owner's choices set out for the app: each category, then each device with whether it is in.
 
+    A light that is in because its room's lights are one light is marked ``one``.
     ``light_rooms`` are the rooms with lights, each with how many of its
     lights are in and whether they are offered as one light; ``chosen`` is
     how many devices Apple's Home is offered, such a room's lights counted once.
     """
     devices = list(devices)
     one_light = set(one_light)
+    as_one_light = in_one_light(devices, one_light)
     rows = [
         {
             "entity_id": device["entity_id"],
             "name": device.get("name") or device["entity_id"],
             "room": device.get("room_name") or "",
             "category": category_of(device),
-            "on": is_chosen(device["entity_id"], category_of(device), categories, added, left_out, hidden),
+            "on": device["entity_id"] in as_one_light
+            or is_chosen(device["entity_id"], category_of(device), categories, added, left_out, hidden),
+            # In by its room's one light: not its own to choose while that is on.
+            **({"one": True} if device["entity_id"] in as_one_light else {}),
         }
         for device in devices
     ]

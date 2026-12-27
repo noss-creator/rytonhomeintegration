@@ -477,10 +477,15 @@ def test_a_rooms_lights_are_offered_as_one_light():
     assert one["kind"] == siri.LIGHT and one["dimmable"] is True and siri.named(one) == "Den Lights"
     assert [member["entity_id"] for member in one["members"]] == ["light.a", "light.b"]
     assert left_out == []
-    # A light taken out for Siri is no part of it, and one light left is offered by itself.
-    assert [d["entity_id"] for d in siri.chosen(devices, None, (), ["light.b"], one_light=["den"])[0]] == [
-        "light.a", "switch.x", "light.k",
-    ]
+    # Every light of such a room is part of it, also one taken out for Siri by itself
+    # (Nosson, 27 December 2026), and the app is told it is not its own to choose.
+    again = siri.chosen(devices, None, (), ["light.b"], one_light=["den"])[0]
+    assert [d["entity_id"] for d in again] == ["ryton_room_lights.den", "switch.x", "light.k"]
+    assert [member["entity_id"] for member in again[0]["members"]] == ["light.a", "light.b"]
+    rows = {row["entity_id"]: row for row in siri.choices(devices, None, (), ["light.b"], one_light=["den"])["devices"]}
+    assert rows["light.b"]["on"] is True and rows["light.b"]["one"] is True and "one" not in rows["light.k"]
+    # With the one light off again, the light taken out is out as before.
+    assert [d["entity_id"] for d in siri.chosen(devices, None, (), ["light.b"])[0]] == ["light.a", "switch.x", "light.k"]
     told = siri.choices(devices, None, one_light=["den"])
     assert told["chosen"] == 3
     assert told["light_rooms"] == [
