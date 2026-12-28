@@ -616,9 +616,14 @@ async def async_view_data(
     kept_hidden = getattr(scheduler, "hidden_in_app", None)
     # What an owner keeps out of voice control; the app shows it in Device settings.
     not_by_voice = set(getattr(scheduler, "hidden_from_voice", None) or ())
+    # The gates and garage doors with one button, a pulse: the app's button
+    # goes by how the door stands, and says Stop while it moves (Nosson, 28 December 2026).
+    one_button = set(scheduler.pulse_doors())
 
     def marked(entity: dict[str, Any]) -> dict[str, Any]:
         entity_id = entity.get("entity_id")
+        if entity_id in one_button:
+            entity = {**entity, "one_button": True}
         if entity_id in not_by_voice:
             entity = {**entity, "hidden_from_voice": True}
         if entity_id in hidden:

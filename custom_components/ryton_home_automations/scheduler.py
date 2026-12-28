@@ -37,6 +37,7 @@ from .climate_runner import ClimateRunner
 from .const import DOMAIN
 from .engine.actions import (
     Call,
+    Step,
     blink_entities,
     blink_pattern,
     latest_state,
@@ -64,7 +65,12 @@ from .engine.describe import describe_by_entity, room_title
 from .engine.due import split_due
 from .engine.preview import LOOK_AHEAD_DAYS, LOOK_BACK_DAYS
 from .engine.run_through import RunThroughItem
-from .engine.runner import CHECK_WAIT_SECONDS, carry_out
+from .engine.pulse_door import CLOSED as DOOR_CLOSED
+from .engine.pulse_door import MARGIN as DOOR_MARGIN
+from .engine.pulse_door import OPEN as DOOR_OPEN
+from .engine.pulse_door import STOP as DOOR_STOP
+from .engine.pulse_door import pulse_doors, run_door
+from .engine.runner import CHECK_WAIT_SECONDS, Failure, carry_out
 from .engine.scenes import expand_scenes, schedule_scenes
 from .engine.time_resolver import (
     PastRolloverError,
@@ -207,6 +213,9 @@ class Scheduler:
         self.siri_one_light: list[str] = []
         self._cover_watch: CALLBACK_TYPE | None = None
         self._cover_timers: dict[str, CALLBACK_TYPE] = {}
+        # A one-button door: one command at a time, and the look at whether it arrived.
+        self._door_locks: dict[str, asyncio.Lock] = {}
+        self._door_checks: dict[str, CALLBACK_TYPE] = {}
         # Climate, which is no part of a day's list.
         self.climate = ClimateRunner(hass, self)
         # The app's notifications (notifier.py), once it is set up, and the calendar last read for them.
@@ -644,6 +653,15 @@ class Scheduler:
         """
         if entity_id.startswith("scene."):
             raise ChangeError("A scene cannot be set from here")
+        if dict(action) == {"state": DOOR_STOP}:
+            # A one-button door on its way: one pulse, which to the door is stop.
+            if entity_id not in self.pulse_doors():
+                raise ChangeError("Only a one-button gate or garage door is stopped")
+            door = self.hass.states.get(entity_id)
+            reason = await self._async_door(entity_id, DOOR_STOP)
+            lines = [f"{entity_id}: {reason}"] if reason else []
+            self._note_history(f"{label}: {door.name if door else entity_id}", 1, lines)
+            return {"ok": False, "failing": lines} if lines else {"ok": True}
         now = dt_util.now()
         if ends_at is not None and ends_at <= now:
             raise ChangeError("That time has already passed")
@@ -1405,6 +1423,17 @@ class Scheduler:
                 self._note_history(name, 0, [], f"could not run: {err}")
             return [f"could not run: {err}"]
 
+        # A gate or garage door already where it is sent is sent nothing, and a
+        # one-button door is brought there by itself, apart from the house's
+        # line of commands, since it is waited for as long as it takes to move.
+        steps, doors = self._doors_apart(steps)
+        going = [
+            self.hass.async_create_task(
+                self._async_door(call.entity_id, DOOR_OPEN if call.service == "open_cover" else DOOR_CLOSED)
+            )
+            for call in doors
+        ]
+
         async with self._running_app if ahead else self._running:
             _LOGGER.info("Running %s", name)
             if stoppable:
@@ -1415,6 +1444,10 @@ class Scheduler:
             finally:
                 if stoppable:
                     self._automation_running = None
+        for call, task in zip(doors, going):
+            reason = await task
+            if reason:
+                failures = [*failures, Failure(call, reason)]
 
         lines = [f"{failure.call.entity_id}: {failure.reason}" for failure in failures]
         if lines and report:
@@ -1423,11 +1456,86 @@ class Scheduler:
         if report:
             self._note_history(
                 name,
-                sum(len(step.calls) for step in steps),
+                sum(len(step.calls) for step in steps) + len(doors),
                 lines,
                 sets=self._history_sets(asked, rooms_off, failures),
             )
         return lines
+
+    def pulse_doors(self) -> dict[str, tuple[float, float]]:
+        """Each one-button door of the schedule, with its seconds to open and to close."""
+        return pulse_doors((self.schedule or {}).get("settings"))
+
+    def _doors_apart(self, steps: list[Step]) -> tuple[list[Step], list[Call]]:
+        """Take the doors out of an automation's steps: the steps left, and the one-button doors' calls.
+
+        A gate or garage door that already reports where it is sent is sent
+        nothing (Nosson, 28 December 2026): to a door with one button the
+        command would be a pulse, which moves it away.
+        """
+        pulse = self.pulse_doors()
+        kept: list[Step] = []
+        doors: list[Call] = []
+        for step in steps:
+            calls: list[Call] = []
+            for call in step.calls:
+                if call.domain == "cover" and call.service in ("open_cover", "close_cover"):
+                    if call.entity_id in pulse:
+                        doors.append(call)
+                        continue
+                    state = self.hass.states.get(call.entity_id)
+                    if (
+                        state is not None
+                        and state.attributes.get("device_class") in ("garage", "gate")
+                        and call.expected is not None
+                        and call.expected.is_met(state.state, state.attributes)
+                    ):
+                        continue
+                calls.append(call)
+            if calls:
+                kept.append(Step(tuple(calls), step.pause_seconds))
+        return kept, doors
+
+    async def _async_door(self, entity_id: str, want: str) -> str | None:
+        """Bring a one-button door to open or closed, or stop it. Return why it failed, or None.
+
+        It is done once the door reports that it is moving. Whether it then
+        arrives is looked at once, when it should have, and only said.
+        """
+        times = self.pulse_doors().get(entity_id)
+        if times is None:
+            return "it is not a one-button door"
+
+        def read() -> str | None:
+            state = self.hass.states.get(entity_id)
+            return state.state if state is not None else None
+
+        async def send(what: str) -> None:
+            service = {DOOR_OPEN: "open_cover", DOOR_CLOSED: "close_cover", DOOR_STOP: "stop_cover"}[what]
+            await self.hass.services.async_call("cover", service, {"entity_id": entity_id}, blocking=True)
+
+        async with self._door_locks.setdefault(entity_id, asyncio.Lock()):
+            outcome = await run_door(want, read, send, _sleep, *times)
+        if outcome.moving and want != DOOR_STOP:
+            self._check_door_later(entity_id, want, (times[0] if want == DOOR_OPEN else times[1]) + DOOR_MARGIN)
+        return outcome.reason
+
+    @callback
+    def _check_door_later(self, entity_id: str, want: str, seconds: float) -> None:
+        """Once a one-button door should have arrived, say where it has not. Nothing is sent again."""
+        waiting = self._door_checks.pop(entity_id, None)
+        if waiting is not None:
+            waiting()
+
+        async def check(now: datetime) -> None:
+            self._door_checks.pop(entity_id, None)
+            state = self.hass.states.get(entity_id)
+            if state is None or state.state == want:
+                return
+            did = "open" if want == DOOR_OPEN else "close"
+            self.report(f"{state.name} did not {did} all the way: it is {state.state}.")
+
+        self._door_checks[entity_id] = async_call_later(self.hass, seconds, check)
 
     def _history_sets(
         self, rooms: Mapping[str, Any], rooms_off: Collection[str], failures: Collection[Any]
@@ -1904,6 +2012,12 @@ class Scheduler:
             state = self.hass.states.get(entity_id)
             if state is None or state.state != "open":
                 return
+            if entity_id in self.pulse_doors():
+                # A one-button door: one pulse, looked at by its own times.
+                reason = await self._async_door(entity_id, DOOR_CLOSED)
+                if reason:
+                    self.report(f"{state.name} did not close after it was opened: {reason}.")
+                return
             try:
                 await self.hass.services.async_call(
                     "cover", "close_cover", {"entity_id": entity_id}, blocking=True
@@ -1931,6 +2045,9 @@ class Scheduler:
     @callback
     def async_stop(self) -> None:
         self._stop_watching_covers()
+        for cancel in self._door_checks.values():
+            cancel()
+        self._door_checks = {}
         self.climate.async_stop()
         self._cancel_timers()
         self.async_stop_run_through()

@@ -965,7 +965,7 @@ def problem_kind(message: str) -> str:
         return "list_not_fixed"
     if "did not take what was sent" in message:
         return "thermostat_refused"
-    if "did not close" in message or "Could not close" in message:
+    if "did not close" in message or "did not open" in message or "Could not close" in message:
         return "cover_not_closed"
     if "below the away temperature" in message:
         return "away_cold"

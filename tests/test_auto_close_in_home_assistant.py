@@ -146,3 +146,61 @@ async def test_ending_keep_open_closes_a_gate_that_is_open(house):
     await house.move_to(NOW + timedelta(seconds=31))
     await house.hass.async_block_till_done()
     assert closed == [GATE]
+
+
+async def _start_pulse(house, answer):
+    """A one-button door: each command is a pulse, and ``answer`` is what the door then reports."""
+    sent: list[str] = []
+
+    def service(name):
+        async def pulse(call) -> None:
+            sent.append(name)
+            if answer is not None:
+                house.hass.states.async_set(call.data["entity_id"], answer)
+
+        return pulse
+
+    for name in ("open_cover", "close_cover", "stop_cover"):
+        house.hass.services.async_register("cover", name, service(name))
+    house.hass.states.async_set(GATE, "closed")
+    schedule = make_schedule()
+    schedule["settings"]["auto_close"] = {GATE: 30}
+    schedule["settings"]["pulse_doors"] = {GATE: {"open_seconds": 20, "close_seconds": 25}}
+    house.write_schedule(schedule)
+    await house.reload_schedule()
+    await house.move_to(NOW)
+    return sent
+
+
+async def test_a_one_button_door_is_pulsed_once_when_it_reports_moving(house):
+    """Nosson, 28 December 2026: once it reports opening or closing the command is done."""
+    sent = await _start_pulse(house, "closing")
+    await _open(house)
+    await house.move_to(NOW + timedelta(seconds=31))
+    await house.hass.async_block_till_done()
+    assert sent == ["close_cover"]
+
+
+async def test_a_one_button_door_that_does_not_move_is_pulsed_three_times(house):
+    sent = await _start_pulse(house, None)
+    await _open(house)
+    await house.move_to(NOW + timedelta(seconds=31))
+    await house.hass.async_block_till_done()
+    assert sent == ["close_cover"] * 3
+
+
+async def test_a_one_button_door_on_its_way_is_stopped_from_the_app(house):
+    from custom_components.ryton_home_automations.const import DOMAIN
+
+    sent = await _start_pulse(house, "open")
+    house.hass.states.async_set(GATE, "opening")
+    await house.hass.async_block_till_done()
+    answer = await house.hass.services.async_call(
+        DOMAIN,
+        "set_entity",
+        {"room": "den", "entity_id": GATE, "action": {"state": "stop"}},
+        blocking=True,
+        return_response=True,
+    )
+    assert answer["ok"] is True
+    assert sent == ["stop_cover"]
