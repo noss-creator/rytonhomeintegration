@@ -56,7 +56,7 @@ def _devices(hass: HomeAssistant, scheduler: Any) -> list[dict[str, Any]]:
     hidden_from_voice = set(getattr(scheduler, "hidden_from_voice", None) or ())
     found = assistants.offered(bridge.could_offer(), hidden_from_voice)
     # Locks, fans and media players: for Google, Alexa and the AI assistants, not Siri's bridge.
-    from .engine.app_hidden import clean_hidden
+    from .engine.app_hidden import clean as clean_hidden
 
     inventory = bridge.syncer.inventory() if getattr(bridge, "syncer", None) is not None else {}
     floors = [*inventory.get("floors", []), {"rooms": inventory.get("rooms_with_no_floor", [])}]
