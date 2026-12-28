@@ -53,6 +53,68 @@ NAMES = {
 
 GATE = "gate"
 GARAGE = "garage"
+# Kinds only Google Assistant, Alexa and the AI assistants are given (Nosson, 28
+# December 2026: "locks and fans and media"). Siri's bridge does not have them.
+LOCK = "lock"
+FAN = "fan"
+MEDIA = "media"
+MORE_KINDS = (LOCK, FAN, MEDIA)
+
+
+def more_devices(
+    floors: Iterable[Mapping[str, Any]],
+    hidden: Iterable[str],
+    states: Any,
+) -> list[dict[str, Any]]:
+    """The locks, fans and media players of the house's rooms, as devices.
+
+    ``states`` gives an entity's attributes, or None where it has no state.
+    A lock that takes a code is not offered: no code is ever said. A lock is
+    only ever locked by voice; that is ``asked``'s to refuse.
+    """
+    hidden = set(hidden)
+    found: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for floor in floors:
+        for room in floor.get("rooms") or []:
+            for entity in room.get("entities") or []:
+                entity_id = entity.get("entity_id")
+                if not isinstance(entity_id, str) or entity_id in seen or entity_id in hidden:
+                    continue
+                domain = entity_id.split(".", 1)[0]
+                kind = {"lock": LOCK, "fan": FAN, "media_player": MEDIA}.get(domain)
+                attributes = states(entity_id) if kind else None
+                if attributes is None:
+                    continue
+                bits = attributes.get("supported_features")
+                bits = bits if isinstance(bits, int) and not isinstance(bits, bool) else 0
+                device: dict[str, Any] = {
+                    "entity_id": entity_id,
+                    "room": room.get("id"),
+                    "room_name": str(room.get("name") or ""),
+                    "name": str(entity.get("name") or entity_id),
+                    "kind": kind,
+                }
+                if kind == LOCK:
+                    if attributes.get("code_format"):
+                        continue
+                elif kind == FAN:
+                    device["speed"] = bool(bits & 1)
+                else:
+                    device.update(
+                        power=bool(bits & 128) and bool(bits & 256),
+                        volume=bool(bits & 4),
+                        mute=bool(bits & 8),
+                        plays=bool(bits & 16384) or bool(bits & 1),
+                        stops=bool(bits & 4096),
+                        skips=bool(bits & 32) and bool(bits & 16),
+                        tv=attributes.get("device_class") == "tv",
+                    )
+                    if not (device["power"] or device["volume"] or device["plays"]):
+                        continue
+                seen.add(entity_id)
+                found.append(device)
+    return found
 
 # The sensors that say whether something is so, and not a number.
 _DETECTS = frozenset(
@@ -107,6 +169,11 @@ def described(device: Mapping[str, Any]) -> dict[str, Any]:
         )
     elif kind == siri.TEMPERATURE:
         out["unit"] = "F" if device.get("fahrenheit") else "C"
+    elif kind == FAN:
+        out["speed"] = bool(device.get("speed"))
+    elif kind == MEDIA:
+        for key in ("power", "volume", "mute", "plays", "stops", "skips", "tv"):
+            out[key] = bool(device.get(key))
     elif kind == siri.DOOR:
         # This house itself refuses opening one without the home's PIN: the
         # server offers a gate or garage door only from a house that says so.
@@ -186,7 +253,7 @@ def may_open_with_pin(service: str | None, device: Mapping[str, Any]) -> bool:
     a PIN"). Alexa's voice PIN is Amazon's own, in its app, and is not ours
     to check: see ``amazon_guards``.
     """
-    return service == GOOGLE and kind_of(device) == GATE
+    return service in (GOOGLE, CLAUDE, CHATGPT, GEMINI, AI) and kind_of(device) == GATE
 
 
 def amazon_guards(service: str | None, device: Mapping[str, Any]) -> bool:
@@ -250,6 +317,22 @@ def stands(device: Mapping[str, Any], state: str | None, attributes: Mapping[str
             value = _number(attributes.get(key))
             if value is not None:
                 out[name] = value
+    elif kind == LOCK:
+        out["locked"] = state in ("locked", "locking")
+        out["jammed"] = state == "jammed"
+    elif kind == FAN:
+        out["on"] = state == "on"
+        speed = _number(attributes.get("percentage"))
+        if device.get("speed"):
+            out["speed"] = int(max(0, min(100, round(speed)))) if out["on"] and speed is not None else 0
+    elif kind == MEDIA:
+        out["on"] = state not in ("off", "standby")
+        out["playing"] = "playing" if state in ("playing", "buffering") else "paused" if state == "paused" else "stopped"
+        level = _number(attributes.get("volume_level"))
+        if level is not None:
+            out["volume"] = int(max(0, min(100, round(level * 100))))
+        if isinstance(attributes.get("is_volume_muted"), bool):
+            out["muted"] = attributes["is_volume_muted"]
     elif kind in _DETECTS:
         out["detected"] = state == "on"
     elif kind in siri.SENSOR_KINDS:
@@ -258,6 +341,14 @@ def stands(device: Mapping[str, Any], state: str | None, attributes: Mapping[str
         except (TypeError, ValueError):
             out["online"] = False
     return out
+
+
+def _command(service: str, data: Mapping[str, Any] | None = None, **expect: Any) -> dict[str, Any]:
+    """One command of a setting, as the schedule writes it (engine/controls.py)."""
+    command: dict[str, Any] = {"service": service, "data": dict(data or {})}
+    if expect:
+        command["expect"] = expect
+    return command
 
 
 def asked(
@@ -314,6 +405,43 @@ def asked(
         if do == "close":
             return {"state": "closed"}
         return None
+    if kind == LOCK:
+        # Locked, and never unlocked: that is done in the app, by the person.
+        if do == "lock":
+            return {"set": [_command("lock", states=["locked", "locking"])]}
+        return None
+    if kind == FAN:
+        if do == "off" or (do == "speed" and value is not None and value <= 0):
+            return {"state": "off"}
+        if do == "on":
+            return {"state": "on"}
+        if do == "speed" and device.get("speed") and value is not None:
+            level = int(min(100, round(value)))
+            return {
+                "state": "on",
+                "set": [_command("set_percentage", {"percentage": level}, attribute="percentage", value=level, tolerance=34)],
+            }
+        return None
+    if kind == MEDIA:
+        if do in ("on", "off") and device.get("power"):
+            return {"set": [_command(f"turn_{do}")]}
+        if do == "volume" and device.get("volume") and value is not None:
+            level = max(0.0, min(1.0, round(value) / 100))
+            return {"set": [_command("volume_set", {"volume_level": level})]}
+        if do == "volume_step" and device.get("volume") and value is not None:
+            # "Turn it up": so many steps of a hundred from where it stands.
+            now = _number((attributes or {}).get("volume_level"))
+            if now is None:
+                return None
+            level = max(0.0, min(1.0, round(now * 100 + value) / 100))
+            return {"set": [_command("volume_set", {"volume_level": level})]}
+        if do == "mute" and device.get("mute") and isinstance(command.get("value"), bool):
+            return {"set": [_command("volume_mute", {"is_volume_muted": command["value"]})]}
+        playback = {"play": "media_play", "pause": "media_pause", "stop": "media_stop", "next": "media_next_track", "previous": "media_previous_track"}
+        able = {"play": "plays", "pause": "plays", "stop": "stops", "next": "skips", "previous": "skips"}
+        if do in playback and device.get(able[do]):
+            return {"set": [{**_command(playback[do]), "once": True}]}
+        return None
     if kind == siri.THERMOSTAT:
         mode = command.get("mode") if do != "mode" else command.get("value")
         if mode is not None and mode not in device["modes"].values():
@@ -338,6 +466,11 @@ def asked(
 
 __all__ = [
     "ALEXA",
+    "FAN",
+    "LOCK",
+    "MEDIA",
+    "MORE_KINDS",
+    "more_devices",
     "GARAGE",
     "SCENE",
     "SCENES",

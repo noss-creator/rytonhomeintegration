@@ -15,10 +15,11 @@ makes one request.
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import voluptuous as vol
 from aiohttp import web
 from homeassistant.components.http import KEY_HASS, HomeAssistantView
 from homeassistant.core import Context, HomeAssistant
@@ -27,7 +28,7 @@ from homeassistant.util import dt as dt_util
 
 from .calendar_reader import async_read_calendar
 from .const import DOMAIN
-from .engine import siri
+from .engine import siri, voice_app
 from .engine.rest import rest_now
 from .engine.voice import DOES, NOT_READY, NOT_UNDERSTOOD, REFUSED, choices, plan, said_after
 from .view import DATA_VIEW, async_rest_now, async_view_data
@@ -83,6 +84,10 @@ async def async_voice(hass: HomeAssistant, user_id: str | None, do: Any, given: 
     view = await async_view_data(hass, 8, user_id=user_id)
     if do == "choices":
         return {"ok": True, "say": "", **choices(view)}
+    if do == "look":
+        return await _async_look(hass, user_id, given, view)
+    if do == "request":
+        return await _async_request(hass, user_id, given)
     if do not in DOES:
         return {"ok": False, "say": NOT_UNDERSTOOD}
     if do in ("device", "device_for"):
@@ -127,6 +132,72 @@ async def async_voice(hass: HomeAssistant, user_id: str | None, do: Any, given: 
         _LOGGER.debug("Asked by voice and not done: %s (%s)", do, err)
         return {"ok": False, "say": COULD_NOT}
     return {"ok": True, "done": True, "say": said_after(planned, answer)}
+
+
+def _kind_of(hass: HomeAssistant, entity_id: str) -> str | None:
+    """What an entity is, where an assistant is held back on it."""
+    domain = entity_id.split(".", 1)[0]
+    if domain == "lock":
+        return voice_app.LOCK
+    if domain == "alarm_control_panel":
+        return voice_app.ALARM
+    if domain == "cover":
+        state = hass.states.get(entity_id)
+        kind = state.attributes.get("device_class") if state else None
+        return {"garage": voice_app.GARAGE, "gate": voice_app.GATE}.get(kind)
+    return None
+
+
+async def _async_look(
+    hass: HomeAssistant, user_id: str | None, given: dict[str, Any], view: dict[str, Any]
+) -> dict[str, Any]:
+    """What the app's pages show, for an AI assistant (Nosson, 28 December 2026)."""
+    what = given.get("what")
+    if what == "history_entry":
+        scheduler = (hass.data.get(DATA_VIEW) or {}).get("scheduler")
+        found = next((one for one in scheduler.history if one.get("id") == given.get("entry")), None)
+        return {"ok": found is not None, "say": "" if found else "There is no such line.", "data": found}
+    if what == "day":
+        try:
+            first = date.fromisoformat(str(given.get("date")))
+        except ValueError:
+            return {"ok": False, "say": "Give the date as YYYY-MM-DD."}
+        view = await async_view_data(hass, 1, first=first, user_id=user_id)
+    found = voice_app.pick(what, given, view, lambda entity_id: _kind_of(hass, entity_id))
+    if found is None:
+        return {"ok": False, "say": "The home has nothing by that name to show."}
+    return {"ok": True, "say": "", "data": found}
+
+
+async def _async_request(hass: HomeAssistant, user_id: str | None, given: dict[str, Any]) -> dict[str, Any]:
+    """One of the app's own requests, for an AI assistant, after the guard has looked through it."""
+    service, data = given.get("service"), given.get("data")
+    data = data if isinstance(data, dict) else {}
+    checked = voice_app.guard(service, data, lambda entity_id: _kind_of(hass, entity_id))
+    if not checked["ok"]:
+        return {"ok": False, "say": checked["say"]}
+    if checked["pin"]:
+        account = hass.data.get(f"{DOMAIN}_app")
+        answer = await account.async_check_voice_pin(given.get("pin")) if account is not None else "pin_unset"
+        if answer != "ok":
+            words = {
+                "pin_unset": "The home has no gate PIN yet. An owner sets one in the Ryton Home app, under Voice control.",
+                "pin_needed": voice_app.NEEDS_PIN,
+                "pin_wrong": "That is not the home's gate PIN.",
+            }
+            return {"ok": False, "pin": answer, "say": words.get(answer, voice_app.NEEDS_PIN)}
+    if checked["heavy"] and not given.get("confirmed"):
+        return {"ok": True, "confirm": True, "say": voice_app.ASK_FIRST}
+    try:
+        answer = await hass.services.async_call(
+            DOMAIN, service, data, blocking=True, return_response=True, context=Context(user_id=user_id)
+        )
+    except vol.Invalid as err:
+        return {"ok": False, "say": f"The home did not understand that: {str(err)[:300]}"}
+    except HomeAssistantError as err:
+        _LOGGER.debug("Asked by an assistant and not done: %s (%s)", service, err)
+        return {"ok": False, "say": f"{COULD_NOT} {str(err)[:300]}"}
+    return {"ok": True, "done": True, "say": "Done.", "data": answer}
 
 
 class _VoiceView(HomeAssistantView):

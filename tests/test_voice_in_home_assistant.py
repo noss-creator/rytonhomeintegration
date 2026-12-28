@@ -116,3 +116,26 @@ async def test_a_device_is_asked_about_by_its_name(house):
     # A Short Stay is only for a vacation with no end.
     stay = await _ask(house, "stay", until="2030-01-05")
     assert stay["say"].startswith("A short stay is for when"), stay
+
+
+async def test_an_assistant_reads_the_apps_pages_and_makes_its_requests_and_is_held_back(house):
+    """Nosson, 28 December 2026: an AI assistant can do what the app can, less what is never done."""
+    await _start(house, make_schedule())
+    looked = await _ask(house, "look", what="home")
+    assert looked["ok"] is True and looked["data"]["ready"] is True, looked
+    assert all("entities" not in room for room in looked["data"]["rooms"])
+    assert (await _ask(house, "look", what="people"))["ok"] is False
+    # A request that is not the app's own is refused; so is unlocking, a code, and a garage door's opening.
+    assert (await _ask(house, "request", service="app_add_person", data={}))["ok"] is False
+    unlock = {"room": "hall", "entity_id": "lock.front", "action": {"set": [{"service": "unlock", "data": {}}]}}
+    assert (await _ask(house, "request", service="set_entity", data=unlock))["ok"] is False
+    # Vacation mode is asked back first, and then done as the app's own request.
+    asked = await _ask(house, "request", service="start_away", data={"run": "off", "until": "none"})
+    assert asked.get("confirm") is True and "done" not in asked, asked
+    done = await _ask(house, "request", service="start_away", data={"run": "off", "until": "none"}, confirmed=True)
+    assert done["ok"] is True and done.get("done") is True, done
+    assert (await _ask(house, "away"))["say"].startswith("Vacation mode is on")
+    assert (await _ask(house, "request", service="end_away", data={}))["ok"] is True
+    # Data the service does not take is said plainly, and nothing is done.
+    wrong = await _ask(house, "request", service="set_auto_close", data={"auto_close": "maybe"})
+    assert wrong["ok"] is False, wrong

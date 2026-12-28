@@ -1187,6 +1187,17 @@ def _device_stands(given: Mapping[str, Any], view: Mapping[str, Any]) -> dict[st
         if isinstance(now.get("temperature"), (int, float)):
             said += f". The room is {now['temperature']:g}"
         return {"say": f"{said}."}
+    if kind == "lock":
+        return {"say": f"{name} is {'jammed' if now.get('jammed') else 'locked' if now.get('locked') else 'unlocked'}."}
+    if kind == "fan":
+        speed = now.get("speed")
+        at = f", at {speed} percent" if now.get("on") and isinstance(speed, int) and 0 < speed < 100 else ""
+        return {"say": f"{name} is {'on' if now.get('on') else 'off'}{at}."}
+    if kind == "media":
+        if not now.get("on"):
+            return {"say": f"{name} is off."}
+        volume = f", volume {now['volume']}" if isinstance(now.get("volume"), int) else ""
+        return {"say": f"{name} is {now.get('playing') or 'on'}{volume}."}
     if "detected" in now:
         words = {"contact": ("open", "closed"), "motion": ("seeing motion", "clear"), "occupancy": ("occupied", "clear")}
         yes, no = words.get(str(kind), ("on", "off"))

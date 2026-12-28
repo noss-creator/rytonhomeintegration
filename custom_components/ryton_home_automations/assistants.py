@@ -53,7 +53,21 @@ def _devices(hass: HomeAssistant, scheduler: Any) -> list[dict[str, Any]]:
     bridge = hass.data.get(DATA_SIRI)
     if bridge is None:
         return []
-    return assistants.offered(bridge.could_offer(), getattr(scheduler, "hidden_from_voice", None) or ())
+    hidden_from_voice = set(getattr(scheduler, "hidden_from_voice", None) or ())
+    found = assistants.offered(bridge.could_offer(), hidden_from_voice)
+    # Locks, fans and media players: for Google, Alexa and the AI assistants, not Siri's bridge.
+    from .engine.app_hidden import clean_hidden
+
+    inventory = bridge.syncer.inventory() if getattr(bridge, "syncer", None) is not None else {}
+    floors = [*inventory.get("floors", []), {"rooms": inventory.get("rooms_with_no_floor", [])}]
+    hidden = clean_hidden(getattr(scheduler, "hidden_in_app", None))["house"]
+    left_out = {entity for entity, is_hidden in hidden.items() if is_hidden} | hidden_from_voice
+
+    def attributes(entity_id: str) -> Any:
+        state = hass.states.get(entity_id)
+        return state.attributes if state is not None else None
+
+    return found + assistants.more_devices(floors, left_out, attributes)
 
 
 def _stands(hass: HomeAssistant, device: dict[str, Any]) -> dict[str, Any]:
