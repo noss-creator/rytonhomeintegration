@@ -96,7 +96,7 @@ async def test_it_is_off_until_turned_on_and_then_gives_its_pairing_code(house, 
 async def test_a_command_is_set_by_the_house_and_listed_in_history(house, no_network):
     await _start(house, make_schedule())
     await _call(house, "siri_turn_on")
-    bridge = house.hass.data[DATA_SIRI]
+    bridge = house.hass.data[DATA_SIRI].home
     den = bridge._accessories[DEN]
     assert den.chars["On"].value is True
     den.service.setter_callback({"On": False})
@@ -115,7 +115,7 @@ async def test_a_command_is_set_by_the_house_and_listed_in_history(house, no_net
 async def test_homekit_is_told_when_a_device_changes(house, no_network):
     await _start(house, make_schedule())
     await _call(house, "siri_turn_on")
-    den = house.hass.data[DATA_SIRI]._accessories[DEN]
+    den = house.hass.data[DATA_SIRI].home._accessories[DEN]
     house.hass.states.async_set(DEN, "on", {"brightness": 128})
     await house.hass.async_block_till_done()
     assert den.chars["On"].value is True and den.chars["Brightness"].value == 50
@@ -130,7 +130,7 @@ async def test_homekit_is_told_when_a_device_changes(house, no_network):
 async def test_every_command_is_refused_on_shabbos_and_yom_tov(house, no_network):
     await _start(house, make_schedule())
     await _call(house, "siri_turn_on")
-    bridge = house.hass.data[DATA_SIRI]
+    bridge = house.hass.data[DATA_SIRI].home
     den = bridge._accessories[DEN]
     # A Monday morning: not refused.
     assert bridge.is_refused() is False, (bridge.rest_problem, bridge.rest)
@@ -151,7 +151,7 @@ async def test_every_command_is_refused_on_shabbos_and_yom_tov(house, no_network
 async def test_a_device_that_does_not_take_it_is_shown_as_it_is(house, no_network):
     await _start(house, make_schedule())
     await _call(house, "siri_turn_on")
-    den = house.hass.data[DATA_SIRI]._accessories[DEN]
+    den = house.hass.data[DATA_SIRI].home._accessories[DEN]
     house.ignore[DEN] = 10
     # HomeKit's own write moves what it shows, before the house has tried.
     den.chars["On"].set_value(False)
@@ -205,7 +205,7 @@ async def test_shades_and_thermostats_are_accessories_and_their_commands_reach_t
 
     with patch.object(SiriBridge, "_offered", lambda self: (DEVICES + MORE, [])):
         await _call(house, "siri_turn_on")
-    bridge = house.hass.data[DATA_SIRI]
+    bridge = house.hass.data[DATA_SIRI].home
     shade, stat, zone = (bridge._accessories[e] for e in (SHADE, STAT, "climate.hall"))
     assert shade.chars["CurrentPosition"].value == 100 and shade.chars["PositionState"].value == 2
     assert stat.chars["TargetHeatingCoolingState"].value == 1
@@ -269,7 +269,7 @@ async def test_a_gate_and_sensors_are_accessories_and_a_sensor_gives_nothing_on_
 
     with patch.object(SiriBridge, "_offered", lambda self: (DEVICES + DOORS_AND_SENSORS, [])):
         await _call(house, "siri_turn_on")
-    bridge = house.hass.data[DATA_SIRI]
+    bridge = house.hass.data[DATA_SIRI].home
     gate, warm, front = (bridge._accessories[e] for e in (GATE, WARM, FRONT))
     assert gate.chars["CurrentDoorState"].value == 1 and gate.chars["TargetDoorState"].value == 1
     assert warm.chars["CurrentTemperature"].value == pytest.approx(20.0)
@@ -302,8 +302,8 @@ async def test_a_gate_and_sensors_are_accessories_and_a_sensor_gives_nothing_on_
 
 async def test_a_device_hidden_from_voice_control_is_not_offered(house):
     await _start(house, make_schedule())
-    scheduler = house.hass.data[DATA_SIRI].scheduler
-    bridge = house.hass.data[DATA_SIRI]
+    scheduler = house.hass.data[DATA_SIRI].home.scheduler
+    bridge = house.hass.data[DATA_SIRI].home
     # The test's house has no rooms in Home Assistant: its room list is stood in.
     rooms = {"floors": [{"rooms": [{"id": "den", "name": "Den", "entities": [
         {"entity_id": DEN, "name": "Den lights", "dimmable": True},
@@ -351,7 +351,7 @@ async def test_a_device_hidden_from_voice_control_is_not_offered(house):
 async def test_a_device_added_to_home_assistant_is_offered_by_itself(house, no_network):
     """Nosson, 27 December 2026: a new device did not reach Apple's Home until Siri was removed and added."""
     await _start(house, make_schedule())
-    bridge = house.hass.data[DATA_SIRI]
+    bridge = house.hass.data[DATA_SIRI].home
     status = await _call(house, "siri_turn_on")
     assert status["devices"] == 2
     first = bridge.driver
@@ -407,7 +407,7 @@ async def test_each_device_of_the_app_has_a_bridge_of_its_own(house, no_network)
     # Taken out of Siri on the second device, its bridge is gone whole; the first carries on.
     await theirs.async_turn_off(True)
     await bridges.async_removed(theirs)
-    assert list(bridges.devices) == [] and mine.driver is not None
+    assert list(bridges.of_device) == [] and mine.driver is not None
     # And it starts anew when that device asks again.
     again = await bridges.async_of(second)
     assert again is not theirs and again.own["categories"] is None and again.code is None

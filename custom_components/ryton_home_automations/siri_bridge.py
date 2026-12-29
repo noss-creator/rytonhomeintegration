@@ -719,13 +719,13 @@ class SiriBridges:
         self.home = SiriBridge(hass, scheduler, syncer, version, taken_ports=self._ports_but)
         # The device that has the home's first bridge, and the bridges of the others.
         self.home_of: str | None = None
-        self.devices: dict[str, SiriBridge] = {}
+        self.of_device: dict[str, SiriBridge] = {}
 
     def _ports_but(self, asking: SiriBridge) -> list[int]:
         return [b.port for b in self.all() if b is not asking and isinstance(b.port, int)]
 
     def all(self) -> list[SiriBridge]:
-        return [self.home, *self.devices.values()]
+        return [self.home, *self.of_device.values()]
 
     def _made(self, key: str) -> SiriBridge:
         return SiriBridge(self.hass, self.scheduler, self.syncer, self.version, key, self._ports_but)
@@ -735,12 +735,12 @@ class SiriBridges:
         self.home_of = kept.get("home") if isinstance(kept.get("home"), str) else None
         await self.home.async_load()
         for key in kept.get("devices") or ():
-            if isinstance(key, str) and re.fullmatch(r"[0-9a-f]{16}", key) and key not in self.devices:
-                self.devices[key] = self._made(key)
-                await self.devices[key].async_load()
+            if isinstance(key, str) and re.fullmatch(r"[0-9a-f]{16}", key) and key not in self.of_device:
+                self.of_device[key] = self._made(key)
+                await self.of_device[key].async_load()
 
     async def _async_save(self) -> None:
-        await self._store.async_save({"home": self.home_of, "devices": sorted(self.devices)})
+        await self._store.async_save({"home": self.home_of, "devices": sorted(self.of_device)})
 
     async def async_of(self, device: str | None) -> SiriBridge:
         """The bridge of one device of the app. With no device named, the home's first."""
@@ -749,25 +749,25 @@ class SiriBridges:
         key = hashlib.sha256(device.encode()).hexdigest()[:16]
         if key == self.home_of:
             return self.home
-        if key in self.devices:
-            return self.devices[key]
+        if key in self.of_device:
+            return self.of_device[key]
         if self.home_of is None:
             self.home_of = key
             await self._async_save()
             return self.home
-        if len(self.devices) + 1 >= MOST_BRIDGES:
+        if len(self.of_device) + 1 >= MOST_BRIDGES:
             raise HomeAssistantError(
                 "This home has Siri set up on as many devices as it can. Remove it from Siri on one of them first."
             )
-        self.devices[key] = self._made(key)
+        self.of_device[key] = self._made(key)
         await self._async_save()
-        return self.devices[key]
+        return self.of_device[key]
 
     async def async_removed(self, bridge: SiriBridge) -> None:
         """A device took the home out of Siri: its bridge, where it is that device's own, is dropped whole."""
-        for key, found in list(self.devices.items()):
+        for key, found in list(self.of_device.items()):
             if found is bridge:
-                del self.devices[key]
+                del self.of_device[key]
                 await bridge.async_forget_all()
                 await self._async_save()
 
