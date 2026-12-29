@@ -35,6 +35,9 @@ from .test_time_travel import (  # noqa: E402, F401
     local,
 )
 
+# The bridge's own reading of what it offers, which the fixture below stands in for.
+_REAL_OFFERED = SiriBridge._offered
+
 DEVICES = [
     {"entity_id": DEN, "room": "den", "name": "Den lights", "kind": "light", "dimmable": True},
     {"entity_id": HALL, "room": "hall", "name": "Hall light", "kind": "light", "dimmable": False},
@@ -368,3 +371,44 @@ async def test_a_device_added_to_home_assistant_is_offered_by_itself(house, no_n
         # The two it had keep their numbers, so Apple's Home does not take them for new ones.
         assert bridge.numbers[DEN] < bridge.numbers["light.porch"]
     await _call(house, "siri_turn_off")
+
+
+async def test_each_device_of_the_app_has_a_bridge_of_its_own(house, no_network):
+    """Nosson, 29 December 2026: Siri is set up anew on each device, also of one account."""
+    await _start(house, make_schedule())
+    bridges = house.hass.data[DATA_SIRI]
+    first, second = "a" * 32, "b" * 32
+    # The first device to ask has the bridge the home had, as does one that names no device.
+    mine = await bridges.async_of(first)
+    assert mine is bridges.home and await bridges.async_of(None) is mine
+    assert await bridges.async_of(first) is mine
+    theirs = await bridges.async_of(second)
+    assert theirs is not mine and await bridges.async_of(second) is theirs
+
+    on = await mine.async_turn_on()
+    other = await theirs.async_turn_on()
+    # Each has its own pairing, on its own port.
+    assert on["running"] and other["running"]
+    assert mine.port != theirs.port and mine._state_file != theirs._state_file
+    assert mine.driver.state.mac != theirs.driver.state.mac
+
+    # A choice made on one device is not the other's.
+    rooms = {"floors": [{"rooms": [{"id": "den", "name": "Den", "entities": [
+        {"entity_id": DEN, "name": "Den lights", "dimmable": True},
+    ]}]}]}
+    with patch.object(SiriBridge, "_offered", _REAL_OFFERED), \
+            patch.object(bridges.syncer, "inventory", lambda: rooms):
+        await theirs.async_choose_category("lights", False)
+        assert theirs.own["categories"] is not None and "lights" not in theirs.own["categories"]
+        assert theirs._offered()[0] == []
+        assert bridges.scheduler.siri_categories is None
+        assert [device["entity_id"] for device in mine._offered()[0]] == [DEN]
+
+    # Taken out of Siri on the second device, its bridge is gone whole; the first carries on.
+    await theirs.async_turn_off(True)
+    await bridges.async_removed(theirs)
+    assert list(bridges.devices) == [] and mine.driver is not None
+    # And it starts anew when that device asks again.
+    again = await bridges.async_of(second)
+    assert again is not theirs and again.own["categories"] is None and again.code is None
+    await bridges.async_stop()

@@ -1945,6 +1945,8 @@ async def ws_app_set_role(
         # For a room's lights as one light: the room's id.
         vol.Optional("room"): str,
         vol.Optional("on", default=True): bool,
+        # The device of the app that asks: each has a bridge of its own (0.89.0).
+        vol.Optional("device"): str,
     }
 )
 @websocket_api.async_response
@@ -1962,14 +1964,19 @@ async def ws_app_siri(
 
     async def errand(account: AppAccount, user_id: str | None) -> Any:
         account._owner_of(user_id)
-        bridge = hass.data.get(DATA_SIRI)
-        if bridge is None:
+        bridges = hass.data.get(DATA_SIRI)
+        if bridges is None:
             raise AccountError("not_ready", "This home is still starting. Try again in a moment.")
         try:
+            # Each device of the app has a bridge of its own; one that names none has the home's first.
+            bridge = await bridges.async_of(clean_install(msg.get("device")))
             if msg["action"] == "turn_on":
                 return await bridge.async_turn_on()
             if msg["action"] == "turn_off":
-                return await bridge.async_turn_off(msg["forget"])
+                answer = await bridge.async_turn_off(msg["forget"])
+                if msg["forget"]:
+                    await bridges.async_removed(bridge)
+                return answer
             if msg["action"] == "choose_category" and "category" in msg:
                 return await bridge.async_choose_category(msg["category"], msg["on"])
             if msg["action"] == "choose_device" and "entity_id" in msg:

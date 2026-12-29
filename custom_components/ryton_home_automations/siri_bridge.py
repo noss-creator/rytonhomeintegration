@@ -18,6 +18,7 @@ the sensors Apple's Home app has a kind for.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -49,6 +50,10 @@ _LOGGER = logging.getLogger(__name__)
 DATA_SIRI = f"{DOMAIN}_siri"
 STORAGE_KEY = f"{DOMAIN}.siri"
 STATE_FILE = f"{DOMAIN}.siri.state"
+# Which devices of the app have a bridge of their own, and which has the home's first one.
+DEVICES_KEY = f"{DOMAIN}.siri.devices"
+# The most bridges one home runs: each is up to 149 devices offered on the home's network.
+MOST_BRIDGES = 12
 
 # The first port tried. Home Assistant's own HomeKit bridges start at 21063.
 FIRST_PORT = 21760
@@ -90,12 +95,27 @@ class Refused(Exception):
 class SiriBridge:
     """The bridge, its devices, and what was kept of it."""
 
-    def __init__(self, hass: HomeAssistant, scheduler: Any, syncer: Any, version: str) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        scheduler: Any,
+        syncer: Any,
+        version: str,
+        key: str = "",
+        taken_ports: Any = None,
+    ) -> None:
         self.hass = hass
         self.scheduler = scheduler
         self.syncer = syncer
         self.version = version
-        self._store: Store[dict[str, Any]] = Store(hass, 1, STORAGE_KEY)
+        # "" is the home's first bridge, whose choices are kept with the home's changes.
+        # Any other is the bridge of one device of the app, which keeps its own.
+        self.key = key
+        self._store: Store[dict[str, Any]] = Store(hass, 1, f"{STORAGE_KEY}.{key}" if key else STORAGE_KEY)
+        self._state_file = f"{DOMAIN}.siri.{key}.state" if key else STATE_FILE
+        # The ports the home's other bridges have.
+        self._taken_ports = taken_ports
+        self.own: dict[str, Any] = {"categories": None, "added": [], "left_out": [], "one_light": []}
         self.on = False
         self.numbers: dict[str, int] = {}
         self.code: str | None = None
@@ -124,14 +144,31 @@ class SiriBridge:
         self.numbers = siri.with_numbers(kept.get("numbers"), ())
         self.code = kept.get("code") if isinstance(kept.get("code"), str) else None
         self.port = kept.get("port") if isinstance(kept.get("port"), int) else None
+        if self.key:
+            ticked = kept.get("categories")
+            self.own = {
+                "categories": sorted({c for c in ticked if isinstance(c, str)}) if isinstance(ticked, list) else None,
+                **{
+                    name: sorted({e for e in kept.get(name) or () if isinstance(e, str)})
+                    for name in ("added", "left_out", "one_light")
+                },
+            }
         if self.on:
             # The devices' states are there once Home Assistant has started.
             async_at_started(self.hass, self._async_start_kept)
 
     async def _async_save(self) -> None:
-        await self._store.async_save(
-            {"on": self.on, "numbers": self.numbers, "code": self.code, "port": self.port}
-        )
+        kept: dict[str, Any] = {"on": self.on, "numbers": self.numbers, "code": self.code, "port": self.port}
+        if self.key:
+            kept.update(self.own)
+        await self._store.async_save(kept)
+
+    async def async_forget_all(self) -> None:
+        """Stop, and drop everything kept of this bridge: its pairing, its choices, its file."""
+        self.on = False
+        await self.async_stop()
+        await self.hass.async_add_executor_job(_remove, self.hass.config.path(".storage", self._state_file))
+        await self._store.async_remove()
 
     async def _async_start_kept(self, _hass: HomeAssistant) -> None:
         try:
@@ -161,7 +198,7 @@ class SiriBridge:
         self.on = False
         await self.async_stop()
         if forget:
-            path = self.hass.config.path(".storage", STATE_FILE)
+            path = self.hass.config.path(".storage", self._state_file)
             await self.hass.async_add_executor_job(_remove, path)
             self.code = None
         await self._async_save()
@@ -215,17 +252,32 @@ class SiriBridge:
 
     def _one_light(self) -> list[str]:
         """The rooms whose lights are offered as one light."""
+        if self.key:
+            return list(self.own["one_light"])
         return list(getattr(self.scheduler, "siri_one_light", None) or ())
 
     async def async_choose_one_light(self, room: str, one: bool) -> dict[str, Any]:
         """Offer a room's lights as one light, or each by itself again."""
-        await self.scheduler.async_set_siri_one_light(room, one)
+        if self.key:
+            rooms = set(self.own["one_light"])
+            (rooms.add if one else rooms.discard)(room)
+            self.own["one_light"] = sorted(rooms)
+            await self._async_save()
+        else:
+            await self.scheduler.async_set_siri_one_light(room, one)
         self._offer_soon()
         return self.status()
 
     def _choices(self) -> tuple[list[str] | None, list[str], list[str], list[str]]:
         """Siri's own choices, and then what the home hides from voice control."""
         scheduler = self.scheduler
+        if self.key:
+            return (
+                self.own["categories"],
+                list(self.own["added"]),
+                list(self.own["left_out"]),
+                list(getattr(scheduler, "hidden_from_voice", None) or ()),
+            )
         return (
             getattr(scheduler, "siri_categories", None),
             list(getattr(scheduler, "siri_added", None) or ()),
@@ -262,7 +314,7 @@ class SiriBridge:
         categories, added, left_out, _hidden = self._choices()
         ticked = {c for c, _name in siri.CATEGORIES} if categories is None else set(categories)
         (ticked.add if on else ticked.discard)(category)
-        await self.scheduler.async_set_siri_choices(sorted(ticked), added, left_out)
+        await self._async_keep_choices(sorted(ticked), added, left_out)
         self._offer_soon()
         return self.status()
 
@@ -275,9 +327,22 @@ class SiriBridge:
         # Kept only where it differs from what the device would be without it.
         if on != siri.is_chosen(entity_id, category, categories, (), (), hidden):
             (added_now if on else out_now).add(entity_id)
-        await self.scheduler.async_set_siri_choices(categories, sorted(added_now), sorted(out_now))
+        await self._async_keep_choices(categories, sorted(added_now), sorted(out_now))
         self._offer_soon()
         return self.status()
+
+    async def _async_keep_choices(
+        self, categories: list[str] | None, added: list[str], left_out: list[str]
+    ) -> None:
+        if not self.key:
+            await self.scheduler.async_set_siri_choices(categories, added, left_out)
+            return
+        self.own.update(
+            categories=sorted(set(categories)) if categories is not None else None,
+            added=sorted(set(added)),
+            left_out=sorted(set(left_out)),
+        )
+        await self._async_save()
 
     def _offer_soon(self) -> None:
         """Offer the devices anew a little after the last choice, so that a run of taps is one restart."""
@@ -388,12 +453,17 @@ class SiriBridge:
         if self.code is None:
             code = hap_util.generate_pincode()
             self.code = code.decode() if isinstance(code, bytes) else str(code)
-        if self.port is None or not _port_is_free(self.port):
+        taken = set(self._taken_ports(self)) if self._taken_ports is not None else set()
+        if self.port is None or self.port in taken or not _port_is_free(self.port):
             self.port = next(
-                (port for port in range(FIRST_PORT, FIRST_PORT + PORTS_TRIED) if _port_is_free(port)),
+                (
+                    port
+                    for port in range(FIRST_PORT, FIRST_PORT + PORTS_TRIED)
+                    if port not in taken and _port_is_free(port)
+                ),
                 FIRST_PORT,
             )
-        path = self.hass.config.path(".storage", STATE_FILE)
+        path = self.hass.config.path(".storage", self._state_file)
         wanted: dict[str, Any] = {
             "port": self.port,
             "persist_file": path,
@@ -627,6 +697,93 @@ class SiriBridge:
         accessory = self._accessories.get(self._shown_by.get(entity_id, entity_id))
         if accessory is not None:
             accessory.show()
+
+
+class SiriBridges:
+    """The home's bridges: one for each device of the app that adds the home to Siri
+    (Nosson, 29 December 2026: "Siri should be new setting for each device signed
+    into, even on the same account").
+
+    Apple lets a bridge be in one Apple Home only, so each iPhone or iPad gets a
+    bridge of its own, with its own pairing code and its own choice of devices.
+    The bridge the home had before this goes to the first device that asks, with
+    its pairing and its choices; the administrator's page shows that one.
+    """
+
+    def __init__(self, hass: HomeAssistant, scheduler: Any, syncer: Any, version: str) -> None:
+        self.hass = hass
+        self.scheduler = scheduler
+        self.syncer = syncer
+        self.version = version
+        self._store: Store[dict[str, Any]] = Store(hass, 1, DEVICES_KEY)
+        self.home = SiriBridge(hass, scheduler, syncer, version, taken_ports=self._ports_but)
+        # The device that has the home's first bridge, and the bridges of the others.
+        self.home_of: str | None = None
+        self.devices: dict[str, SiriBridge] = {}
+
+    def _ports_but(self, asking: SiriBridge) -> list[int]:
+        return [b.port for b in self.all() if b is not asking and isinstance(b.port, int)]
+
+    def all(self) -> list[SiriBridge]:
+        return [self.home, *self.devices.values()]
+
+    def _made(self, key: str) -> SiriBridge:
+        return SiriBridge(self.hass, self.scheduler, self.syncer, self.version, key, self._ports_but)
+
+    async def async_load(self) -> None:
+        kept = await self._store.async_load() or {}
+        self.home_of = kept.get("home") if isinstance(kept.get("home"), str) else None
+        await self.home.async_load()
+        for key in kept.get("devices") or ():
+            if isinstance(key, str) and re.fullmatch(r"[0-9a-f]{16}", key) and key not in self.devices:
+                self.devices[key] = self._made(key)
+                await self.devices[key].async_load()
+
+    async def _async_save(self) -> None:
+        await self._store.async_save({"home": self.home_of, "devices": sorted(self.devices)})
+
+    async def async_of(self, device: str | None) -> SiriBridge:
+        """The bridge of one device of the app. With no device named, the home's first."""
+        if not device:
+            return self.home
+        key = hashlib.sha256(device.encode()).hexdigest()[:16]
+        if key == self.home_of:
+            return self.home
+        if key in self.devices:
+            return self.devices[key]
+        if self.home_of is None:
+            self.home_of = key
+            await self._async_save()
+            return self.home
+        if len(self.devices) + 1 >= MOST_BRIDGES:
+            raise HomeAssistantError(
+                "This home has Siri set up on as many devices as it can. Remove it from Siri on one of them first."
+            )
+        self.devices[key] = self._made(key)
+        await self._async_save()
+        return self.devices[key]
+
+    async def async_removed(self, bridge: SiriBridge) -> None:
+        """A device took the home out of Siri: its bridge, where it is that device's own, is dropped whole."""
+        for key, found in list(self.devices.items()):
+            if found is bridge:
+                del self.devices[key]
+                await bridge.async_forget_all()
+                await self._async_save()
+
+    def __getattr__(self, name: str) -> Any:
+        """What the rest of the house asks of the one bridge there was is asked of the home's first."""
+        if name == "home":
+            raise AttributeError(name)
+        return getattr(self.home, name)
+
+    def _offer_soon(self) -> None:
+        for bridge in self.all():
+            bridge._offer_soon()
+
+    async def async_stop(self) -> None:
+        for bridge in self.all():
+            await bridge.async_stop()
 
 
 def _device_class() -> type:

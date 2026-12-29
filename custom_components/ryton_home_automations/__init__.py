@@ -47,7 +47,7 @@ from .engine.time_resolver import ScheduleError
 from .scheduler import ENGINE_ERRORS, Scheduler
 from .sync import Syncer
 from .notifier import async_forget_notifier, async_setup_notifier
-from .siri_bridge import DATA_SIRI, SiriBridge
+from .siri_bridge import DATA_SIRI, SiriBridges
 from .view import async_remove_view, async_setup_view
 from .assistants import async_setup_assistants
 from .assistant_reports import async_forget_assistant_reports, async_setup_assistant_reports
@@ -327,7 +327,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     notifier = await async_setup_notifier(hass, scheduler, str(integration.version))
     await notifier.async_fix(scheduler.last_calendar)
     # The house's own HomeKit bridge, for Siri. Off until it is turned on.
-    siri_bridge = SiriBridge(hass, scheduler, syncer, str(integration.version))
+    siri_bridge = SiriBridges(hass, scheduler, syncer, str(integration.version))
     await siri_bridge.async_load()
     hass.data[DATA_SIRI] = siri_bridge
 
