@@ -713,8 +713,10 @@ class SiriBridge:
                 _LOGGER.warning("A setting switched from Siri (%s) was not done: %s", setting, made.get("say"))
         except Exception as err:  # noqa: BLE001 - HomeKit was already answered
             _LOGGER.warning("A setting switched from Siri (%s) was not done: %s", setting, err)
-        # However it went, every setting is shown as it now stands.
+        # However it went, every setting is shown as it now stands, the one
+        # switched among them: where it was not done, it goes back.
         await self._async_refresh_settings()
+        self.show(setting)
 
     async def _async_refresh_settings(self, _now: datetime | None = None) -> None:
         """Read again whether each setting is on, and show Apple's Home those that changed."""
