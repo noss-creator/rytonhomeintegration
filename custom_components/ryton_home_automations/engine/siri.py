@@ -93,8 +93,18 @@ CATEGORIES = (
     ("thermostats", "Thermostats"),
     ("doors", "Gates and garage doors"),
     ("sensors", "Sensors"),
+    ("settings", "Home settings"),
 )
-_CATEGORY_OF_KIND = {LIGHT: "lights", SWITCH: "switches", SHADE: "shades", THERMOSTAT: "thermostats", DOOR: "doors"}
+# One of the home's own settings, offered as a switch (see ``settings_offered``).
+SETTING = "setting"
+# A category that is in only once an owner ticks it. The settings are: "turn
+# everything on" said to Siri switches every switch of Apple's Home, and so
+# would start vacation mode and All off.
+ASKED_FOR = frozenset({"settings"})
+_CATEGORY_OF_KIND = {
+    LIGHT: "lights", SWITCH: "switches", SHADE: "shades", THERMOSTAT: "thermostats", DOOR: "doors",
+    SETTING: "settings",
+}
 
 
 def category_of(device: Mapping[str, Any]) -> str:
@@ -140,7 +150,14 @@ def is_chosen(
         return False
     if entity_id in set(added):
         return True
-    return (categories is None or category in set(categories)) and entity_id not in set(hidden)
+    return category_is_on(category, categories) and entity_id not in set(hidden)
+
+
+def category_is_on(category: str | None, categories: Iterable[str] | None) -> bool:
+    """Whether a category is ticked. With none ever chosen, every one is but those that are asked for."""
+    if categories is None:
+        return category not in ASKED_FOR
+    return category in set(categories)
 
 
 # A room's lights offered as one light have an id of their own, which is no entity's.
@@ -229,6 +246,8 @@ def chosen(
         ],
         one_light,
     )
+    # The settings first, so that they are not the ones that do not fit.
+    kept.sort(key=lambda device: device.get("kind") != SETTING)
     return kept[:MAX_DEVICES], [device["entity_id"] for device in kept[MAX_DEVICES:]]
 
 
@@ -268,7 +287,7 @@ def choices(
             {
                 "id": category,
                 "name": name,
-                "on": categories is None or category in set(categories),
+                "on": category_is_on(category, categories),
                 "devices": sum(1 for row in rows if row["category"] == category),
                 "in": sum(1 for row in rows if row["category"] == category and row["on"]),
             }
@@ -824,3 +843,98 @@ def listed(devices: Iterable[Mapping[str, Any]], numbers: Mapping[str, int]) -> 
         for device in devices
     ]
     return sorted(rows, key=lambda row: (row["number"] is None, row["number"] or 0))
+
+
+# The home's own settings as switches (Nosson, 30 December 2026: "making any one off
+# shortcuts that don't need more input into settings in apple home"). Siri switches a
+# device of Apple's Home by its plain name, where a shortcut's wording was not heard
+# right. Each has an id of its own, which is no entity's.
+SETTINGS = "ryton_setting."
+ALL_OFF_SETTING = f"{SETTINGS}all_off"
+VACATION_SETTING = f"{SETTINGS}vacation"
+VACATION_SHABBOS_SETTING = f"{SETTINGS}vacation_shabbos"
+EARLY_SHABBOS_SETTING = f"{SETTINGS}early_shabbos"
+WARMER_MORNINGS_SETTING = f"{SETTINGS}warmer_mornings"
+MEAL_SETTING = f"{SETTINGS}meal_"
+# The meals that are a switch: the coming one of each. A day's own seuda is not.
+_MEAL_NAMES = (
+    ("night", "Night meal away"),
+    ("day", "Day meal away"),
+    ("shalosh_seudos", "Shalosh seudos away"),
+)
+_SETTING_NAMES = (
+    (ALL_OFF_SETTING, "All off"),
+    (VACATION_SETTING, "Vacation mode"),
+    (VACATION_SHABBOS_SETTING, "Vacation for Shabbos"),
+    (EARLY_SHABBOS_SETTING, "Early Shabbos"),
+    (WARMER_MORNINGS_SETTING, "Warmer mornings"),
+    *((f"{MEAL_SETTING}{meal}", name) for meal, name in _MEAL_NAMES),
+)
+
+
+def settings_offered(climate: bool = True) -> list[dict[str, Any]]:
+    """The home's settings as devices of the bridge. Warmer mornings only in a home that runs climate."""
+    return [
+        {"entity_id": setting, "name": name, "kind": SETTING, "room": None, "room_name": ""}
+        for setting, name in _SETTING_NAMES
+        if climate or setting != WARMER_MORNINGS_SETTING
+    ]
+
+
+def _coming_meal(view: Mapping[str, Any], meal: str) -> Mapping[str, Any] | None:
+    return next(
+        (m for m in view.get("meals") or () if isinstance(m, Mapping) and m.get("meal") == meal),
+        None,
+    )
+
+
+def settings_stand(view: Mapping[str, Any]) -> dict[str, bool]:
+    """Whether each setting is on now, from what the house shows the app.
+
+    Vacation mode is on where it is on with no end, and Vacation for Shabbos
+    where it is on with an end. A meal's switch is the coming meal of its kind.
+    """
+    away = view.get("away") if isinstance(view.get("away"), Mapping) else None
+    shabbos = view.get("shabbos") if isinstance(view.get("shabbos"), Mapping) else {}
+    climate = view.get("climate") if isinstance(view.get("climate"), Mapping) else {}
+    client = climate.get("client") if isinstance(climate.get("client"), Mapping) else {}
+    stands = {
+        ALL_OFF_SETTING: any(
+            isinstance(change, Mapping) and change.get("kind") == "hold" and change.get("by") == "all_off"
+            for change in view.get("changes") or ()
+        ),
+        VACATION_SETTING: bool(away and away.get("no_end")),
+        VACATION_SHABBOS_SETTING: bool(away and not away.get("no_end")),
+        EARLY_SHABBOS_SETTING: bool(shabbos.get("early")),
+        WARMER_MORNINGS_SETTING: bool(client.get("wake_up")),
+    }
+    for meal, _name in _MEAL_NAMES:
+        coming = _coming_meal(view, meal)
+        stands[f"{MEAL_SETTING}{meal}"] = bool(coming and coming.get("out"))
+    return stands
+
+
+def setting_asked(setting: str, on: bool, view: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """What a setting's switch asks the house for, as a spoken request: what to do and with what.
+
+    None where it cannot be done from a switch: Early Shabbos cannot be
+    switched on, since it needs a time, and a meal with none coming.
+    Vacation mode is started without being asked back: a switch cannot ask.
+    """
+    if setting == ALL_OFF_SETTING:
+        return ("all_off" if on else "cancel_all_off", {})
+    if setting == VACATION_SETTING:
+        return ("away_on", {"confirmed": True}) if on else ("end_away", {})
+    if setting == VACATION_SHABBOS_SETTING:
+        return ("away_on", {"until": "motzei", "confirmed": True}) if on else ("end_away", {})
+    if setting == EARLY_SHABBOS_SETTING:
+        return None if on else ("early_shabbos", {"cancel": "1"})
+    if setting == WARMER_MORNINGS_SETTING:
+        return ("wake_up", {} if on else {"off": "1"})
+    if setting.startswith(MEAL_SETTING):
+        coming = _coming_meal(view, setting[len(MEAL_SETTING):])
+        if coming is None:
+            return None
+        given = {"meal": coming.get("meal"), "date": coming.get("date")}
+        return ("meal", given if on else {**given, "home": "1"})
+    return None

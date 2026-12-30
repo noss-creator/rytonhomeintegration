@@ -447,7 +447,7 @@ def test_an_owner_chooses_categories_and_single_devices():
     assert by_id["doors"] == {"id": "doors", "name": "Gates and garage doors", "on": True, "devices": 2, "in": 1}
     assert by_id["lights"]["on"] is False and by_id["lights"]["in"] == 0
     assert by_id["sensors"]["devices"] == 3 and told["chosen"] == 4 and told["most"] == siri.MAX_DEVICES
-    assert [c["id"] for c in told["categories"]] == ["lights", "switches", "shades", "thermostats", "doors", "sensors"]
+    assert [c["id"] for c in told["categories"]] == ["lights", "switches", "shades", "thermostats", "doors", "sensors", "settings"]
 
 
 def test_the_category_of_an_entity_as_the_house_lists_it():
@@ -515,3 +515,100 @@ def test_a_rooms_one_light_shows_and_sets_all_of_them():
         {"room": "den", "entity_id": "light.b", "action": {"state": "on"}},
     ]
     assert [w["action"] for w in siri.members_asked(one, {"Brightness": 0})] == [{"state": "off"}, {"state": "off"}]
+
+
+# The home's settings as switches (Nosson, 30 December 2026).
+
+from engine import siri as _siri  # noqa: E402
+
+
+def _view(**over):
+    view = {
+        "changes": [],
+        "away": None,
+        "shabbos": {"date": "2027-01-01", "early": False},
+        "climate": {"client": {"wake_up": False}},
+        "meals": [
+            {"date": "2027-01-01", "meal": "night", "name": "Friday night", "out": None},
+            {"date": "2027-01-02", "meal": "day", "name": "Shabbos day", "out": "c7"},
+            {"date": "2027-01-08", "meal": "night", "name": "Friday night", "out": "c9"},
+        ],
+    }
+    view.update(over)
+    return view
+
+
+def test_the_settings_are_offered_as_switches_of_their_own_category():
+    devices = _siri.settings_offered()
+    assert [d["name"] for d in devices] == [
+        "All off", "Vacation mode", "Vacation for Shabbos", "Early Shabbos", "Warmer mornings",
+        "Night meal away", "Day meal away", "Shalosh seudos away",
+    ]
+    assert {_siri.category_of(d) for d in devices} == {"settings"}
+    assert all(d["entity_id"].startswith(_siri.SETTINGS) for d in devices)
+    # A home that runs no climate has no Warmer mornings.
+    assert "Warmer mornings" not in [d["name"] for d in _siri.settings_offered(climate=False)]
+    # Not in until an owner ticks them, also where no category was ever chosen.
+    assert _siri.chosen(devices, None)[0] == []
+    assert not _siri.choices(devices, None)["categories"][-1]["on"]
+    assert len(_siri.chosen(devices, ["settings"])[0]) == 8
+    # One by one too, and ahead of the devices where not everything fits.
+    lights = [{"entity_id": f"light.l{n}", "name": "L", "kind": _siri.LIGHT, "room": "den"} for n in range(_siri.MAX_DEVICES)]
+    kept, left = _siri.chosen([*lights, *devices], ["lights", "settings"])
+    assert [d["entity_id"] for d in kept[:8]] == [d["entity_id"] for d in devices] and len(left) == 8
+    kept, _left = _siri.chosen(devices, ["lights"])
+    assert kept == []
+    kept, _left = _siri.chosen(devices, ["lights"], added=[_siri.ALL_OFF_SETTING])
+    assert [d["entity_id"] for d in kept] == [_siri.ALL_OFF_SETTING]
+
+
+def test_how_each_setting_stands():
+    stands = _siri.settings_stand(_view())
+    assert stands == {
+        _siri.ALL_OFF_SETTING: False,
+        _siri.VACATION_SETTING: False,
+        _siri.VACATION_SHABBOS_SETTING: False,
+        _siri.EARLY_SHABBOS_SETTING: False,
+        _siri.WARMER_MORNINGS_SETTING: False,
+        # The coming meal of each kind: this Friday night, not next week's.
+        f"{_siri.MEAL_SETTING}night": False,
+        f"{_siri.MEAL_SETTING}day": True,
+        f"{_siri.MEAL_SETTING}shalosh_seudos": False,
+    }
+    on = _siri.settings_stand(_view(
+        changes=[{"kind": "hold", "by": "all_off"}],
+        away={"no_end": True},
+        shabbos={"early": True},
+        climate={"client": {"wake_up": True}},
+    ))
+    assert on[_siri.ALL_OFF_SETTING] and on[_siri.VACATION_SETTING] and not on[_siri.VACATION_SHABBOS_SETTING]
+    assert on[_siri.EARLY_SHABBOS_SETTING] and on[_siri.WARMER_MORNINGS_SETTING]
+    # Vacation mode with an end is the Shabbos one.
+    dated = _siri.settings_stand(_view(away={"no_end": False}))
+    assert dated[_siri.VACATION_SHABBOS_SETTING] and not dated[_siri.VACATION_SETTING]
+    # A device set for a while that is not All off does not count.
+    assert not _siri.settings_stand(_view(changes=[{"kind": "hold"}]))[_siri.ALL_OFF_SETTING]
+
+
+def test_what_a_settings_switch_asks_for():
+    view = _view()
+    assert _siri.setting_asked(_siri.ALL_OFF_SETTING, True, view) == ("all_off", {})
+    assert _siri.setting_asked(_siri.ALL_OFF_SETTING, False, view) == ("cancel_all_off", {})
+    # A switch cannot ask back, so vacation mode starts as confirmed.
+    assert _siri.setting_asked(_siri.VACATION_SETTING, True, view) == ("away_on", {"confirmed": True})
+    assert _siri.setting_asked(_siri.VACATION_SHABBOS_SETTING, True, view) == (
+        "away_on", {"until": "motzei", "confirmed": True}
+    )
+    assert _siri.setting_asked(_siri.VACATION_SETTING, False, view) == ("end_away", {})
+    # Early Shabbos needs a time: it can only be cancelled.
+    assert _siri.setting_asked(_siri.EARLY_SHABBOS_SETTING, True, view) is None
+    assert _siri.setting_asked(_siri.EARLY_SHABBOS_SETTING, False, view) == ("early_shabbos", {"cancel": "1"})
+    assert _siri.setting_asked(_siri.WARMER_MORNINGS_SETTING, False, view) == ("wake_up", {"off": "1"})
+    assert _siri.setting_asked(f"{_siri.MEAL_SETTING}night", True, view) == (
+        "meal", {"meal": "night", "date": "2027-01-01"}
+    )
+    assert _siri.setting_asked(f"{_siri.MEAL_SETTING}day", False, view) == (
+        "meal", {"meal": "day", "date": "2027-01-02", "home": "1"}
+    )
+    # No shalosh seudos is coming.
+    assert _siri.setting_asked(f"{_siri.MEAL_SETTING}shalosh_seudos", True, view) is None

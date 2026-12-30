@@ -76,7 +76,8 @@ async def test_it_is_off_until_turned_on_and_then_gives_its_pairing_code(house, 
     await _start(house, make_schedule())
     first = await _call(house, "siri_status")
     # What an owner chooses from is told as well: every category starts ticked.
-    assert all(category["on"] for category in first.pop("choices")["categories"])
+    # Every category is in but the home's settings, which an owner ticks.
+    assert [c["id"] for c in first.pop("choices")["categories"] if not c["on"]] == ["settings"]
     assert first == {
         "on": False, "running": False, "paired": False, "devices": 0, "left_out": [], "list": [],
         "problem": None, "calendar_problem": None,
@@ -412,3 +413,50 @@ async def test_each_device_of_the_app_has_a_bridge_of_its_own(house, no_network)
     again = await bridges.async_of(second)
     assert again is not theirs and again.own["categories"] is None and again.code is None
     await bridges.async_stop()
+
+
+async def test_the_homes_settings_are_switches(house, no_network):
+    """All off, vacation mode and the like as switches of Apple's Home (Nosson, 30 December 2026)."""
+    from custom_components.ryton_home_automations.engine import siri
+
+    await _start(house, make_schedule())
+    settings = siri.settings_offered(False)
+    with patch.object(SiriBridge, "_offered", lambda self: (list(settings), [])):
+        await _call(house, "siri_turn_on")
+        bridge = house.hass.data[DATA_SIRI].home
+        all_off = bridge._accessories[siri.ALL_OFF_SETTING]
+        vacation = bridge._accessories[siri.VACATION_SETTING]
+        assert all_off.chars["On"].value is False and vacation.chars["On"].value is False
+        assert all_off.available is True
+
+        # All off: held as the app's All off is, and shown as on.
+        all_off.service.setter_callback({"On": True})
+        await house.hass.async_block_till_done()
+        assert any(c.get("kind") == "hold" and c.get("by") == "all_off" for c in bridge.scheduler.changes)
+        assert all_off.chars["On"].value is True
+        # Off undoes it.
+        all_off.service.setter_callback({"On": False})
+        await house.hass.async_block_till_done()
+        assert not any(c.get("by") == "all_off" for c in bridge.scheduler.changes)
+        assert all_off.chars["On"].value is False
+
+        # Vacation mode starts with no asking back, with no end, and ends.
+        vacation.service.setter_callback({"On": True})
+        await house.hass.async_block_till_done()
+        assert any(c.get("kind") == "away" and c.get("no_end") for c in bridge.scheduler.changes)
+        assert vacation.chars["On"].value is True
+        assert bridge._accessories[siri.VACATION_SHABBOS_SETTING].chars["On"].value is False
+        vacation.service.setter_callback({"On": False})
+        await house.hass.async_block_till_done()
+        assert vacation.chars["On"].value is False
+
+        # Early Shabbos needs a time: it cannot be switched on.
+        early = bridge._accessories[siri.EARLY_SHABBOS_SETTING]
+        with pytest.raises(Refused):
+            early.service.setter_callback({"On": True})
+        # And nothing on Shabbos and Yom Tov.
+        bridge.rest = {"resting": True, "until": dt_util.now() + timedelta(hours=20), "starts": None}
+        with pytest.raises(Refused):
+            all_off.service.setter_callback({"On": True})
+        await house.hass.async_block_till_done()
+        assert not any(c.get("by") == "all_off" for c in bridge.scheduler.changes)
