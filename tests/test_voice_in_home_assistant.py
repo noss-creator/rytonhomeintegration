@@ -139,3 +139,17 @@ async def test_an_assistant_reads_the_apps_pages_and_makes_its_requests_and_is_h
     # Data the service does not take is said plainly, and nothing is done.
     wrong = await _ask(house, "request", service="set_auto_close", data={"auto_close": "maybe"})
     assert wrong["ok"] is False, wrong
+
+
+async def test_the_shabbos_screen_is_given_zmanim_from_the_real_calendar_reading(house):
+    """The house's own reading of the calendar, not a stand-in that holds every date.
+
+    It was read from today only, so yesterday's chatzos could not be looked
+    at and the screen was given no zmanim at all (Nosson's iPad, 31 December 2026).
+    """
+    from custom_components.ryton_home_automations.view import async_rest_now
+
+    await _start(house, make_schedule())
+    found = await async_rest_now(house.hass)
+    keys = [zman["key"] for zman in found["zmanim"]]
+    assert "netz" in keys and "shkia" in keys and "chatzos_night" in keys, found

@@ -921,10 +921,16 @@ async def async_rest_now(hass: HomeAssistant) -> dict[str, Any]:
     now = dt_util.now()
     tz = ZoneInfo(hass.config.time_zone)
     try:
-        # A run of Shabbos and Yom Tov is at most three days.
-        calendar = await async_read_calendar(hass, now.date(), now.date() + timedelta(days=6))
+        # A run of Shabbos and Yom Tov is at most three days. From yesterday:
+        # the chatzos of the night that began then is worked out from it. Read
+        # from today only, it could not be, and the screen had no zmanim at all
+        # (Nosson's iPad, 31 December 2026; so since the night's chatzos, 0.76.0).
+        calendar = await async_read_calendar(
+            hass, now.date() - timedelta(days=1), now.date() + timedelta(days=6)
+        )
         found = rest_now(now, scheduler.schedule, calendar)
     except Exception:  # noqa: BLE001 - a calendar that cannot be read shows nothing
+        _LOGGER.warning("The Shabbos screen's zmanim could not be worked out", exc_info=True)
         return nothing
     stamp = lambda moment: moment.astimezone(tz).isoformat(timespec="minutes") if moment else None  # noqa: E731
     return {
