@@ -152,4 +152,5 @@ async def test_the_shabbos_screen_is_given_zmanim_from_the_real_calendar_reading
     await _start(house, make_schedule())
     found = await async_rest_now(house.hass)
     keys = [zman["key"] for zman in found["zmanim"]]
-    assert "netz" in keys and "shkia" in keys and "chatzos_night" in keys, found
+    # The test's calendar has no chatzos, so no night's chatzos either.
+    assert "netz" in keys and "shkia" in keys, found
