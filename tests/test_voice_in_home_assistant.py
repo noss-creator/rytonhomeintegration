@@ -154,3 +154,15 @@ async def test_the_shabbos_screen_is_given_zmanim_from_the_real_calendar_reading
     keys = [zman["key"] for zman in found["zmanim"]]
     # The test's calendar has no chatzos, so no night's chatzos either.
     assert "netz" in keys and "shkia" in keys, found
+
+
+async def test_the_shabbos_screen_is_told_which_weather_service_to_show(house):
+    """A forecast service comes before a station; the one climate reads comes before both."""
+    from custom_components.ryton_home_automations.view import _weather_shown, async_rest_now
+
+    await _start(house, make_schedule())
+    house.hass.states.async_set("weather.a_station", "sunny", {"temperature": 75, "supported_features": 0})
+    house.hass.states.async_set("weather.home", "cloudy", {"temperature": 55, "supported_features": 3})
+    assert (await async_rest_now(house.hass))["weather"] == "weather.home"
+    assert _weather_shown(house.hass, {"climate": {"weather": "weather.a_station"}}) == "weather.a_station"
+    assert _weather_shown(house.hass, {"climate": {"weather": "weather.gone"}}) == "weather.home"

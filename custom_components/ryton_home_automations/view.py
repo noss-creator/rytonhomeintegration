@@ -907,6 +907,31 @@ async def ws_view(
     )
 
 
+def _weather_shown(hass: HomeAssistant, schedule: Any) -> str | None:
+    """The weather service a Shabbos screen shows (Nosson, 31 December 2026).
+
+    The one climate reads, as chosen in the form; with none, the first that
+    gives a forecast by the day, and then any. A house can have several, as a
+    weather station beside a forecast service, and a screen that took the
+    first it met showed the wrong one.
+    """
+    climate = schedule.get("climate") if isinstance(schedule, dict) else None
+    chosen = climate.get("weather") if isinstance(climate, dict) else None
+    usable = lambda state: state is not None and state.state not in ("unavailable", "unknown")  # noqa: E731
+    if isinstance(chosen, str) and chosen.startswith("weather.") and usable(hass.states.get(chosen)):
+        return chosen
+    found = sorted(
+        (state for state in hass.states.async_all("weather") if usable(state)),
+        key=lambda state: state.entity_id,
+    )
+    for state in found:
+        features = state.attributes.get("supported_features")
+        # 1 is Home Assistant's mark for a forecast by the day.
+        if isinstance(features, int) and features & 1:
+            return state.entity_id
+    return found[0].entity_id if found else None
+
+
 async def async_rest_now(hass: HomeAssistant) -> dict[str, Any]:
     """Whether it is Shabbos or Yom Tov now, and today's zmanim, for a tablet's Shabbos screen.
 
@@ -915,9 +940,10 @@ async def async_rest_now(hass: HomeAssistant) -> dict[str, Any]:
     is told, and there are no zmanim.
     """
     scheduler = (hass.data.get(DATA_VIEW) or {}).get("scheduler")
-    nothing = {"resting": False, "until": None, "starts": None, "zmanim": [], "kind": None}
+    nothing = {"resting": False, "until": None, "starts": None, "zmanim": [], "kind": None, "weather": None}
     if scheduler is None or scheduler.schedule is None:
         return nothing
+    nothing["weather"] = _weather_shown(hass, scheduler.schedule)
     now = dt_util.now()
     tz = ZoneInfo(hass.config.time_zone)
     try:
@@ -938,6 +964,7 @@ async def async_rest_now(hass: HomeAssistant) -> dict[str, Any]:
         "until": stamp(found["until"]),
         "starts": stamp(found["starts"]),
         "kind": found["kind"],
+        "weather": nothing["weather"],
         "zmanim": [
             {
                 "key": zman["key"],
