@@ -3198,6 +3198,17 @@ class RytonClientView extends HTMLElement {
  * The administrator's page: the link to the setup form on the website, and
  * the Ryton Home app's account. Clients do not see this page.
  */
+/**
+ * The words of a failed request, or '' where it has none: Home Assistant
+ * refuses a request whose connection closed with an object that carries no
+ * message of its own, which would otherwise print as "[object Object]".
+ */
+function whyOf(error) {
+  if (typeof error === 'string') return error
+  const words = error && (error.message || (error.error && error.error.message))
+  return typeof words === 'string' && words !== 'Connection lost' ? words : ''
+}
+
 class RytonSetupForm extends HTMLElement {
   set panel(panel) {
     this._panel = panel
@@ -3239,6 +3250,7 @@ class RytonSetupForm extends HTMLElement {
 
   disconnectedCallback() {
     clearInterval(this._timer)
+    clearTimeout(this._again)
   }
 
   async _appService(service, data = {}, wantAnswer = true) {
@@ -3259,7 +3271,18 @@ class RytonSetupForm extends HTMLElement {
       this._appError = ''
       await this._drawCode()
     } catch (error) {
-      this._appError = `The app's account could not be read: ${error.message || error}`
+      // What was read before stays on the page. A request whose connection
+      // closed is refused with no words of its own: it is asked again soon.
+      const why = whyOf(error)
+      this._appError = why
+        ? `The app's account could not be read: ${why}`
+        : this._app
+          ? 'The connection to Home Assistant was lost for a moment. This page shows what it last read.'
+          : 'The connection to Home Assistant was lost. Trying again.'
+      if (!why) {
+        clearTimeout(this._again)
+        this._again = setTimeout(() => this._loadApp(), 5000)
+      }
     }
     await this._loadSiri()
     this._render()
@@ -3332,7 +3355,7 @@ class RytonSetupForm extends HTMLElement {
     try {
       await work()
     } catch (error) {
-      this._appError = String(error.message || error)
+      this._appError = whyOf(error) || 'The connection to Home Assistant was lost. Try again.'
     }
     this._busy = false
     await this._loadApp()
